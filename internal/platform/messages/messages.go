@@ -16,10 +16,10 @@ var (
 	table = map[string]map[string]string{ // locale -> key -> text
 		DefaultLocale: {
 			// platform / request
-			"request.ok":          "OK",
-			"request.malformed":   "We couldn't read that request.",
-			"request.validation":  "Some fields need another look.",
-			"request.not_found":   "Not found.",
+			"request.ok":           "OK",
+			"request.malformed":    "We couldn't read that request.",
+			"request.validation":   "Some fields need another look.",
+			"request.not_found":    "Not found.",
 			"request.rate_limited": "Too many requests. Please wait a moment and try again.",
 			"request.server_fault": "Something went wrong on our end.",
 			// demo-request module

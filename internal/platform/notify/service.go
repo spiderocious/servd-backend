@@ -11,7 +11,7 @@ import (
 // Config holds everything the Notifier needs that isn't the booking itself. It is built once
 // at boot from env (see config.MailConfig) and never mutated.
 type Config struct {
-	From           string   // "Servd <tariq@servd.io>" — a VERIFIED Resend sender
+	From           string   // "Servd <no-reply@getservd.io>" — a VERIFIED Resend sender
 	TeamRecipients []string // team inbox(es): feranmi@getservd.io, tariq@getservd.io
 	// ReplyTo, when set, overrides the team inbox used as the customer email's Reply-To.
 	// When empty, the first team recipient is used.

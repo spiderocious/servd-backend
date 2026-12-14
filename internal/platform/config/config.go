@@ -44,7 +44,7 @@ type Config struct {
 type MailConfig struct {
 	Provider       string   // "resend" | "noop"
 	ResendAPIKey   string   // required when Provider=resend; empty forces noop
-	From           string   // "Servd <tariq@servd.io>" — must be a VERIFIED Resend sender
+	From           string   // "Servd <no-reply@getservd.io>" — must be a VERIFIED Resend sender
 	TeamRecipients []string // team inbox(es), comma-separated in env
 	ReplyTo        string   // optional override for the customer email's Reply-To
 	AssetBase      string   // public https host for email PNGs (…/email)
@@ -79,7 +79,7 @@ func Load() (Config, error) {
 		Mail: MailConfig{
 			Provider:       getenv("MAIL_PROVIDER", "resend"),
 			ResendAPIKey:   strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
-			From:           getenv("MAIL_FROM", "Servd <tariq@servd.io>"),
+			From:           getenv("MAIL_FROM", "Servd <no-reply@getservd.io>"),
 			TeamRecipients: splitCSV(os.Getenv("MAIL_TEAM_RECIPIENTS")),
 			ReplyTo:        strings.TrimSpace(os.Getenv("MAIL_REPLY_TO")),
 			// Images are served by THIS API at /email (embedded PNGs), so they always resolve

@@ -47,7 +47,7 @@ func TestResendWireFormat(t *testing.T) {
 
 	sender := NewResend("re_testkey", withResendBaseURL(srv.URL), withResendHTTPClient(srv.Client()))
 	n := New(sender, Config{
-		From:           "Servd <tariq@servd.io>",
+		From:           "Servd <no-reply@getservd.io>",
 		TeamRecipients: []string{"feranmi@getservd.io", "tariq@getservd.io"},
 		AssetBase:      "https://getservd.io/email",
 		SiteURL:        "https://getservd.io",
@@ -61,7 +61,7 @@ func TestResendWireFormat(t *testing.T) {
 		t.Errorf("auth header = %q, want Bearer re_testkey", gotAuth)
 	}
 	// body is the LAST request (the team email). Assert its shape.
-	if body.From != "Servd <tariq@servd.io>" {
+	if body.From != "Servd <no-reply@getservd.io>" {
 		t.Errorf("from = %q", body.From)
 	}
 	if strings.Join(body.To, ",") != "feranmi@getservd.io,tariq@getservd.io" {
@@ -102,7 +102,7 @@ func TestResendCustomerReplyTo(t *testing.T) {
 	defer srv.Close()
 
 	sender := NewResend("k", withResendBaseURL(srv.URL), withResendHTTPClient(srv.Client()))
-	n := New(sender, Config{From: "Servd <tariq@servd.io>", TeamRecipients: []string{"team@getservd.io"}}, nil)
+	n := New(sender, Config{From: "Servd <no-reply@getservd.io>", TeamRecipients: []string{"team@getservd.io"}}, nil)
 	if err := n.SendBookingEmails(context.Background(), sampleBooking()); err != nil {
 		t.Fatal(err)
 	}

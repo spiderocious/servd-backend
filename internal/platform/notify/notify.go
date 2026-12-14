@@ -24,7 +24,7 @@ type Attachment struct {
 
 // Email is a provider-agnostic message ready to send. A Sender maps this onto its own API.
 type Email struct {
-	From        string   // "Servd <tariq@servd.io>"
+	From        string   // "Servd <no-reply@getservd.io>"
 	To          []string // one or more recipients
 	ReplyTo     string   // optional; where a human reply should land
 	Subject     string

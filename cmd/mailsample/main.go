@@ -8,7 +8,7 @@
 // Usage:
 //
 //	RESEND_API_KEY=re_... \
-//	MAIL_FROM="Servd <tariq@servd.io>" \
+//	MAIL_FROM="Servd <no-reply@getservd.io>" \
 //	go run ./cmd/mailsample -to devferanmi@gmail.com,feranmidev@gmail.com
 //
 // With no key (or MAIL_PROVIDER=noop) it prints what it WOULD send without sending.
@@ -30,7 +30,7 @@ import (
 func main() {
 	var (
 		toFlag   = flag.String("to", "devferanmi@gmail.com,feranmidev@gmail.com", "comma-separated recipients for BOTH the customer and team sample emails")
-		fromFlag = flag.String("from", env("MAIL_FROM", "Servd <tariq@servd.io>"), "verified Resend sender")
+		fromFlag = flag.String("from", env("MAIL_FROM", "Servd <no-reply@getservd.io>"), "verified Resend sender")
 		provider = flag.String("provider", env("MAIL_PROVIDER", "resend"), "resend | noop")
 		pause    = flag.Duration("pause", 600*time.Millisecond, "delay between sends (stay under Resend's rate limit)")
 	)
