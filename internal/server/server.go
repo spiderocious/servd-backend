@@ -14,6 +14,7 @@ import (
 	"servd/backend/internal/platform/config"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/mongo"
+	"servd/backend/internal/platform/redis"
 
 	"github.com/gin-gonic/gin"
 )
@@ -23,12 +24,13 @@ type Server struct {
 	Engine *gin.Engine
 	cfg    config.Config
 	mongo  *mongo.Client
+	redis  *redis.Client
 	log    *slog.Logger
 }
 
-// New builds the server: connects nothing itself except wiring (Mongo is passed in, already
-// connected), registers middleware + routes, and runs each module's one-time Init.
-func New(ctx context.Context, cfg config.Config, mc *mongo.Client, log *slog.Logger) (*Server, error) {
+// New builds the server: connects nothing itself except wiring (Mongo + Redis are passed in,
+// already connected), registers middleware + routes, and runs each module's one-time Init.
+func New(ctx context.Context, cfg config.Config, mc *mongo.Client, rc *redis.Client, log *slog.Logger) (*Server, error) {
 	if cfg.IsProd() {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -41,11 +43,18 @@ func New(ctx context.Context, cfg config.Config, mc *mongo.Client, log *slog.Log
 	engine.Use(httpx.Recovery(ru, log))
 	engine.Use(httpx.CORS(cfg.AllowOrigins))
 
-	s := &Server{Engine: engine, cfg: cfg, mongo: mc, log: log}
+	s := &Server{Engine: engine, cfg: cfg, mongo: mc, redis: rc, log: log}
 
 	// --- platform routes ---
 	engine.GET("/healthz", s.healthz)
 	engine.NoRoute(func(c *gin.Context) { ru.FailCode(c, codes.NotFound) })
+
+	// --- rate limiter for the public endpoint (per-IP fixed window, fail-open) ---
+	demoLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
+		Max:    cfg.RateLimitMax,
+		Window: cfg.RateLimitWindow,
+		Prefix: "rl:demo",
+	}, ru, log)
 
 	// --- modules under /api/v1 ---
 	v1 := engine.Group("/api/v1")
@@ -54,18 +63,28 @@ func New(ctx context.Context, cfg config.Config, mc *mongo.Client, log *slog.Log
 	if err := leadMod.Init(ctx); err != nil {
 		return nil, err
 	}
-	leadMod.Register(v1)
+	leadMod.Register(v1, demoLimiter.Middleware())
 
 	return s, nil
 }
 
-// healthz is the Brimble health probe (RFC §11b.iii): cheap, pings Mongo so a dead DB shows up.
+// healthz is the Brimble health probe (RFC §11b.iii): cheap, pings Mongo + Redis so a dead
+// dependency shows up. Mongo unreachable is degraded (503); Redis unreachable is reported but
+// does NOT fail health, because rate limiting fails open — the service still books demos.
 func (s *Server) healthz(c *gin.Context) {
 	status := http.StatusOK
-	db := "ok"
+	mongoState := "ok"
 	if err := s.mongo.Ping(c.Request.Context()); err != nil {
 		status = http.StatusServiceUnavailable
-		db = "unreachable"
+		mongoState = "unreachable"
 	}
-	c.JSON(status, gin.H{"status": map[bool]string{true: "ok", false: "degraded"}[status == http.StatusOK], "mongo": db})
+	redisState := "ok"
+	if err := s.redis.Ping(c.Request.Context()); err != nil {
+		redisState = "unreachable" // noted, but not fatal (fail-open limiter)
+	}
+	c.JSON(status, gin.H{
+		"status": map[bool]string{true: "ok", false: "degraded"}[status == http.StatusOK],
+		"mongo":  mongoState,
+		"redis":  redisState,
+	})
 }

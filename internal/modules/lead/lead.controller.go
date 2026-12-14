@@ -18,9 +18,9 @@ func newController(svc Service, ru *httpx.ResponseUtil) *controller {
 	return &controller{svc: svc, ru: ru}
 }
 
-// create handles POST /leads.
+// create handles POST /demo-requests.
 func (ct *controller) create(c *gin.Context) {
-	var in CreateLeadInput
+	var in CreateDemoRequestInput
 	// Malformed JSON is a client 400 (SV-REQ-ERR-0001), never a 500 (RFC §4a-env, §12f.iii).
 	if err := c.ShouldBindJSON(&in); err != nil {
 		ct.ru.Fail(c, httpx.NewFailure(codes.ReqMalformed).WithDiagnostic(err.Error()))

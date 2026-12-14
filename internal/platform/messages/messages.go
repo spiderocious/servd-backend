@@ -20,11 +20,13 @@ var (
 			"request.malformed":   "We couldn't read that request.",
 			"request.validation":  "Some fields need another look.",
 			"request.not_found":   "Not found.",
+			"request.rate_limited": "Too many requests. Please wait a moment and try again.",
 			"request.server_fault": "Something went wrong on our end.",
-			// lead module
-			"lead.created":        "Thanks — we've got your details.",
-			"lead.duplicate":      "You've already reached out — we'll be in touch.",
-			"lead.validation":     "Please check the details you entered.",
+			// demo-request module
+			"demo.booked":     "Your demo request is in — we'll send a confirmation shortly.",
+			"demo.duplicate":  "We've already got this request — no need to send it again.",
+			"demo.slot_taken": "That time has just been taken. Pick another one and try again.",
+			"demo.validation": "Please check the details you entered.",
 		},
 	}
 )

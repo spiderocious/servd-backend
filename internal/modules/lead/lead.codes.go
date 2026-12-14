@@ -7,26 +7,28 @@ import (
 	"servd/backend/internal/platform/messages"
 )
 
-// This module's success/error codes (RFC §2d-bis, §4a.i). Registered once at package init;
-// the central registry panics on a duplicate. The message keys resolve from the shared
-// message registry — the text itself is registered there (messages package) and re-asserted
-// here so a missing key fails at boot.
+// This module's success/error codes (RFC §2d-bis, §4a.i). Registered once at init; the central
+// registry panics on a duplicate. Message keys resolve from the shared message registry.
+//
+// The HTTP statuses map to the landing-page contract (demo-request-api.md §Response):
+//   created / already-booked → 2xx   |   slot taken → 409   |   bad field → 422   |   bad JSON → 400
 
 var (
-	// CodeCreated — a lead was captured.
-	CodeCreated = codes.New("SV-LEAD-OK-0001", "lead.created", codes.SevOK, http.StatusCreated)
-	// CodeDuplicate — the same lead (by dedupe key) already exists; treated as a soft success-ish 200.
-	CodeDuplicate = codes.New("SV-LEAD-OK-0002", "lead.duplicate", codes.SevOK, http.StatusOK)
-	// CodeValidation — the submitted lead failed field validation.
-	CodeValidation = codes.New("SV-LEAD-ERR-0001", "lead.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
-	// CodePersist — the lead could not be stored (upstream/datastore fault).
-	CodePersist = codes.New("SV-LEAD-ERR-0002", "request.server_fault", codes.SevServerFault, http.StatusInternalServerError)
+	// CodeBooked — the demo request was captured and the slot booked.
+	CodeBooked = codes.New("SV-DEMO-OK-0001", "demo.booked", codes.SevOK, http.StatusCreated)
+	// CodeDuplicate — same requestId already saved; return 2xx without booking again (spec §Duplicates).
+	CodeDuplicate = codes.New("SV-DEMO-OK-0002", "demo.duplicate", codes.SevOK, http.StatusOK)
+	// CodeSlotTaken — the chosen meeting slot is already booked (spec §Double bookings → 409).
+	CodeSlotTaken = codes.New("SV-DEMO-ERR-0001", "demo.slot_taken", codes.SevConflict, http.StatusConflict)
+	// CodeValidation — a field failed validation (spec §Validation).
+	CodeValidation = codes.New("SV-DEMO-ERR-0002", "demo.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	// CodePersist — the request could not be stored (datastore fault).
+	CodePersist = codes.New("SV-DEMO-ERR-0003", "request.server_fault", codes.SevServerFault, http.StatusInternalServerError)
 )
 
 // requiredMessageKeys are asserted present at boot (RFC §4b.ii).
 func requiredMessageKeys() []string {
-	return []string{"lead.created", "lead.duplicate", "lead.validation"}
+	return []string{"demo.booked", "demo.duplicate", "demo.slot_taken", "demo.validation"}
 }
 
-// ensure the messages package is linked and keys are known at boot-check time.
 var _ = messages.DefaultLocale

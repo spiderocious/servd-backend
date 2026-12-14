@@ -89,6 +89,8 @@ var (
 	ReqValidation = New("SV-REQ-ERR-0002", "request.validation", SevBodyValidation, http.StatusUnprocessableEntity)
 	// NotFound — generic route/resource not found.
 	NotFound = New("SV-REQ-ERR-0404", "request.not_found", SevNotFound, http.StatusNotFound)
+	// RateLimited — too many requests from this caller within the window (RFC §12f.i).
+	RateLimited = New("SV-REQ-ERR-0429", "request.rate_limited", SevRateLimited, http.StatusTooManyRequests)
 	// ServerFault — an unexpected server-side failure (last resort).
 	ServerFault = New("SV-REQ-ERR-0500", "request.server_fault", SevServerFault, http.StatusInternalServerError)
 	// OKGeneric — a generic success when a module has no more specific OK code.

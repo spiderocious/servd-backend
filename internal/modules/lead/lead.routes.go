@@ -43,8 +43,11 @@ func (m *Module) Init(ctx context.Context) error {
 	return m.repo.EnsureIndexes(ctx)
 }
 
-// Register mounts the module's routes under the given router group. It owns its own route
-// order (specific-before-param, RFC §2d.iv) — trivial here with a single route.
-func (m *Module) Register(r *gin.RouterGroup) {
-	r.POST("/leads", m.controller.create)
+// Register mounts the module's routes. The OPTIONS preflight is handled globally by the CORS
+// middleware (RFC §2a / spec §CORS), so only POST is declared here. Route-specific middleware
+// (e.g. the rate limiter for this public endpoint) is passed in by the composition root and
+// applied only to this route — the RFC's per-route policy, not a blanket chain (§2d.v).
+func (m *Module) Register(r *gin.RouterGroup, mw ...gin.HandlerFunc) {
+	handlers := append(append([]gin.HandlerFunc{}, mw...), m.controller.create)
+	r.POST("/demo-requests", handlers...)
 }

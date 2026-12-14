@@ -7,17 +7,19 @@ import (
 )
 
 // Service is the interface other modules depend on (RFC §2b.iv, §9c): callers hold THIS, never
-// the concrete service or the repo. Swapping the impl (or splitting the module out later) is a
-// one-wiring change with no caller edits.
+// the concrete service or the repo.
 type Service interface {
-	Create(ctx context.Context, in CreateLeadInput) httpx.ServiceResult[LeadView]
+	Create(ctx context.Context, in CreateDemoRequestInput) httpx.ServiceResult[DemoRequestView]
 }
 
-// Repository is the data-access seam the service depends on (so the service can be tested with
-// a fake, and the storage swapped). Repos do Mongo only — no business logic (RFC §2d.ii).
+// Repository is the data-access seam (Mongo only — no business logic, RFC §2d.ii).
 type Repository interface {
-	// Insert stores a new lead. It returns ErrDuplicate if a dedupe key collides.
-	Insert(ctx context.Context, doc leadDoc) error
+	// FindByRequestID returns a stored request for idempotent retries (spec §Duplicates).
+	// Returns (nil, nil) when absent.
+	FindByRequestID(ctx context.Context, requestID string) (*demoDoc, error)
+	// Insert stores a new booking. Returns ErrRequestExists on a requestId collision or
+	// ErrSlotTaken on a meeting-slot collision (spec §Double bookings).
+	Insert(ctx context.Context, doc demoDoc) error
 	// EnsureIndexes creates the module's indexes idempotently (additive, non-destructive).
 	EnsureIndexes(ctx context.Context) error
 }

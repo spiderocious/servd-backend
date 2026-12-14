@@ -16,6 +16,7 @@ import (
 	"servd/backend/internal/platform/config"
 	"servd/backend/internal/platform/logging"
 	"servd/backend/internal/platform/mongo"
+	"servd/backend/internal/platform/redis"
 	"servd/backend/internal/server"
 )
 
@@ -49,7 +50,15 @@ func run() error {
 	}()
 	log.Info("mongo connected")
 
-	srv, err := server.New(bootCtx, cfg, mc, log)
+	// Connect to Redis (required at boot for rate limiting; connect-only, never flushed).
+	rc, err := redis.Connect(bootCtx, cfg.RedisURL, cfg.RedisTimeout)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rc.Close() }()
+	log.Info("redis connected")
+
+	srv, err := server.New(bootCtx, cfg, mc, rc, log)
 	if err != nil {
 		return err
 	}
