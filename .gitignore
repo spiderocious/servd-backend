@@ -1,0 +1,15 @@
+# Secrets — never commit real env
+.env
+.env.local
+.env.*.local
+
+# Build output
+/bin/
+/out/
+/api
+*.exe
+
+# Local tooling noise
+*.log
+.DS_Store
+tmp/
