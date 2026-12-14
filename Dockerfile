@@ -2,8 +2,14 @@
 
 # ---- Servd backend (api) — multi-stage build (RFC §11b.i) ----------------------------------
 # Stage 1 builds a static binary with the module cache mounted for fast rebuilds.
-# Stage 2 is a minimal non-root distroless image carrying ONLY the binary + CA certs
+# Stage 2 is a minimal non-root Alpine image carrying ONLY the binary + CA certs
 # (needed so the Mongo driver can verify TLS to Atlas / mongodb+srv endpoints).
+#
+# Why Alpine and not distroless/static: Brimble's runtime launches the container's start
+# command through /bin/sh, which distroless images do not ship — the container failed to
+# start with "failed to load /bin/sh: no such file or directory" (exit 127). Alpine keeps
+# the image tiny (~15MB) and non-root while providing the shell the platform expects. The
+# Go binary is fully static (CGO_ENABLED=0), so it runs on musl without any libc concern.
 #
 # This image builds the API ONLY. It never starts a database. At runtime it connects to
 # whatever MONGO_URI points at (standalone, replica set, or Atlas +srv), injected as a secret.
@@ -29,17 +35,23 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api
 
 # ---------- runtime stage ----------
-# distroless static: no shell, no package manager, runs as nonroot (uid 65532).
-FROM gcr.io/distroless/static-debian12:nonroot AS runtime
+# Alpine: has /bin/sh (required by the platform's start wrapper), ships a package
+# manager only at build time, and runs as a created non-root user at runtime.
+FROM alpine:3.21 AS runtime
 WORKDIR /app
 
-# CA certs come with distroless static's base; copy the binary in.
-COPY --from=build /out/api /app/api
+# CA certs for TLS to Atlas / mongodb+srv; tini is a tiny init so signals (SIGTERM
+# for graceful shutdown) reach the app as PID 1's child. Create a non-root user.
+RUN apk add --no-cache ca-certificates tini \
+    && addgroup -S servd && adduser -S -G servd servd
+
+# Copy the static binary in and hand ownership to the non-root user.
+COPY --from=build --chown=servd:servd /out/api /app/api
 
 # Document the default port; Brimble assigns $PORT at runtime and the app reads it.
 ENV PORT=8080
 EXPOSE 8080
 
-# Non-root by default (distroless nonroot). No DB is ever started here.
-USER nonroot:nonroot
-ENTRYPOINT ["/app/api"]
+# Non-root. No DB is ever started here. tini reaps and forwards signals to the API.
+USER servd:servd
+ENTRYPOINT ["/sbin/tini", "--", "/app/api"]
