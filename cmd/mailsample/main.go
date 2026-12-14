@@ -58,7 +58,7 @@ func main() {
 	// For samples, the first recipient stands in for the team inbox.
 	teamInbox := recipients[0]
 	mailCfg := mail.Config{
-		AssetBase: env("MAIL_ASSET_BASE", "https://getservd.io/email"),
+		AssetBase: env("MAIL_ASSET_BASE", "https://servd-backend.brimble.app/email"),
 		SiteURL:   env("MAIL_SITE_URL", "https://getservd.io"),
 		TeamEmail: teamInbox,
 	}

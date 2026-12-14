@@ -82,8 +82,10 @@ func Load() (Config, error) {
 			From:           getenv("MAIL_FROM", "Servd <tariq@servd.io>"),
 			TeamRecipients: splitCSV(os.Getenv("MAIL_TEAM_RECIPIENTS")),
 			ReplyTo:        strings.TrimSpace(os.Getenv("MAIL_REPLY_TO")),
-			AssetBase:      getenv("MAIL_ASSET_BASE", "https://getservd.io/email"),
-			SiteURL:        getenv("MAIL_SITE_URL", "https://getservd.io"),
+			// Images are served by THIS API at /email (embedded PNGs), so they always resolve
+			// without a separate asset deploy. Override per environment (e.g. the custom domain).
+			AssetBase: getenv("MAIL_ASSET_BASE", "https://servd-backend.brimble.app/email"),
+			SiteURL:   getenv("MAIL_SITE_URL", "https://getservd.io"),
 		},
 	}
 
