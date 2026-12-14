@@ -1,0 +1,51 @@
+#:schema https://brimble.io/schema/brimble.json
+
+# Servd backend — config as code. Only Servd resources live here; Brimble applies
+# this on every push (safe changes auto-apply, new resources wait for approval).
+
+[services.servd-backend]
+type = "web"
+region = "afr-west"
+files = []
+alerts = []
+
+[services.servd-backend.build]
+dockerfile = "Dockerfile"
+watch = []
+cache = true
+health_check = true
+
+[services.servd-backend.deploy]
+before_start = ""
+health = "/healthz"
+port = 8080
+auto_deploy = true
+
+[services.servd-backend.resources]
+cpu = 0.2
+memory = "0.5gb"
+disk = "3gb"
+
+[services.servd-backend.network]
+http2 = false
+maintenance = false
+previews = false
+domains = [ "servd-backend.brimble.app" ]
+public = true
+
+# Redis — rate-limit counters only (ephemeral). Same region as the service and Mongo.
+[databases.servd-redis]
+engine = "redis"
+version = "8"
+region = "afr-west"
+cpu = 0.2
+memory = "0.5gb"
+disk = "10gb"
+tls = false
+public = false
+allow_ips = []
+
+[databases.servd-redis.backups]
+schedule = "0 0 * * * *"
+timezone = "UTC"
+keep = "1209600s"
