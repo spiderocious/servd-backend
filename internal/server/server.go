@@ -13,7 +13,6 @@ import (
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/config"
 	"servd/backend/internal/platform/httpx"
-	"servd/backend/internal/platform/mail"
 	"servd/backend/internal/platform/mongo"
 	"servd/backend/internal/platform/notify"
 	"servd/backend/internal/platform/redis"
@@ -49,15 +48,6 @@ func New(ctx context.Context, cfg config.Config, mc *mongo.Client, rc *redis.Cli
 
 	// --- platform routes ---
 	engine.GET("/healthz", s.healthz)
-	// Email images: the booking emails' <img> tags load these over HTTPS (Gmail won't render
-	// data: URIs). Served from the embedded mail assets so there's no separate asset deploy.
-	// Point MAIL_ASSET_BASE at <this host>/email. Immutable PNGs → long cache.
-	emailAssets := http.FileServer(http.FS(mail.Assets()))
-	engine.GET("/email/*filepath", func(c *gin.Context) {
-		c.Request.URL.Path = c.Param("filepath")
-		c.Header("Cache-Control", "public, max-age=31536000, immutable")
-		emailAssets.ServeHTTP(c.Writer, c.Request)
-	})
 	engine.NoRoute(func(c *gin.Context) { ru.FailCode(c, codes.NotFound) })
 
 	// --- rate limiter for the public endpoint (per-IP fixed window, fail-open) ---
