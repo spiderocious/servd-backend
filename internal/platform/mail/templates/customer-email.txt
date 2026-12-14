@@ -1,0 +1,23 @@
+Your demo is booked
+
+Hi {{.SafeFirstName}}, thanks for booking a Servd demo for {{.SafeRestaurant}}. We've saved this time for you.
+
+{{.LongDate}}
+{{.Time}} to {{.EndTime}}, Lagos time
+{{.ModeLabel}}
+
+Open the attached calendar file to add it to your calendar.
+
+WHAT HAPPENS NEXT
+{{.NextTitle}}. {{.NextBody}}
+
+WHAT WE'LL SHOW YOU
+- QR ordering: guests scan, order and pay from their seat.
+- Kitchen screens: every ticket goes straight to your kitchen.
+- Payouts: see exactly what lands in your account.
+
+Need a different time? Reply to this email and we'll move it.
+
+--
+Servd, {{.SiteURL}}
+You're getting this because a demo was booked with this address. If that wasn't you, reply and we'll cancel it.

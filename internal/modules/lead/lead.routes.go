@@ -2,6 +2,7 @@ package lead
 
 import (
 	"context"
+	"log/slog"
 
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
@@ -14,6 +15,11 @@ import (
 type Deps struct {
 	DB *mongo.Database
 	RU *httpx.ResponseUtil
+	// Notifier sends booking emails. Optional — nil means no email is sent, and the booking
+	// behaviour is unchanged. Injected as an interface so the module never names a provider.
+	Notifier BookingNotifier
+	// Log is the module logger, passed to the detached email-send path. Optional.
+	Log *slog.Logger
 }
 
 // Module is the assembled lead feature: repo → service → controller. Built once at startup.
@@ -26,7 +32,11 @@ type Module struct {
 // New assembles the module from its dependencies (constructor injection).
 func New(d Deps) *Module {
 	repo := NewMongoRepo(d.DB.Collection(collectionName))
-	svc := NewService(repo)
+	opts := []ServiceOption{WithLogger(d.Log)}
+	if d.Notifier != nil {
+		opts = append(opts, WithNotifier(d.Notifier))
+	}
+	svc := NewService(repo, opts...)
 	return &Module{
 		Service:    svc,
 		controller: newController(svc, d.RU),

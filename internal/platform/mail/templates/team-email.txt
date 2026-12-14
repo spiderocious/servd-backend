@@ -1,0 +1,37 @@
+New demo booking: {{.Restaurant}}
+
+{{.LongDate}}
+{{.Time}} to {{.EndTime}}, Lagos time
+{{.ModeLabel}} with {{.Name}}
+
+TO DO: {{.TodoTitle}}
+{{.TodoBody}}
+
+THEIR DETAILS
+Name: {{.Name}}
+Restaurant name: {{.Restaurant}}
+Work email: {{.Email}}
+Phone number: {{if .Phone}}{{.Phone}}{{else}}Not given{{end}}
+{{- if .WhatsAppURL}}
+WhatsApp: {{.WhatsAppURL}}
+{{- end}}
+
+THEIR RESTAURANT
+What kind of place is it? {{.TypeLabel}}
+How many tables? {{.TablesLabel}}
+Locations: {{.LocationsLabel}}
+Plan they're looking at: {{.PlanLabel}}
+
+THEIR DEMO
+Day: {{.FullDate}}
+Time: {{.Time}}, Lagos time
+How should we meet? {{.ModeLabel}}
+
+ABOUT THIS BOOKING
+Booked: {{.BookedAt}}
+Came from: {{.Source}}
+Booking ID: {{.ID}}
+Request ID: {{.RequestID}}
+
+--
+Reply to this email to write to {{.FirstName}}. The demo is attached as a calendar file.

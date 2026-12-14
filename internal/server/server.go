@@ -14,6 +14,7 @@ import (
 	"servd/backend/internal/platform/config"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/mongo"
+	"servd/backend/internal/platform/notify"
 	"servd/backend/internal/platform/redis"
 
 	"github.com/gin-gonic/gin"
@@ -56,16 +57,41 @@ func New(ctx context.Context, cfg config.Config, mc *mongo.Client, rc *redis.Cli
 		Prefix: "rl:demo",
 	}, ru, log)
 
+	// --- mail notifier (pluggable provider; noop when no key, so bookings never depend on it) ---
+	notifier := buildNotifier(cfg, log)
+
 	// --- modules under /api/v1 ---
 	v1 := engine.Group("/api/v1")
 
-	leadMod := lead.New(lead.Deps{DB: mc.DB(), RU: ru})
+	leadMod := lead.New(lead.Deps{DB: mc.DB(), RU: ru, Notifier: notifier, Log: log})
 	if err := leadMod.Init(ctx); err != nil {
 		return nil, err
 	}
 	leadMod.Register(v1, demoLimiter.Middleware())
 
 	return s, nil
+}
+
+// buildNotifier selects the email provider from config. Resend when a key is present; otherwise
+// a noop sender that only logs — so a missing mail key degrades gracefully and never blocks boot
+// or a booking. Swapping providers later is a change HERE and nowhere else.
+func buildNotifier(cfg config.Config, log *slog.Logger) lead.BookingNotifier {
+	mc := cfg.Mail
+	var sender notify.Sender
+	if mc.Enabled() {
+		sender = notify.NewResend(mc.ResendAPIKey)
+		log.Info("mail provider: resend", "from", mc.From, "team", mc.TeamRecipients)
+	} else {
+		sender = notify.NewNoop(log)
+		log.Warn("mail provider: noop (no RESEND_API_KEY) — booking emails will be logged, not sent")
+	}
+	return notify.New(sender, notify.Config{
+		From:           mc.From,
+		TeamRecipients: mc.TeamRecipients,
+		ReplyTo:        mc.ReplyTo,
+		AssetBase:      mc.AssetBase,
+		SiteURL:        mc.SiteURL,
+	}, log)
 }
 
 // healthz is the Brimble health probe (RFC §11b.iii): cheap, pings Mongo + Redis so a dead

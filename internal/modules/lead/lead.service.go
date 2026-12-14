@@ -3,6 +3,7 @@ package lead
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"regexp"
 	"strings"
 	"time"
@@ -20,11 +21,48 @@ type service struct {
 	repo Repository
 	// now is injectable so tests can pin "today" for the date-window rule.
 	now func() time.Time
+	// notifier sends the booking emails. Optional: nil = don't send (never affects the booking).
+	notifier BookingNotifier
+	// log is used for the detached email-send path (nil = slog.Default()).
+	log *slog.Logger
+	// dispatch runs the email send. Default is a detached goroutine so a slow/failed send never
+	// blocks or fails the HTTP response (HANDOFF rule 4). Tests override it to run synchronously.
+	dispatch func(func())
 }
 
-func NewService(repo Repository) Service {
-	return &service{repo: repo, now: func() time.Time { return time.Now() }}
+func NewService(repo Repository, opts ...ServiceOption) Service {
+	s := &service{
+		repo:     repo,
+		now:      func() time.Time { return time.Now() },
+		log:      slog.Default(),
+		dispatch: func(fn func()) { go fn() },
+	}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
 }
+
+// ServiceOption configures the service at construction (constructor injection, RFC §9e).
+type ServiceOption func(*service)
+
+// WithNotifier wires the mail seam. When unset, the module does not send any email.
+func WithNotifier(n BookingNotifier) ServiceOption { return func(s *service) { s.notifier = n } }
+
+// WithLogger sets the logger used by the detached email-send path.
+func WithLogger(l *slog.Logger) ServiceOption {
+	return func(s *service) {
+		if l != nil {
+			s.log = l
+		}
+	}
+}
+
+// withNow pins the clock (used by tests for the date-window rule).
+func withNow(now func() time.Time) ServiceOption { return func(s *service) { s.now = now } }
+
+// withDispatch overrides how the email send is scheduled (tests run it synchronously).
+func withDispatch(d func(func())) ServiceOption { return func(s *service) { s.dispatch = d } }
 
 var (
 	emailRe = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
@@ -131,6 +169,10 @@ func (s *service) Create(ctx context.Context, in CreateDemoRequestInput) httpx.S
 
 	switch err := s.repo.Insert(ctx, doc); {
 	case err == nil:
+		// New booking only (never on CodeDuplicate): send the confirmation + team emails.
+		// Saved first, so a failed email can never fail the booking (HANDOFF rule 4). Fire on a
+		// detached goroutine with a fresh context — the request ctx is cancelled once we respond.
+		s.notifyBooked(doc)
 		return httpx.Ok(doc.toView(), CodeBooked)
 	case errors.Is(err, ErrSlotTaken):
 		return httpx.Err[DemoRequestView](httpx.NewFailure(CodeSlotTaken))
@@ -143,6 +185,29 @@ func (s *service) Create(ctx context.Context, in CreateDemoRequestInput) httpx.S
 	default:
 		return httpx.Err[DemoRequestView](httpx.NewFailure(CodePersist).WithDiagnostic(err.Error()))
 	}
+}
+
+// notifyBooked sends the booking emails off the request path. It uses a fresh, bounded context
+// (the HTTP request's context is cancelled the moment we return the 201), preserves the trace_id
+// for log correlation, and recovers from any panic so a mail bug can never crash the process.
+func (s *service) notifyBooked(doc demoDoc) {
+	if s.notifier == nil {
+		return
+	}
+	booking := doc.toBooking()
+	traceID := doc.TraceID
+	s.dispatch(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				s.log.Error("panic while sending booking emails", "booking", booking.ID, "panic", r)
+			}
+		}()
+		ctx, cancel := context.WithTimeout(logging.WithTrace(context.Background(), traceID), 30*time.Second)
+		defer cancel()
+		if err := s.notifier.SendBookingEmails(ctx, booking); err != nil {
+			s.log.Error("booking emails failed (booking is unaffected)", "booking", booking.ID, "trace_id", traceID, "err", err)
+		}
+	})
 }
 
 // validateDate enforces: Lagos time, tomorrow..60 days ahead, never a Sunday (spec).

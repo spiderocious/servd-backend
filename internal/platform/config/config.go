@@ -34,6 +34,27 @@ type Config struct {
 	ShutdownTimeout time.Duration
 	MongoTimeout    time.Duration
 	RedisTimeout    time.Duration
+	// Mail / notifications (outbound email for demo bookings).
+	Mail MailConfig
+}
+
+// MailConfig configures outbound email. The provider is pluggable (RFC SoC): "resend" uses the
+// Resend API; "noop" (or a missing key) logs instead of sending, so dev and boot never depend on
+// an external mail service. The API key is read from env and never logged or committed.
+type MailConfig struct {
+	Provider       string   // "resend" | "noop"
+	ResendAPIKey   string   // required when Provider=resend; empty forces noop
+	From           string   // "Servd <tariq@servd.io>" — must be a VERIFIED Resend sender
+	TeamRecipients []string // team inbox(es), comma-separated in env
+	ReplyTo        string   // optional override for the customer email's Reply-To
+	AssetBase      string   // public https host for email PNGs (…/email)
+	SiteURL        string   // https://getservd.io
+}
+
+// Enabled reports whether a real provider is configured. When false, the app wires the noop
+// sender so bookings still succeed without sending anything.
+func (m MailConfig) Enabled() bool {
+	return m.Provider == "resend" && strings.TrimSpace(m.ResendAPIKey) != ""
 }
 
 // Load reads config from env and validates the non-negotiables. It returns an error (never
@@ -55,6 +76,15 @@ func Load() (Config, error) {
 		ShutdownTimeout: dur("HTTP_SHUTDOWN_TIMEOUT", 10*time.Second),
 		MongoTimeout:    dur("MONGO_TIMEOUT", 10*time.Second),
 		RedisTimeout:    dur("REDIS_TIMEOUT", 5*time.Second),
+		Mail: MailConfig{
+			Provider:       getenv("MAIL_PROVIDER", "resend"),
+			ResendAPIKey:   strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
+			From:           getenv("MAIL_FROM", "Servd <tariq@servd.io>"),
+			TeamRecipients: splitCSV(os.Getenv("MAIL_TEAM_RECIPIENTS")),
+			ReplyTo:        strings.TrimSpace(os.Getenv("MAIL_REPLY_TO")),
+			AssetBase:      getenv("MAIL_ASSET_BASE", "https://getservd.io/email"),
+			SiteURL:        getenv("MAIL_SITE_URL", "https://getservd.io"),
+		},
 	}
 
 	// The one hard requirement — no silent fallback (safety guarantee).
