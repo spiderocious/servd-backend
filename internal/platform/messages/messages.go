@@ -1,0 +1,72 @@
+// Package messages is the one message registry (RFC §4b): all human-facing strings
+// (success + error + validation) are message keys resolved here — no inline literals in
+// services or controllers. English-only today (en-NG default); adding a locale is adding a
+// table, not changing code. A missing key is a boot-time error, surfaced loudly.
+package messages
+
+import (
+	"fmt"
+	"sync"
+)
+
+const DefaultLocale = "en-NG"
+
+var (
+	mu    sync.RWMutex
+	table = map[string]map[string]string{ // locale -> key -> text
+		DefaultLocale: {
+			// platform / request
+			"request.ok":          "OK",
+			"request.malformed":   "We couldn't read that request.",
+			"request.validation":  "Some fields need another look.",
+			"request.not_found":   "Not found.",
+			"request.server_fault": "Something went wrong on our end.",
+			// lead module
+			"lead.created":        "Thanks — we've got your details.",
+			"lead.duplicate":      "You've already reached out — we'll be in touch.",
+			"lead.validation":     "Please check the details you entered.",
+		},
+	}
+)
+
+// Register adds or overrides a key for a locale (modules may register their own at init).
+func Register(locale, key, text string) {
+	mu.Lock()
+	defer mu.Unlock()
+	if table[locale] == nil {
+		table[locale] = map[string]string{}
+	}
+	table[locale][key] = text
+}
+
+// Get resolves a key for a locale, falling back to the default locale. It never returns a
+// generic "request failed": a truly missing key is a programming error we want to see, so
+// it returns a visibly-marked string (and MustHave, used at boot, hard-fails instead).
+func Get(locale, key string) string {
+	mu.RLock()
+	defer mu.RUnlock()
+	if loc, ok := table[locale]; ok {
+		if txt, ok := loc[key]; ok {
+			return txt
+		}
+	}
+	if txt, ok := table[DefaultLocale][key]; ok {
+		return txt
+	}
+	return "[missing:" + key + "]"
+}
+
+// MustHave verifies every key exists in the default locale; call it at boot after all
+// modules have registered. A missing key fails startup (RFC §4b.ii) rather than shipping
+// a blank message to a user.
+func MustHave(keys ...string) error {
+	mu.RLock()
+	defer mu.RUnlock()
+	def := table[DefaultLocale]
+	for _, k := range keys {
+		if _, ok := def[k]; !ok {
+			return fmt.Errorf("messages: required key %q missing from default locale %q", k, DefaultLocale)
+		}
+	}
+	return nil
+}
