@@ -107,7 +107,7 @@ func (ct *controller) listForOrder(c *gin.Context) {
 	if _, ok := ct.biz(c); !ok {
 		return
 	}
-	orderID, ok := ct.idParam(c, "orderId")
+	orderID, ok := ct.idParam(c, "id") // param name must match the route's `:id` (shared with order)
 	if !ok {
 		return
 	}

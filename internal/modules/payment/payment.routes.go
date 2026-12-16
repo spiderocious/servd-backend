@@ -83,7 +83,11 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		staff.GET("/:id", m.controller.get)
 		staff.POST("/refund", m.requireRefund, m.controller.refund) // extra issue-refunds gate
 	}
-	r.GET("/staff/orders/:orderId/payments", m.auth, m.requireCollect, m.controller.listForOrder)
+	// Payments for an order. The path segment MUST use the SAME wildcard name (`:id`) the order
+	// module registers at `/staff/orders/:id/...` — gin/httprouter forbids two different param names
+	// (`:id` vs `:orderId`) at the same position on one engine, and the composition root mounts both
+	// modules together.
+	r.GET("/staff/orders/:id/payments", m.auth, m.requireCollect, m.controller.listForOrder)
 
 	// webhooks — PUBLIC, unauthenticated, raw-body; signature is the auth (RFC §6f.i)
 	r.POST("/webhooks/payshiga", m.controller.webhook("payshiga"))
