@@ -36,6 +36,65 @@ previews = false
 domains = [ "servd-backend.brimble.app" ]
 public = true
 
+# Worker — the SAME image as servd-backend (one Dockerfile, one build), launched with a different
+# start command so it runs cmd/worker instead of cmd/api. The worker is the only process that
+# drains the transactional outbox + the timer loops (SSE delivery, subscription renewals every 60s,
+# payout execution every 30s with verify-before-retry, order auto-advance). A stopped worker's only
+# symptom is silence — writes still commit, but no realtime/renewal/payout work happens. It connects
+# only; it never migrates (that is the api service's pre-start `/app/migrate up`) and never serves
+# HTTP, so no port, no health route, no domain, not public.
+#
+# Why its own service and not fused into api: the api scales with request traffic (safe to run N
+# replicas), but the worker MUST be a singleton — two workers would double-drain the outbox, double
+# every renewal tick and execute each payout twice. So it is pinned to exactly one replica.
+#
+# No `watch` filter (same as the api): api and worker import the identical internal packages (a
+# modular monolith — the worker links every module to drain its events), so almost any code change
+# legitimately affects both. Path-filtering the worker would risk it silently running stale business
+# logic, which is worse than an unnecessary restart. Every push rebuilds both; the worker restart is
+# harmless because the timer loops verify-before-retry on boot.
+[services.servd-worker]
+type = "worker"
+region = "afr-west"
+files = []
+alerts = []
+
+[services.servd-worker.build]
+dockerfile = "Dockerfile"
+watch = []
+cache = true
+health_check = false
+
+[services.servd-worker.deploy]
+# Replace the image entrypoint (tini -- /app/api) with the worker binary. Same image, different
+# process role. No before_start: the api service already runs `/app/migrate up` pre-start, and only
+# one process may migrate — the worker connects to an already-migrated schema.
+start = "/app/worker"
+auto_deploy = true
+
+[services.servd-worker.env]
+# Cosmetic today (the role is chosen by which binary runs, not this var), but keep it accurate so
+# the worker's logs and the dashboard report role=worker.
+PROCESS_ROLE = "worker"
+
+[services.servd-worker.scale]
+# Exactly one. The worker is a singleton by design — see the note above.
+replicas = 1
+
+[services.servd-worker.resources]
+# Smaller than the api: no request fan-in, just the outbox drain + a few tickers. Same disk floor.
+cpu = 0.2
+memory = "0.5gb"
+disk = "3gb"
+
+[services.servd-worker.network]
+# No inbound HTTP at all: background process only.
+http2 = false
+maintenance = false
+previews = false
+domains = []
+public = false
+
 # Postgres — the source of truth (orders, money/ledger, identity, …). Same region as the service,
 # Mongo and Redis. Private (no public access); TLS on. Disk is double the ephemeral stores since
 # this is durable state. Migrations run pre-start; connect-only — the app never creates/drops it.
