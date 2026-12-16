@@ -1,0 +1,38 @@
+# sqlc — generates type-safe Go from SQL against the migration schema (RFC §2g: pgx + sqlc, no
+# ORM). The schema is the SAME migration files the app runs, so generated code can never drift
+# from the live schema. Queries live per module under internal/modules/<name>/queries/*.sql and
+# generate into that module's db subpackage.
+version: "2"
+sql:
+  - engine: "postgresql"
+    schema: "internal/platform/migrate/migrations"
+    queries: "internal/db/queries"
+    gen:
+      go:
+        package: "db"
+        out: "internal/db/gen"
+        sql_package: "pgx/v5"
+        emit_json_tags: false
+        emit_pointers_for_null_types: true
+        emit_interface: true
+        emit_empty_slices: true
+        overrides:
+          - db_type: "uuid"
+            go_type:
+              import: "github.com/google/uuid"
+              type: "UUID"
+          - db_type: "timestamptz"
+            go_type: "time.Time"
+          - db_type: "timestamptz"
+            nullable: true
+            go_type:
+              import: "time"
+              type: "Time"
+              pointer: true
+          # jsonb as string: under QueryExecModeExec (PgBouncer-safe, no server describe) pgx
+          # can't infer that a []byte param targets jsonb and would send bytea. A string param +
+          # an explicit ::jsonb cast in the query encodes correctly. So jsonb columns are string.
+          - db_type: "jsonb"
+            go_type: "string"
+          - db_type: "pg_catalog.jsonb"
+            go_type: "string"

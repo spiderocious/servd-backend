@@ -15,6 +15,7 @@ import (
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/mongo"
 	"servd/backend/internal/platform/notify"
+	"servd/backend/internal/platform/postgres"
 	"servd/backend/internal/platform/redis"
 
 	"github.com/gin-gonic/gin"
@@ -24,14 +25,16 @@ import (
 type Server struct {
 	Engine *gin.Engine
 	cfg    config.Config
+	pg     *postgres.Client
 	mongo  *mongo.Client
 	redis  *redis.Client
 	log    *slog.Logger
 }
 
-// New builds the server: connects nothing itself except wiring (Mongo + Redis are passed in,
-// already connected), registers middleware + routes, and runs each module's one-time Init.
-func New(ctx context.Context, cfg config.Config, mc *mongo.Client, rc *redis.Client, log *slog.Logger) (*Server, error) {
+// New builds the server: connects nothing itself except wiring (Postgres + Mongo + Redis are
+// passed in, already connected), registers middleware + routes, and runs each module's one-time
+// Init.
+func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.Client, rc *redis.Client, log *slog.Logger) (*Server, error) {
 	if cfg.IsProd() {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -44,7 +47,7 @@ func New(ctx context.Context, cfg config.Config, mc *mongo.Client, rc *redis.Cli
 	engine.Use(httpx.Recovery(ru, log))
 	engine.Use(httpx.CORS(cfg.AllowOrigins))
 
-	s := &Server{Engine: engine, cfg: cfg, mongo: mc, redis: rc, log: log}
+	s := &Server{Engine: engine, cfg: cfg, pg: pg, mongo: mc, redis: rc, log: log}
 
 	// --- platform routes ---
 	engine.GET("/healthz", s.healthz)
@@ -99,6 +102,11 @@ func buildNotifier(cfg config.Config, log *slog.Logger) lead.BookingNotifier {
 // does NOT fail health, because rate limiting fails open — the service still books demos.
 func (s *Server) healthz(c *gin.Context) {
 	status := http.StatusOK
+	pgState := "ok"
+	if err := s.pg.Ping(c.Request.Context()); err != nil {
+		status = http.StatusServiceUnavailable
+		pgState = "unreachable"
+	}
 	mongoState := "ok"
 	if err := s.mongo.Ping(c.Request.Context()); err != nil {
 		status = http.StatusServiceUnavailable
@@ -109,8 +117,9 @@ func (s *Server) healthz(c *gin.Context) {
 		redisState = "unreachable" // noted, but not fatal (fail-open limiter)
 	}
 	c.JSON(status, gin.H{
-		"status": map[bool]string{true: "ok", false: "degraded"}[status == http.StatusOK],
-		"mongo":  mongoState,
-		"redis":  redisState,
+		"status":   map[bool]string{true: "ok", false: "degraded"}[status == http.StatusOK],
+		"postgres": pgState,
+		"mongo":    mongoState,
+		"redis":    redisState,
 	})
 }

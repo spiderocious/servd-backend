@@ -23,6 +23,7 @@ type Config struct {
 	MongoURI     string // REQUIRED. Any driver-accepted URI form.
 	MongoDB      string // database name to use within that server
 	RedisURL     string // REQUIRED. redis:// or rediss:// (TLS). Used for rate limiting.
+	DatabaseURL  string // REQUIRED. Postgres DSN (postgres://… or postgresql://…). Source of truth.
 	AllowOrigins []string
 	Locale       string
 	// Rate limiting (RFC §12f.i) — per-IP fixed window on the public endpoint.
@@ -34,6 +35,11 @@ type Config struct {
 	ShutdownTimeout time.Duration
 	MongoTimeout    time.Duration
 	RedisTimeout    time.Duration
+	PostgresTimeout time.Duration
+	// Postgres pool sizing. Kept modest + PgBouncer-transaction-mode-safe (no reliance on
+	// session-pinned server state). Tune via env when a pooler/bigger instance lands.
+	PGMaxConns int32
+	PGMinConns int32
 	// Mail / notifications (outbound email for demo bookings).
 	Mail MailConfig
 }
@@ -67,6 +73,7 @@ func Load() (Config, error) {
 		MongoURI:        os.Getenv("MONGO_URI"),
 		MongoDB:         getenv("MONGO_DB", "servd"),
 		RedisURL:        os.Getenv("REDIS_URL"),
+		DatabaseURL:     os.Getenv("DATABASE_URL"),
 		Locale:          getenv("DEFAULT_LOCALE", "en-NG"),
 		AllowOrigins:    splitCSV(getenv("CORS_ALLOW_ORIGINS", "")),
 		RateLimitMax:    intenv("RATE_LIMIT_MAX", 5),
@@ -76,6 +83,9 @@ func Load() (Config, error) {
 		ShutdownTimeout: dur("HTTP_SHUTDOWN_TIMEOUT", 10*time.Second),
 		MongoTimeout:    dur("MONGO_TIMEOUT", 10*time.Second),
 		RedisTimeout:    dur("REDIS_TIMEOUT", 5*time.Second),
+		PostgresTimeout: dur("POSTGRES_TIMEOUT", 10*time.Second),
+		PGMaxConns:      int32(intenv("PG_MAX_CONNS", 10)),
+		PGMinConns:      int32(intenv("PG_MIN_CONNS", 2)),
 		Mail: MailConfig{
 			Provider:       getenv("MAIL_PROVIDER", "resend"),
 			ResendAPIKey:   strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
@@ -99,6 +109,11 @@ func Load() (Config, error) {
 	// Redis is required at boot (rate limiting is always on). It is connect-only and never flushed.
 	if strings.TrimSpace(c.RedisURL) == "" {
 		return Config{}, fmt.Errorf("REDIS_URL is required and was not set (rate limiting depends on Redis)")
+	}
+	// Postgres is the source of truth for everything transactional. Required at boot (no fallback);
+	// connect-only — the schema is owned by migrations, never created at runtime.
+	if strings.TrimSpace(c.DatabaseURL) == "" {
+		return Config{}, fmt.Errorf("DATABASE_URL is required and was not set (Postgres is the source of truth)")
 	}
 	return c, nil
 }

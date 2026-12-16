@@ -1,7 +1,8 @@
 // Command api is the Servd backend's HTTP process (RFC §2c.i, role "api"). It loads config,
-// connects to Mongo (the ONLY database in this slice — no Redis, no Postgres yet), builds the
+// connects to Postgres (source of truth), Mongo and Redis — connect-only, never creating or
+// migrating a schema (migrations are the separate `cmd/migrate` pre-start command) — builds the
 // server, and serves with graceful shutdown. Any boot failure exits non-zero so a bad deploy
-// never serves traffic (RFC §11b.ii). The app never starts a database; it only connects.
+// never serves traffic (RFC §11b.ii).
 package main
 
 import (
@@ -16,6 +17,7 @@ import (
 	"servd/backend/internal/platform/config"
 	"servd/backend/internal/platform/logging"
 	"servd/backend/internal/platform/mongo"
+	"servd/backend/internal/platform/postgres"
 	"servd/backend/internal/platform/redis"
 	"servd/backend/internal/server"
 )
@@ -36,9 +38,24 @@ func run() error {
 	log := logging.New(cfg.Env)
 	log.Info("booting", "env", cfg.Env, "role", cfg.ProcessRole, "port", cfg.Port, "db", cfg.MongoDB)
 
-	// Connect to Mongo (verifies with a ping). Fails the boot if unreachable.
-	bootCtx, cancel := context.WithTimeout(context.Background(), cfg.MongoTimeout+5*time.Second)
+	bootCtx, cancel := context.WithTimeout(context.Background(), cfg.MongoTimeout+cfg.PostgresTimeout+10*time.Second)
 	defer cancel()
+
+	// Connect to Postgres (source of truth). Connect-only; schema is owned by migrations, which
+	// run as the separate pre-start `cmd/migrate up`. Fails the boot if unreachable.
+	pg, err := postgres.Connect(bootCtx, postgres.Config{
+		URL:      cfg.DatabaseURL,
+		Timeout:  cfg.PostgresTimeout,
+		MaxConns: cfg.PGMaxConns,
+		MinConns: cfg.PGMinConns,
+	})
+	if err != nil {
+		return err
+	}
+	defer pg.Close()
+	log.Info("postgres connected")
+
+	// Connect to Mongo (verifies with a ping). Fails the boot if unreachable.
 	mc, err := mongo.Connect(bootCtx, cfg.MongoURI, cfg.MongoDB, cfg.MongoTimeout)
 	if err != nil {
 		return err
@@ -58,7 +75,7 @@ func run() error {
 	defer func() { _ = rc.Close() }()
 	log.Info("redis connected")
 
-	srv, err := server.New(bootCtx, cfg, mc, rc, log)
+	srv, err := server.New(bootCtx, cfg, pg, mc, rc, log)
 	if err != nil {
 		return err
 	}
