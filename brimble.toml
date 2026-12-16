@@ -69,8 +69,12 @@ health_check = false
 # Replace the image entrypoint (tini -- /app/api) with the worker binary. Same image, different
 # process role. No before_start: the api service already runs `/app/migrate up` pre-start, and only
 # one process may migrate — the worker connects to an already-migrated schema.
+#
+# No auto_deploy here: it is a pause/resume toggle that Brimble supports only for web services, MCP
+# servers and static sites — setting it on a worker makes config-apply fail ("Pausing deployments is
+# only available for web services…"). The worker still rebuilds and deploys alongside the project on
+# each push; it just doesn't carry the web-service pause flag.
 start = "/app/worker"
-auto_deploy = true
 
 [services.servd-worker.env]
 # Cosmetic today (the role is chosen by which binary runs, not this var), but keep it accurate so
