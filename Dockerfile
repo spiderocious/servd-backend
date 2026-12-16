@@ -34,6 +34,17 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api
 
+# Also build the migrate runner + the worker. The platform runs `/app/migrate up` as the
+# pre-start command (brimble.toml before_start) so the schema is at head before any process
+# serves; the worker is the PROCESS_ROLE=worker instance (drains the outbox + timers). Both are
+# tiny static binaries and keep schema migration OUT of the api/worker processes (no startup race).
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags="-s -w" -o /out/worker ./cmd/worker
+
 # ---------- runtime stage ----------
 # Alpine: has /bin/sh (required by the platform's start wrapper), ships a package
 # manager only at build time, and runs as a created non-root user at runtime.
@@ -45,8 +56,11 @@ WORKDIR /app
 RUN apk add --no-cache ca-certificates tini \
     && addgroup -S servd && adduser -S -G servd servd
 
-# Copy the static binary in and hand ownership to the non-root user.
+# Copy the static binaries in and hand ownership to the non-root user. `migrate` runs as the
+# platform pre-start command; `worker` is launched by the worker instance's start command.
 COPY --from=build --chown=servd:servd /out/api /app/api
+COPY --from=build --chown=servd:servd /out/migrate /app/migrate
+COPY --from=build --chown=servd:servd /out/worker /app/worker
 
 # Document the default port; Brimble assigns $PORT at runtime and the app reads it.
 ENV PORT=8080

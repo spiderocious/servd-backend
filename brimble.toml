@@ -16,7 +16,10 @@ cache = true
 health_check = true
 
 [services.servd-backend.deploy]
-before_start = ""
+# Pre-start: bring the schema to head (forward-only) BEFORE the api serves. Idempotent — a no-op
+# when already current. Reads DATABASE_URL from the service env. Keeps migration out of the api
+# process so api + worker never race to migrate.
+before_start = "/app/migrate up"
 health = "/healthz"
 port = 8080
 auto_deploy = true
