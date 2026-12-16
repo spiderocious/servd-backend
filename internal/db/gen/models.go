@@ -11,6 +11,16 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AdminUser struct {
+	ID         uuid.UUID
+	Email      string
+	Name       string
+	Role       string
+	Active     bool
+	CreatedAt  time.Time
+	LastSeenAt *time.Time
+}
+
 type Area struct {
 	ID         uuid.UUID
 	BusinessID uuid.UUID
@@ -18,6 +28,18 @@ type Area struct {
 	Name       string
 	SortOrder  int32
 	CreatedAt  time.Time
+}
+
+type AvailabilityState struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+	BranchID   pgtype.UUID
+	TargetKind string
+	TargetID   uuid.UUID
+	State      string
+	Until      *time.Time
+	SetBy      pgtype.UUID
+	SetAt      time.Time
 }
 
 type Branch struct {
@@ -34,21 +56,71 @@ type Branch struct {
 }
 
 type Business struct {
-	ID        uuid.UUID
-	Name      string
-	Slug      string
-	Type      *string
-	Status    string
-	Timezone  string
-	Currency  string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID              uuid.UUID
+	Name            string
+	Slug            string
+	Type            *string
+	Status          string
+	Timezone        string
+	Currency        string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	SuspendedReason *string
+	SuspendedAt     *time.Time
+	SuspendedBy     pgtype.UUID
 }
 
 type BusinessSetting struct {
 	BusinessID uuid.UUID
 	Settings   string
 	UpdatedAt  time.Time
+}
+
+type Call struct {
+	ID              uuid.UUID
+	BusinessID      uuid.UUID
+	BranchID        uuid.UUID
+	TableID         pgtype.UUID
+	AreaID          pgtype.UUID
+	Status          string
+	ReasonID        pgtype.UUID
+	Note            *string
+	Source          string
+	EstimateSeconds int32
+	LinkedOrderID   pgtype.UUID
+	AcceptedBy      pgtype.UUID
+	CreatedAt       time.Time
+	AcceptedAt      *time.Time
+	DoneAt          *time.Time
+	CancelledAt     *time.Time
+}
+
+type CallPass struct {
+	ID       uuid.UUID
+	CallID   uuid.UUID
+	StaffID  uuid.UUID
+	Reason   *string
+	PassedAt time.Time
+}
+
+type CallReason struct {
+	ID         uuid.UUID
+	BusinessID pgtype.UUID
+	Label      string
+	Active     bool
+	SortOrder  int32
+	IsSystem   bool
+	CreatedAt  time.Time
+}
+
+type Category struct {
+	ID          uuid.UUID
+	MenuGroupID uuid.UUID
+	BusinessID  uuid.UUID
+	Name        string
+	Visible     bool
+	SortOrder   int32
+	CreatedAt   time.Time
 }
 
 type ConfigEntry struct {
@@ -72,6 +144,14 @@ type Credential struct {
 	UpdatedAt    time.Time
 }
 
+type Currency struct {
+	Code       string
+	Symbol     string
+	Name       string
+	MinorUnits int32
+	Active     bool
+}
+
 type Device struct {
 	ID         uuid.UUID
 	BusinessID uuid.UUID
@@ -83,6 +163,19 @@ type Device struct {
 	CreatedAt  time.Time
 }
 
+type ExchangeRate struct {
+	BaseCode  string
+	QuoteCode string
+	RatePpm   int64
+	AsOf      time.Time
+}
+
+type GeoState struct {
+	Code      string
+	Name      string
+	SortOrder int32
+}
+
 type IdempotencyKey struct {
 	ID             int64
 	IdemKey        string
@@ -92,6 +185,131 @@ type IdempotencyKey struct {
 	ResponseStatus *int32
 	ResponseBody   []byte
 	CreatedAt      time.Time
+}
+
+type Invoice struct {
+	ID             uuid.UUID
+	SubscriptionID uuid.UUID
+	BusinessID     uuid.UUID
+	AmountMinor    int64
+	Currency       string
+	PeriodStart    time.Time
+	PeriodEnd      time.Time
+	Status         string
+	PaymentID      pgtype.UUID
+	PdfRef         *string
+	CreatedAt      time.Time
+}
+
+type Item struct {
+	ID             uuid.UUID
+	MenuGroupID    uuid.UUID
+	CategoryID     uuid.UUID
+	BusinessID     uuid.UUID
+	Name           string
+	Tag            *string
+	Description    *string
+	PhotoUrl       *string
+	PrepMinutes    *int32
+	Popular        bool
+	Status         string
+	BasePriceMinor *int64
+	VariationSetID pgtype.UUID
+	SideSetID      pgtype.UUID
+	SortOrder      int32
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+type LedgerAccount struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+	Kind       string
+	Currency   string
+	CreatedAt  time.Time
+}
+
+type LedgerJournal struct {
+	ID             uuid.UUID
+	BusinessID     uuid.UUID
+	Kind           string
+	IdempotencyKey string
+	Currency       string
+	Memo           *string
+	OrderID        pgtype.UUID
+	PaymentID      pgtype.UUID
+	CreatedAt      time.Time
+}
+
+type LedgerLine struct {
+	ID          uuid.UUID
+	JournalID   uuid.UUID
+	AccountID   uuid.UUID
+	Direction   string
+	AmountMinor int64
+	CreatedAt   time.Time
+}
+
+type MenuGroup struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+	BranchID   pgtype.UUID
+	Name       string
+	Color      *string
+	ZOrder     int32
+	Live       bool
+	Schedule   string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+type MenuGroupTable struct {
+	MenuGroupID uuid.UUID
+	TableID     uuid.UUID
+}
+
+type Order struct {
+	ID                 uuid.UUID
+	Ref                string
+	BusinessID         uuid.UUID
+	BranchID           uuid.UUID
+	TableID            pgtype.UUID
+	SessionID          pgtype.UUID
+	Status             string
+	Currency           string
+	SubtotalMinor      int64
+	DiscountMinor      int64
+	ServiceChargeMinor int64
+	TaxTotalMinor      int64
+	TotalMinor         int64
+	TaxLines           string
+	PaymentState       string
+	PaymentMode        string
+	PrepTargetMinutes  int32
+	Note               *string
+	PlacedAt           time.Time
+	StartedAt          *time.Time
+	ReadyAt            *time.Time
+	ServedAt           *time.Time
+	VoidedAt           *time.Time
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+}
+
+type OrderLine struct {
+	ID                     uuid.UUID
+	OrderID                uuid.UUID
+	ItemID                 uuid.UUID
+	ItemNameSnapshot       string
+	VariationID            pgtype.UUID
+	VariationLabelSnapshot *string
+	SideIds                []string
+	SideLabelsSnapshot     []string
+	Qty                    int32
+	UnitPriceMinor         int64
+	LineTotalMinor         int64
+	Note                   *string
+	CreatedAt              time.Time
 }
 
 type OutboxEvent struct {
@@ -106,6 +324,75 @@ type OutboxEvent struct {
 	PublishedAt *time.Time
 	Attempts    int32
 	LastError   *string
+}
+
+type Payment struct {
+	ID             uuid.UUID
+	Ref            string
+	BusinessID     uuid.UUID
+	OrderID        pgtype.UUID
+	SubscriptionID pgtype.UUID
+	Provider       string
+	ProviderRef    *string
+	Method         string
+	AmountMinor    int64
+	FeeMinor       int64
+	Currency       string
+	Status         string
+	Channel        *string
+	HostedUrl      *string
+	CreatedAt      time.Time
+	PaidAt         *time.Time
+}
+
+type Payout struct {
+	ID              uuid.UUID
+	BusinessID      uuid.UUID
+	PayoutAccountID pgtype.UUID
+	AmountMinor     int64
+	Currency        string
+	Status          string
+	ProviderRef     *string
+	ReceiptPdf      *string
+	IdempotencyKey  string
+	CreatedAt       time.Time
+	CompletedAt     *time.Time
+	RequestedBy     pgtype.UUID
+	ApprovedBy      pgtype.UUID
+	ApprovedAt      *time.Time
+	FailureReason   *string
+}
+
+type PayoutAccount struct {
+	ID            uuid.UUID
+	BusinessID    uuid.UUID
+	BankCode      string
+	AccountNumber string
+	AccountName   string
+	Verified      bool
+	IsDefault     bool
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type Plan struct {
+	ID        uuid.UUID
+	Code      string
+	Name      string
+	Currency  string
+	Prices    string
+	Limits    string
+	Features  string
+	SortOrder int32
+	Active    bool
+	CreatedAt time.Time
+}
+
+type RestaurantType struct {
+	Code      string
+	Label     string
+	SortOrder int32
+	Active    bool
 }
 
 type Role struct {
@@ -130,6 +417,90 @@ type Session struct {
 	RevokedAt   *time.Time
 }
 
+type Shift struct {
+	ID             uuid.UUID
+	BusinessID     uuid.UUID
+	UserID         uuid.UUID
+	BranchID       uuid.UUID
+	State          string
+	ScheduledStart *time.Time
+	ScheduledEnd   *time.Time
+	AreasPlanned   []string
+	AreasTonight   []string
+	StartedAt      *time.Time
+	BreakStartedAt *time.Time
+	CoverUserID    pgtype.UUID
+	EndsAt         *time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+type Side struct {
+	ID         uuid.UUID
+	SideSetID  uuid.UUID
+	Label      string
+	PriceMinor int64
+	SortOrder  int32
+}
+
+type SideSet struct {
+	ID          uuid.UUID
+	MenuGroupID uuid.UUID
+	BusinessID  uuid.UUID
+	Name        string
+	CreatedAt   time.Time
+}
+
+type Subscription struct {
+	ID                uuid.UUID
+	BusinessID        uuid.UUID
+	PlanID            uuid.UUID
+	Cycle             string
+	Status            string
+	Provider          string
+	CardAuthRef       *string
+	TrialEndsAt       *time.Time
+	CurrentPeriodEnd  *time.Time
+	PausedUntil       *time.Time
+	CancelAtPeriodEnd bool
+	FailedCharges     int32
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+type Table struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+	AreaID     pgtype.UUID
+	Label      string
+	Seats      int32
+	Status     string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+type TableScan struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+	TableID    uuid.UUID
+	UaClass    string
+	ScannedAt  time.Time
+}
+
+type TableSession struct {
+	ID          uuid.UUID
+	BusinessID  uuid.UUID
+	BranchID    uuid.UUID
+	TableID     uuid.UUID
+	OpenedAt    time.Time
+	ClosedAt    *time.Time
+	SeatedCount *int32
+	OwnerUserID pgtype.UUID
+	CreatedAt   time.Time
+}
+
 type TableToken struct {
 	Token      string
 	TableID    uuid.UUID
@@ -137,6 +508,46 @@ type TableToken struct {
 	BusinessID uuid.UUID
 	Active     bool
 	CreatedAt  time.Time
+}
+
+type TaxRule struct {
+	ID            uuid.UUID
+	BusinessID    uuid.UUID
+	BranchID      pgtype.UUID
+	Name          string
+	RateBps       int32
+	FixedMinor    int64
+	Calc          string
+	Type          string
+	AppliesTo     string
+	Active        bool
+	RegNumber     *string
+	ShowOnReceipt bool
+	Version       int32
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type Ticket struct {
+	ID         uuid.UUID
+	OrderID    uuid.UUID
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+	StationID  pgtype.UUID
+	Status     string
+	Note       *string
+	NewAt      time.Time
+	StartedAt  *time.Time
+	ReadyAt    *time.Time
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+type TicketLineState struct {
+	TicketID    uuid.UUID
+	OrderLineID uuid.UUID
+	Done        bool
+	DoneAt      *time.Time
 }
 
 type User struct {
@@ -150,4 +561,20 @@ type User struct {
 	HomeBranchID pgtype.UUID
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+}
+
+type Variation struct {
+	ID             uuid.UUID
+	VariationSetID uuid.UUID
+	Label          string
+	PriceMinor     *int64
+	SortOrder      int32
+}
+
+type VariationSet struct {
+	ID          uuid.UUID
+	MenuGroupID uuid.UUID
+	BusinessID  uuid.UUID
+	Name        string
+	CreatedAt   time.Time
 }

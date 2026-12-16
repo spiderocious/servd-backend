@@ -33,6 +33,25 @@ previews = false
 domains = [ "servd-backend.brimble.app" ]
 public = true
 
+# Postgres — the source of truth (orders, money/ledger, identity, …). Same region as the service,
+# Mongo and Redis. Private (no public access); TLS on. Disk is double the ephemeral stores since
+# this is durable state. Migrations run pre-start; connect-only — the app never creates/drops it.
+[databases.servd-postgres]
+engine = "postgresql"
+version = "18"
+region = "afr-west"
+cpu = 0.2
+memory = "0.5gb"
+disk = "20gb"
+tls = true
+public = false
+allow_ips = []
+
+[databases.servd-postgres.backups]
+schedule = "0 0 * * * *"
+timezone = "UTC"
+keep = "1209600s"
+
 # Redis — rate-limit counters only (ephemeral). Same region as the service and Mongo.
 [databases.servd-redis]
 engine = "redis"

@@ -1,0 +1,56 @@
+package table
+
+import (
+	"context"
+	"time"
+
+	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/platform/httpx"
+
+	"github.com/google/uuid"
+)
+
+// Repository is the Postgres seam for tables, their QR tokens, menu-group assignment, and scans.
+// Tenant-scoped on business_id throughout (cross-tenant reads return not-found at the service).
+type Repository interface {
+	Create(ctx context.Context, p db.CreateTableParams) (db.Table, error)
+	Get(ctx context.Context, businessID, id uuid.UUID) (db.Table, bool, error)
+	ListForBusiness(ctx context.Context, businessID uuid.UUID) ([]db.Table, error)
+	ListForBranch(ctx context.Context, branchID uuid.UUID) ([]db.Table, error)
+	Update(ctx context.Context, p db.UpdateTableParams) (db.Table, error)
+	SetStatus(ctx context.Context, businessID, id uuid.UUID, status string) error
+	Delete(ctx context.Context, businessID, id uuid.UUID) error
+
+	// QR tokens — one active token per table.
+	CreateToken(ctx context.Context, token string, tableID, branchID, businessID uuid.UUID) error
+	GetActiveToken(ctx context.Context, tableID uuid.UUID) (db.TableToken, bool, error)
+	DeactivateTokens(ctx context.Context, tableID uuid.UUID) error
+	ResolveToken(ctx context.Context, token string) (db.TableToken, bool, error)
+
+	// menu-group assignment (replace-set).
+	ClearMenuGroups(ctx context.Context, tableID uuid.UUID) error
+	AssignMenuGroup(ctx context.Context, menuGroupID, tableID uuid.UUID) error
+
+	// scans.
+	RecordScan(ctx context.Context, businessID, branchID, tableID uuid.UUID, uaClass string) error
+	CountScansSince(ctx context.Context, tableID uuid.UUID, since time.Time) (int64, error)
+	CountBusinessScansSince(ctx context.Context, businessID uuid.UUID, since time.Time) (int64, error)
+}
+
+// controllerService is the surface the controllers call.
+type controllerService interface {
+	Create(ctx context.Context, businessID uuid.UUID, req CreateTableReq) httpx.ServiceResult[TableView]
+	List(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]TableView]
+	Get(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[TableView]
+	Update(ctx context.Context, businessID, id uuid.UUID, req UpdateTableReq) httpx.ServiceResult[TableView]
+	Delete(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[struct{}]
+	Pause(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[TableView]
+	Resume(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[TableView]
+	SetMenuGroups(ctx context.Context, businessID, id uuid.UUID, req SetMenuGroupsReq) httpx.ServiceResult[struct{}]
+	QR(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[QRView]
+	ScansToday(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[ScanCountView]
+
+	// RecordScan is the public guest hit (resolves the token → table → records a scan). ok even when
+	// the token is unknown (we never leak which tokens exist), but then records nothing.
+	RecordScan(ctx context.Context, token, userAgent string) httpx.ServiceResult[struct{}]
+}

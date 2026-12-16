@@ -1,0 +1,187 @@
+package subscription
+
+import (
+	"encoding/json"
+	"time"
+
+	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/platform/money"
+)
+
+// Billing cycles (RFC §3f.iii) and subscription states (RFC §3g.v).
+const (
+	CycleMonthly   = "monthly"
+	CycleQuarterly = "quarterly"
+	CycleAnnual    = "annual"
+
+	StatusTrialing  = "trialing"
+	StatusActive    = "active"
+	StatusPastDue   = "past_due"
+	StatusPaused    = "paused"
+	StatusCancelled = "cancelled"
+)
+
+// trialDays is the card-required free trial length (RFC §3g.v — 14 days with card, first charge at
+// trial_ends_at). maxPauseMonths caps a pause (active ↔ paused up to 3 months).
+const (
+	trialDays      = 14
+	maxPauseMonths = 3
+	maxFailedChargesBeforeCancel = 4 // dunning: after this many failed renewals, cancel
+)
+
+// --- wire requests ---
+
+// ChangePlanReq switches plan and/or cycle. Takes effect immediately (proration is a later pass;
+// today the new price applies from the next period).
+type ChangePlanReq struct {
+	PlanCode string `json:"planCode"`
+	Cycle    string `json:"cycle"`
+}
+
+// SetCardReq saves the card-authorization reference the renewal scheduler recurs on. The auth is
+// obtained by the client via a provider tokenization charge; we only store the reference.
+type SetCardReq struct {
+	AuthRef  string `json:"authRef"`
+	Provider string `json:"provider"`
+}
+
+// PauseReq pauses an active subscription for a number of whole months (1..3).
+type PauseReq struct {
+	Months int `json:"months"`
+}
+
+// --- wire responses ---
+
+// PlanView is one plan in the catalogue (RFC §3f.iv). prices/limits/features are decoded from the
+// plan's jsonb so the frontend reads typed fields, not raw JSON.
+type PlanView struct {
+	ID       string            `json:"id"`
+	Code     string            `json:"code"`
+	Name     string            `json:"name"`
+	Currency string            `json:"currency"`
+	Prices   map[string]int64  `json:"prices"`   // cycle -> minor units
+	Limits   map[string]int64  `json:"limits"`   // -1 = unlimited
+	Features map[string]bool   `json:"features"`
+}
+
+// BillingView is the owner's billing summary (RFC §3f.iii): the current plan + subscription state.
+type BillingView struct {
+	SubscriptionID   string    `json:"subscriptionId"`
+	Status           string    `json:"status"`
+	Cycle            string    `json:"cycle"`
+	Plan             PlanView  `json:"plan"`
+	Price            money.Money `json:"price"` // the price for the chosen cycle
+	Provider         string    `json:"provider"`
+	HasCard          bool      `json:"hasCard"`
+	TrialEndsAt      *string   `json:"trialEndsAt"`
+	CurrentPeriodEnd *string   `json:"currentPeriodEnd"`
+	PausedUntil      *string   `json:"pausedUntil"`
+	CancelAtPeriodEnd bool     `json:"cancelAtPeriodEnd"`
+	FailedCharges    int32     `json:"failedCharges"`
+}
+
+// InvoiceView is one invoice (RFC §3f.v).
+type InvoiceView struct {
+	ID          string      `json:"id"`
+	Amount      money.Money `json:"amount"`
+	Status      string      `json:"status"`
+	PeriodStart string      `json:"periodStart"`
+	PeriodEnd   string      `json:"periodEnd"`
+	PdfRef      *string     `json:"pdfRef"`
+	CreatedAt   string      `json:"createdAt"`
+}
+
+// --- mappers ---
+
+func iso(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+func isoPtr(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := t.UTC().Format(time.RFC3339)
+	return &s
+}
+
+// decodeJSONMap safely decodes a plan jsonb string into a typed map; a malformed value yields an
+// empty map rather than a failure (plans are migration-seeded, so this is belt-and-braces).
+func decodeInt64Map(s string) map[string]int64 {
+	out := map[string]int64{}
+	if s == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(s), &out)
+	return out
+}
+
+func decodeBoolMap(s string) map[string]bool {
+	out := map[string]bool{}
+	if s == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(s), &out)
+	return out
+}
+
+func toPlanView(p db.Plan) PlanView {
+	return PlanView{
+		ID:       p.ID.String(),
+		Code:     p.Code,
+		Name:     p.Name,
+		Currency: p.Currency,
+		Prices:   decodeInt64Map(p.Prices),
+		Limits:   decodeInt64Map(p.Limits),
+		Features: decodeBoolMap(p.Features),
+	}
+}
+
+// priceForCycle reads the plan's price for a cycle; 0 if the cycle isn't priced.
+func priceForCycle(p db.Plan, cycle string) money.Money {
+	return money.New(decodeInt64Map(p.Prices)[cycle], money.Currency(p.Currency))
+}
+
+func toBillingView(s db.Subscription, p db.Plan) BillingView {
+	return BillingView{
+		SubscriptionID:    s.ID.String(),
+		Status:            s.Status,
+		Cycle:             s.Cycle,
+		Plan:              toPlanView(p),
+		Price:             priceForCycle(p, s.Cycle),
+		Provider:          s.Provider,
+		HasCard:           s.CardAuthRef != nil && *s.CardAuthRef != "",
+		TrialEndsAt:       isoPtr(s.TrialEndsAt),
+		CurrentPeriodEnd:  isoPtr(s.CurrentPeriodEnd),
+		PausedUntil:       isoPtr(s.PausedUntil),
+		CancelAtPeriodEnd: s.CancelAtPeriodEnd,
+		FailedCharges:     s.FailedCharges,
+	}
+}
+
+func toInvoiceView(i db.Invoice) InvoiceView {
+	return InvoiceView{
+		ID:          i.ID.String(),
+		Amount:      money.New(i.AmountMinor, money.Currency(i.Currency)),
+		Status:      i.Status,
+		PeriodStart: iso(i.PeriodStart),
+		PeriodEnd:   iso(i.PeriodEnd),
+		PdfRef:      i.PdfRef,
+		CreatedAt:   iso(i.CreatedAt),
+	}
+}
+
+// periodEnd advances a period start by the cycle length (RFC §6e.ii).
+func periodEnd(from time.Time, cycle string) time.Time {
+	switch cycle {
+	case CycleQuarterly:
+		return from.AddDate(0, 3, 0)
+	case CycleAnnual:
+		return from.AddDate(1, 0, 0)
+	default:
+		return from.AddDate(0, 1, 0)
+	}
+}
+
+// validCycle reports whether a cycle string is one of the three allowed.
+func validCycle(c string) bool {
+	return c == CycleMonthly || c == CycleQuarterly || c == CycleAnnual
+}

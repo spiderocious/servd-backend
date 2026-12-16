@@ -1,0 +1,161 @@
+package identity
+
+import (
+	"servd/backend/internal/platform/codes"
+	"servd/backend/internal/platform/httpx"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+)
+
+// controller is the HTTP boundary (RFC §2d): parse + validate the request, call the service, and
+// hand the ServiceResult to ResponseUtil. It never contains business logic and never touches a
+// datastore. *gin.Context stops here.
+type controller struct {
+	svc *service
+	ru  *httpx.ResponseUtil
+}
+
+func newController(svc *service, ru *httpx.ResponseUtil) *controller {
+	return &controller{svc: svc, ru: ru}
+}
+
+// bindJSON decodes the body; a malformed body is SV-REQ-ERR-0001 (client 400), not a 500.
+func (ct *controller) bindJSON(c *gin.Context, dst any) bool {
+	if err := c.ShouldBindJSON(dst); err != nil {
+		ct.ru.FailCode(c, codes.ReqMalformed)
+		return false
+	}
+	return true
+}
+
+// --- OTP ---
+
+func (ct *controller) requestOTP(c *gin.Context) {
+	var in OTPRequestInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.RequestOTP(c.Request.Context(), in))
+}
+
+// --- signup / login / refresh / logout ---
+
+func (ct *controller) signup(c *gin.Context) {
+	var in SignupInputWithCode
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.Signup(c.Request.Context(), in))
+}
+
+func (ct *controller) login(c *gin.Context) {
+	var in LoginInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.Login(c.Request.Context(), in))
+}
+
+func (ct *controller) refresh(c *gin.Context) {
+	var in RefreshInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.Refresh(c.Request.Context(), in))
+}
+
+func (ct *controller) logout(c *gin.Context) {
+	p, ok := CurrentPrincipal(c)
+	if !ok {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.Logout(c.Request.Context(), LogoutInput{SessionID: p.SessionID, UserID: p.UserID}))
+}
+
+// --- me ---
+
+func (ct *controller) me(c *gin.Context) {
+	p, ok := CurrentPrincipal(c)
+	if !ok {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.GetUser(c.Request.Context(), p.BusinessID, p.UserID))
+}
+
+// --- PIN ---
+
+func (ct *controller) setPIN(c *gin.Context) {
+	p, ok := CurrentPrincipal(c)
+	if !ok {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return
+	}
+	var in PinInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.SetPIN(c.Request.Context(), p.BusinessID, in))
+}
+
+func (ct *controller) verifyPIN(c *gin.Context) {
+	p, ok := CurrentPrincipal(c)
+	if !ok {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return
+	}
+	var in PinInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.VerifyPIN(c.Request.Context(), p.BusinessID, in))
+}
+
+// --- roles (owner-only) ---
+
+func (ct *controller) permissionsCatalogue(c *gin.Context) {
+	// static catalogue, served so the owner UI renders every toggle; wrapped in the envelope.
+	ct.ru.OK(c, CodeMe, gin.H{"permissions": permissionCatalogue()})
+}
+
+func (ct *controller) listRoles(c *gin.Context) {
+	p, ok := CurrentPrincipal(c)
+	if !ok {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ListRoles(c.Request.Context(), p.BusinessID))
+}
+
+func (ct *controller) createRole(c *gin.Context) {
+	p, ok := CurrentPrincipal(c)
+	if !ok {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return
+	}
+	var in RoleInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.CreateRole(c.Request.Context(), p.BusinessID, in))
+}
+
+func (ct *controller) updateRole(c *gin.Context) {
+	p, ok := CurrentPrincipal(c)
+	if !ok {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return
+	}
+	roleID, err := uuid.Parse(c.Param("roleId"))
+	if err != nil {
+		ct.ru.FailCode(c, codes.ReqValidation)
+		return
+	}
+	var in RoleInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.UpdateRolePermissions(c.Request.Context(), p.BusinessID, roleID, in.Permissions))
+}

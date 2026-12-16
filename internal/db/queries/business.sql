@@ -11,11 +11,31 @@ SELECT * FROM businesses WHERE id = $1;
 -- name: GetBusinessBySlug :one
 SELECT * FROM businesses WHERE slug = $1;
 
+-- name: UpdateBusinessProfile :one
+UPDATE businesses
+SET name = sqlc.arg(name), type = sqlc.narg(type), timezone = sqlc.arg(timezone), updated_at = now()
+WHERE id = sqlc.arg(id)
+RETURNING *;
+
 -- name: SuspendBusiness :exec
-UPDATE businesses SET status = 'suspended', updated_at = now() WHERE id = $1;
+-- Admin console suspend (RFC §7d.i). Records who/why/when; businesses.status stays source of truth.
+UPDATE businesses
+SET status = 'suspended',
+    suspended_reason = sqlc.narg(reason),
+    suspended_at = now(),
+    suspended_by = sqlc.narg(suspended_by),
+    updated_at = now()
+WHERE id = sqlc.arg(id);
 
 -- name: ReactivateBusiness :exec
-UPDATE businesses SET status = 'active', updated_at = now() WHERE id = $1;
+-- Admin console reactivate — clears the suspension metadata.
+UPDATE businesses
+SET status = 'active',
+    suspended_reason = NULL,
+    suspended_at = NULL,
+    suspended_by = NULL,
+    updated_at = now()
+WHERE id = $1;
 
 -- name: CreateBranch :one
 INSERT INTO branches (business_id, name, address, state, lga, is_default)
@@ -31,6 +51,16 @@ SELECT * FROM branches WHERE business_id = $1 ORDER BY is_default DESC, name ASC
 -- name: GetDefaultBranch :one
 SELECT * FROM branches WHERE business_id = $1 AND is_default = true LIMIT 1;
 
+-- name: UpdateBranch :one
+UPDATE branches
+SET name = sqlc.arg(name), address = sqlc.narg(address), state = sqlc.narg(state), lga = sqlc.narg(lga), updated_at = now()
+WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
+RETURNING *;
+
+-- name: SetBranchStatus :exec
+UPDATE branches SET status = sqlc.arg(status), updated_at = now()
+WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
+
 -- name: CreateArea :one
 INSERT INTO areas (business_id, branch_id, name, sort_order)
 VALUES ($1, $2, $3, $4)
@@ -38,6 +68,9 @@ RETURNING *;
 
 -- name: ListAreas :many
 SELECT * FROM areas WHERE branch_id = $1 ORDER BY sort_order ASC, name ASC;
+
+-- name: GetArea :one
+SELECT * FROM areas WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
 
 -- name: UpsertBusinessSettings :one
 INSERT INTO business_settings (business_id, settings)

@@ -6,6 +6,7 @@ package providers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -124,7 +125,62 @@ func (m *MockPayment) Refund(ctx context.Context, req RefundReq) (RefundResult, 
 
 func (m *MockPayment) VerifyWebhook(ctx context.Context, raw []byte, headers map[string]string) (WebhookEvent, error) {
 	// The mock trusts its own payloads (no signature). Real impls verify an HMAC over the raw body.
-	return WebhookEvent{Kind: "charge.success", Verified: true, Amount: money.Zero(money.NGN)}, nil
+	// It parses a small envelope so a test/demo can drive a specific capture end-to-end:
+	//   {"kind":"charge.success","reference":"SV-PAY-…","providerId":"mock_…","amountMinor":12345}
+	// Missing fields default to a bare charge.success (the empty-ref case the handler ignores).
+	var body struct {
+		Kind        string `json:"kind"`
+		Reference   string `json:"reference"`
+		ProviderID  string `json:"providerId"`
+		AmountMinor int64  `json:"amountMinor"`
+		Currency    string `json:"currency"`
+	}
+	_ = json.Unmarshal(raw, &body)
+	kind := body.Kind
+	if kind == "" {
+		kind = "charge.success"
+	}
+	cur := money.Currency(body.Currency)
+	if body.Currency == "" {
+		cur = money.NGN
+	}
+	return WebhookEvent{
+		Kind: kind, Reference: body.Reference, ProviderID: body.ProviderID,
+		Amount: money.New(body.AmountMinor, cur), Verified: true,
+	}, nil
+}
+
+func (m *MockPayment) ResolveAccount(ctx context.Context, q AccountQuery) (AccountName, error) {
+	logging.FromContext(ctx, m.log).Info("mock resolve-account",
+		"bank", q.BankCode, "account", mask(q.AccountNumber), "outcome", m.s.get())
+	if m.s.get() == OutcomeFailure {
+		return AccountName{Resolved: false}, nil
+	}
+	// Deterministic fake name so tests can assert the name-enquiry round-trip.
+	return AccountName{AccountName: "MOCK ACCOUNT " + q.AccountNumber, Resolved: true}, nil
+}
+
+func (m *MockPayment) Transfer(ctx context.Context, req TransferReq) (TransferResult, error) {
+	logging.FromContext(ctx, m.log).Info("mock transfer",
+		"ref", req.Reference, "amount", req.Amount.Amount(), "outcome", m.s.get())
+	switch m.s.get() {
+	case OutcomeFailure:
+		return TransferResult{ProviderRef: "mocktr_" + req.Reference, Status: "failed",
+			FailReason: "mock: scripted failure"}, nil
+	case OutcomePending:
+		return TransferResult{ProviderRef: "mocktr_" + req.Reference, Status: "processing"}, nil
+	default:
+		return TransferResult{ProviderRef: "mocktr_" + req.Reference, Status: "completed",
+			ReceiptURL: "https://mock.pay/receipt/" + req.Reference}, nil
+	}
+}
+
+func (m *MockPayment) VerifyTransfer(ctx context.Context, providerRef string) (TransferResult, error) {
+	logging.FromContext(ctx, m.log).Info("mock verify-transfer", "ref", providerRef, "outcome", m.s.get())
+	if m.s.get() == OutcomeFailure {
+		return TransferResult{ProviderRef: providerRef, Status: "failed", FailReason: "mock: scripted failure"}, nil
+	}
+	return TransferResult{ProviderRef: providerRef, Status: "completed"}, nil
 }
 
 // --- mock MenuVision ---

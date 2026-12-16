@@ -1,0 +1,218 @@
+package menu
+
+import (
+	"servd/backend/internal/platform/codes"
+	"servd/backend/internal/platform/httpx"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+)
+
+// controller is the HTTP boundary (RFC §2d). Guest read is public (token-scoped); owner authoring
+// + kitchen board resolve the tenant from the principal via the injected func.
+type controller struct {
+	svc       *service
+	ru        *httpx.ResponseUtil
+	principal PrincipalFunc
+}
+
+// PrincipalFunc pulls (businessID, branchScope, userID) off the gin context.
+type PrincipalFunc func(c *gin.Context) (businessID, branchScope, userID string, ok bool)
+
+func newController(svc *service, ru *httpx.ResponseUtil, pf PrincipalFunc) *controller {
+	return &controller{svc: svc, ru: ru, principal: pf}
+}
+
+func (ct *controller) scope(c *gin.Context) (biz uuid.UUID, branch *uuid.UUID, user *uuid.UUID, ok bool) {
+	bizS, branchS, userS, authed := ct.principal(c)
+	if !authed {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return uuid.UUID{}, nil, nil, false
+	}
+	b, err := uuid.Parse(bizS)
+	if err != nil {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return uuid.UUID{}, nil, nil, false
+	}
+	if branchS != "" {
+		if br, e := uuid.Parse(branchS); e == nil {
+			branch = &br
+		}
+	}
+	if userS != "" {
+		if u, e := uuid.Parse(userS); e == nil {
+			user = &u
+		}
+	}
+	return b, branch, user, true
+}
+
+func (ct *controller) bindJSON(c *gin.Context, dst any) bool {
+	if err := c.ShouldBindJSON(dst); err != nil {
+		ct.ru.FailCode(c, codes.ReqMalformed)
+		return false
+	}
+	return true
+}
+
+func (ct *controller) groupParam(c *gin.Context) (uuid.UUID, bool) {
+	id, ok := parseID(c.Param("id"))
+	if !ok {
+		ct.ru.FailCode(c, codes.ReqValidation)
+		return uuid.UUID{}, false
+	}
+	return id, true
+}
+
+// --- guest read (public) ---
+
+func (ct *controller) guestMenu(c *gin.Context) {
+	token := c.Param("tableToken")
+	httpx.Result(ct.ru, c, ct.svc.GuestMenuByToken(c.Request.Context(), token))
+}
+
+// --- owner authoring ---
+
+func (ct *controller) listGroups(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ListGroups(c.Request.Context(), biz))
+}
+
+func (ct *controller) createGroup(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	var in GroupInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.CreateGroup(c.Request.Context(), biz, in))
+}
+
+func (ct *controller) updateGroup(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	gid, ok := ct.groupParam(c)
+	if !ok {
+		return
+	}
+	var in GroupInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.UpdateGroup(c.Request.Context(), biz, gid, in))
+}
+
+func (ct *controller) deleteGroup(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	gid, ok := ct.groupParam(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.DeleteGroup(c.Request.Context(), biz, gid))
+}
+
+func (ct *controller) createCategory(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	gid, ok := ct.groupParam(c)
+	if !ok {
+		return
+	}
+	var in CategoryInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.CreateCategory(c.Request.Context(), biz, gid, in))
+}
+
+func (ct *controller) listItems(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	gid, ok := ct.groupParam(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ListItems(c.Request.Context(), biz, gid))
+}
+
+func (ct *controller) createItem(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	gid, ok := ct.groupParam(c)
+	if !ok {
+		return
+	}
+	var in ItemInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.CreateItem(c.Request.Context(), biz, gid, in))
+}
+
+func (ct *controller) updateItem(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	itemID, parsed := parseID(c.Param("itemId"))
+	if !parsed {
+		ct.ru.FailCode(c, codes.ReqValidation)
+		return
+	}
+	var in ItemInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.UpdateItem(c.Request.Context(), biz, itemID, in))
+}
+
+func (ct *controller) deleteItem(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	itemID, parsed := parseID(c.Param("itemId"))
+	if !parsed {
+		ct.ru.FailCode(c, codes.ReqValidation)
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.DeleteItem(c.Request.Context(), biz, itemID))
+}
+
+// --- kitchen 86-board ---
+
+func (ct *controller) kitchenBoard(c *gin.Context) {
+	biz, branch, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.KitchenBoard(c.Request.Context(), biz, branch))
+}
+
+func (ct *controller) setAvailability(c *gin.Context) {
+	biz, _, user, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	var in AvailabilityInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.SetAvailability(c.Request.Context(), biz, in, user))
+}

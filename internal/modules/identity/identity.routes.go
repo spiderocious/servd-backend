@@ -1,0 +1,111 @@
+package identity
+
+import (
+	"context"
+	"log/slog"
+
+	"servd/backend/internal/platform/auth"
+	"servd/backend/internal/platform/httpx"
+	"servd/backend/internal/platform/messages"
+	"servd/backend/internal/platform/providers"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Deps are what the composition root injects (RFC §9e). The module names interfaces/primitives,
+// never concrete providers — provider selection is global, resolved at call time through Registry.
+type Deps struct {
+	Pool      *pgxpool.Pool
+	RU        *httpx.ResponseUtil
+	Issuer    *auth.Issuer
+	OTP       otpStore            // *auth.OTPStore
+	Providers providerResolver    // *providers.Registry
+	Currency  string              // platform default currency for new businesses
+	Log       *slog.Logger
+}
+
+// Module is the assembled identity feature. Built once at startup. It exposes Service (the
+// cross-module seam) and the auth middleware factories (Authenticator/RequirePerm/…).
+type Module struct {
+	Service    Service
+	controller *controller
+	repo       Repository
+	ru         *httpx.ResponseUtil
+	issuer     *auth.Issuer
+	log        *slog.Logger
+}
+
+// New assembles repo → service → controller from dependencies (constructor injection).
+func New(d Deps) *Module {
+	repo := NewRepo(d.Pool)
+	var opts []ServiceOption
+	if d.Currency != "" {
+		opts = append(opts, WithCurrency(d.Currency))
+	}
+	svc := NewService(repo, d.Issuer, d.OTP, d.Providers, opts...)
+	return &Module{
+		Service:    svc,
+		controller: newController(svc, d.RU),
+		repo:       repo,
+		ru:         d.RU,
+		issuer:     d.Issuer,
+		log:        d.Log,
+	}
+}
+
+// SetOnboardingHook wires the post-signup trial starter after construction (the subscription module
+// is built after identity at the composition root, so this is set then, not in New). A one-way seam:
+// identity depends on a plain func, never on the subscription package.
+func (m *Module) SetOnboardingHook(h func(ctx context.Context, businessID uuid.UUID) error) {
+	if s, ok := m.Service.(*service); ok {
+		s.onboarding = h
+	}
+}
+
+// Init runs one-time, non-destructive setup: assert every message key this module registers is
+// present. Schema is owned by migrations, so there is nothing to create here.
+func (m *Module) Init(ctx context.Context) error {
+	return messages.MustHave(requiredMessageKeys()...)
+}
+
+// Register mounts the identity routes under the given group (RFC §2a route map). It owns its own
+// middleware order: public auth endpoints are open (rate-limited by the caller's mw); everything
+// else sits behind Authenticator, and owner-only screens behind RequireOwner.
+func (m *Module) Register(r *gin.RouterGroup, publicMW ...gin.HandlerFunc) {
+	ag := r.Group("/auth")
+	{
+		// public: OTP challenge, signup, login, refresh. Rate-limited via publicMW.
+		pub := ag.Group("")
+		pub.Use(publicMW...)
+		pub.POST("/otp", m.controller.requestOTP)
+		pub.POST("/signup", m.controller.signup)
+		pub.POST("/login", m.controller.login)
+		pub.POST("/refresh", m.controller.refresh)
+
+		// authenticated session actions
+		sec := ag.Group("")
+		sec.Use(m.Authenticator())
+		sec.POST("/logout", m.controller.logout)
+		sec.GET("/me", m.controller.me)
+		sec.POST("/pin", m.controller.setPIN)
+		sec.POST("/pin/verify", m.controller.verifyPIN)
+	}
+
+	// owner-only: roles + the permission catalogue (RFC §5e).
+	owner := r.Group("/owner")
+	owner.Use(m.Authenticator(), m.RequireOwner())
+	{
+		owner.GET("/permissions", m.controller.permissionsCatalogue)
+		owner.GET("/roles", m.controller.listRoles)
+		owner.POST("/roles", m.controller.createRole)
+		owner.PATCH("/roles/:roleId", m.controller.updateRole)
+	}
+}
+
+// compile-time: the OTP store and provider registry concrete types satisfy the module's seams.
+var (
+	_ otpStore         = (*auth.OTPStore)(nil)
+	_ providerResolver = (*providers.Registry)(nil)
+)

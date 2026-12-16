@@ -1,0 +1,229 @@
+package menu
+
+import (
+	"time"
+
+	db "servd/backend/internal/db/gen"
+
+	"servd/backend/internal/platform/money"
+
+	"github.com/google/uuid"
+)
+
+// --- row aliases ---
+type (
+	MenuGroupRow = db.MenuGroup
+	CategoryRow  = db.Category
+	ItemRow      = db.Item
+	VariationRow = db.Variation
+	SideRow      = db.Side
+	AvailabilityRow = db.AvailabilityState
+	TableRow     = db.Table
+)
+
+// ============================ GUEST READ (RFC §3c, §10) ============================
+
+// GuestMenuView is the whole guest payload for GET /menu/:tableToken — the live menu group with its
+// categories (tabs), items (cards), and the availability overlay already applied.
+type GuestMenuView struct {
+	Business   GuestBusiness   `json:"business"`
+	MenuGroup  GuestGroup      `json:"menuGroup"`
+	Categories []GuestCategory `json:"categories"`
+	Currency   string          `json:"currency"`
+}
+
+type GuestBusiness struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type GuestGroup struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Color *string `json:"color"`
+}
+
+type GuestCategory struct {
+	ID    string      `json:"id"`
+	Name  string      `json:"name"`
+	Items []GuestItem `json:"items"`
+}
+
+type GuestItem struct {
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Tag         *string         `json:"tag"`
+	Description *string         `json:"description"`
+	PhotoURL    *string         `json:"photoUrl"`
+	PrepMinutes *int32          `json:"prepMinutes"`
+	Popular     bool            `json:"popular"`
+	SoldOut     bool            `json:"soldOut"`      // from the availability overlay
+	BasePrice   *money.Money    `json:"basePrice"`    // nil when the item uses variations
+	FromPrice   *money.Money    `json:"fromPrice"`    // "from {min}" when variations exist
+	Variations  []GuestVariation `json:"variations"`
+	Sides       []GuestSide     `json:"sides"`
+}
+
+type GuestVariation struct {
+	ID      string       `json:"id"`
+	Label   string       `json:"label"`
+	Price   *money.Money `json:"price"`   // nil = not offered in this variation
+	SoldOut bool         `json:"soldOut"`
+}
+
+type GuestSide struct {
+	ID      string      `json:"id"`
+	Label   string      `json:"label"`
+	Price   money.Money `json:"price"`
+	SoldOut bool        `json:"soldOut"`
+}
+
+// ============================ OWNER AUTHORING ============================
+
+type GroupInput struct {
+	BranchID *string `json:"branchId"` // nil = all branches
+	Name     string  `json:"name"`
+	Color    *string `json:"color"`
+	ZOrder   int32   `json:"zOrder"`
+	Live     *bool   `json:"live"`
+	Schedule string  `json:"schedule"` // raw JSON array string; defaults to "[]"
+}
+
+type CategoryInput struct {
+	Name      string `json:"name"`
+	Visible   bool   `json:"visible"`
+	SortOrder int32  `json:"sortOrder"`
+}
+
+type VariationInput struct {
+	Label      string `json:"label"`
+	PriceMinor *int64 `json:"priceMinor"` // nil = not offered
+	SortOrder  int32  `json:"sortOrder"`
+}
+
+type SideInput struct {
+	Label      string `json:"label"`
+	PriceMinor int64  `json:"priceMinor"`
+	SortOrder  int32  `json:"sortOrder"`
+}
+
+type VariationSetInput struct {
+	Name       string           `json:"name"`
+	Variations []VariationInput `json:"variations"`
+}
+
+type SideSetInput struct {
+	Name  string      `json:"name"`
+	Sides []SideInput `json:"sides"`
+}
+
+type ItemInput struct {
+	CategoryID     string  `json:"categoryId"`
+	Name           string  `json:"name"`
+	Tag            *string `json:"tag"`
+	Description    *string `json:"description"`
+	PhotoURL       *string `json:"photoUrl"`
+	PrepMinutes    *int32  `json:"prepMinutes"`
+	Popular        bool    `json:"popular"`
+	Status         string  `json:"status"` // available | sold_out | hidden
+	BasePriceMinor *int64  `json:"basePriceMinor"`
+	VariationSetID *string `json:"variationSetId"`
+	SideSetID      *string `json:"sideSetId"`
+	SortOrder      int32   `json:"sortOrder"`
+}
+
+// ============================ OWNER/KITCHEN VIEWS ============================
+
+type GroupView struct {
+	ID        string    `json:"id"`
+	BranchID  *string   `json:"branchId"`
+	Name      string    `json:"name"`
+	Color     *string   `json:"color"`
+	ZOrder    int32     `json:"zOrder"`
+	Live      bool      `json:"live"`
+	Schedule  string    `json:"schedule"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type CategoryView struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Visible   bool   `json:"visible"`
+	SortOrder int32  `json:"sortOrder"`
+}
+
+type ItemView struct {
+	ID             string       `json:"id"`
+	CategoryID     string       `json:"categoryId"`
+	Name           string       `json:"name"`
+	Tag            *string      `json:"tag"`
+	Description    *string      `json:"description"`
+	PhotoURL       *string      `json:"photoUrl"`
+	PrepMinutes    *int32       `json:"prepMinutes"`
+	Popular        bool         `json:"popular"`
+	Status         string       `json:"status"`
+	BasePrice      *money.Money `json:"basePrice"`
+	VariationSetID *string      `json:"variationSetId"`
+	SideSetID      *string      `json:"sideSetId"`
+	SortOrder      int32        `json:"sortOrder"`
+}
+
+// KitchenBoardItem is one row on the 86-board (RFC §2.3): an item + its current availability.
+type KitchenBoardItem struct {
+	ItemID  string `json:"itemId"`
+	Name    string `json:"name"`
+	State   string `json:"state"` // available | sold_out | unavailable
+	Until   *time.Time `json:"until"`
+}
+
+type AvailabilityInput struct {
+	TargetKind string     `json:"targetKind"` // item | variation | side
+	TargetID   string     `json:"targetId"`
+	State      string     `json:"state"`      // available | sold_out | unavailable
+	Until      *time.Time `json:"until"`      // nil = indefinite
+	BranchID   *string    `json:"branchId"`   // nil = all branches
+}
+
+// --- mappers ---
+
+func toGroupView(g MenuGroupRow) GroupView {
+	v := GroupView{
+		ID: g.ID.String(), Name: g.Name, Color: g.Color, ZOrder: g.ZOrder,
+		Live: g.Live, Schedule: g.Schedule, CreatedAt: g.CreatedAt,
+	}
+	if g.BranchID.Valid {
+		s := uuid.UUID(g.BranchID.Bytes).String()
+		v.BranchID = &s
+	}
+	return v
+}
+
+func toCategoryView(c CategoryRow) CategoryView {
+	return CategoryView{ID: c.ID.String(), Name: c.Name, Visible: c.Visible, SortOrder: c.SortOrder}
+}
+
+func toItemView(i ItemRow, cur money.Currency) ItemView {
+	v := ItemView{
+		ID: i.ID.String(), CategoryID: i.CategoryID.String(), Name: i.Name, Tag: i.Tag,
+		Description: i.Description, PhotoURL: i.PhotoUrl, PrepMinutes: i.PrepMinutes,
+		Popular: i.Popular, Status: i.Status, SortOrder: i.SortOrder,
+	}
+	if i.BasePriceMinor != nil {
+		m := money.New(*i.BasePriceMinor, cur)
+		v.BasePrice = &m
+	}
+	if i.VariationSetID.Valid {
+		s := uuid.UUID(i.VariationSetID.Bytes).String()
+		v.VariationSetID = &s
+	}
+	if i.SideSetID.Valid {
+		s := uuid.UUID(i.SideSetID.Bytes).String()
+		v.SideSetID = &s
+	}
+	return v
+}
+
+func parseID(s string) (uuid.UUID, bool) {
+	id, err := uuid.Parse(s)
+	return id, err == nil
+}

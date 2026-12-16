@@ -1,0 +1,290 @@
+package table
+
+import (
+	"context"
+	"crypto/rand"
+	"strings"
+	"time"
+
+	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/platform/codes"
+	"servd/backend/internal/platform/httpx"
+
+	"github.com/google/uuid"
+)
+
+type service struct {
+	repo      Repository
+	guestBase string // <guestBase>/t/<token> is the QR short-link
+	now       func() time.Time
+}
+
+func NewService(repo Repository, guestBase string) *service {
+	return &service{repo: repo, guestBase: strings.TrimRight(guestBase, "/"), now: time.Now}
+}
+
+func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
+func failFields[T any](c codes.Code, f map[string]string) httpx.ServiceResult[T] {
+	return httpx.Err[T](httpx.NewFailure(c).WithFields(f))
+}
+func persist[T any](what string, err error) httpx.ServiceResult[T] {
+	return httpx.Err[T](httpx.NewFailure(CodePersist).WithDiagnostic(what + ": " + err.Error()))
+}
+
+// ============================ create / list / get ============================
+
+// Create makes a table and mints its QR token in a best-effort follow-up (a table with no token is
+// still a valid table; the owner can re-issue its QR). seats defaults to 2 when not given.
+func (s *service) Create(ctx context.Context, businessID uuid.UUID, req CreateTableReq) httpx.ServiceResult[TableView] {
+	branchID, err := uuid.Parse(strings.TrimSpace(req.BranchID))
+	if err != nil {
+		return failFields[TableView](CodeValidation, map[string]string{"branchId": "invalid"})
+	}
+	if strings.TrimSpace(req.Label) == "" {
+		return failFields[TableView](CodeValidation, map[string]string{"label": "required"})
+	}
+	seats := req.Seats
+	if seats <= 0 {
+		seats = 2
+	}
+	var areaID *uuid.UUID
+	if req.AreaID != nil && strings.TrimSpace(*req.AreaID) != "" {
+		a, err := uuid.Parse(strings.TrimSpace(*req.AreaID))
+		if err != nil {
+			return failFields[TableView](CodeValidation, map[string]string{"areaId": "invalid"})
+		}
+		areaID = &a
+	}
+	t, err := s.repo.Create(ctx, db.CreateTableParams{
+		BusinessID: businessID, BranchID: branchID, AreaID: optUUID(areaID), Label: strings.TrimSpace(req.Label), Seats: seats,
+	})
+	if err != nil {
+		return persist[TableView]("create table", err)
+	}
+	// mint its first QR token (best-effort; QR endpoint re-issues if this ever missed).
+	_ = s.repo.CreateToken(ctx, newToken(), t.ID, branchID, businessID)
+	return httpx.Ok(toTableView(t), CodeTableCreated)
+}
+
+func (s *service) List(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]TableView] {
+	rows, err := s.repo.ListForBusiness(ctx, businessID)
+	if err != nil {
+		return persist[[]TableView]("list tables", err)
+	}
+	out := make([]TableView, 0, len(rows))
+	for _, t := range rows {
+		out = append(out, toTableView(t))
+	}
+	return httpx.Ok(out, CodeTableList)
+}
+
+func (s *service) Get(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[TableView] {
+	t, found, err := s.repo.Get(ctx, businessID, id)
+	if err != nil {
+		return persist[TableView]("get table", err)
+	}
+	if !found {
+		return fail[TableView](CodeTableNotFound)
+	}
+	return httpx.Ok(toTableView(t), CodeTableDetail)
+}
+
+// ============================ update / delete ============================
+
+func (s *service) Update(ctx context.Context, businessID, id uuid.UUID, req UpdateTableReq) httpx.ServiceResult[TableView] {
+	cur, found, err := s.repo.Get(ctx, businessID, id)
+	if err != nil {
+		return persist[TableView]("get table", err)
+	}
+	if !found {
+		return fail[TableView](CodeTableNotFound)
+	}
+	label := cur.Label
+	if strings.TrimSpace(req.Label) != "" {
+		label = strings.TrimSpace(req.Label)
+	}
+	seats := cur.Seats
+	if req.Seats > 0 {
+		seats = req.Seats
+	}
+	var areaID *uuid.UUID
+	if req.AreaID != nil && strings.TrimSpace(*req.AreaID) != "" {
+		a, err := uuid.Parse(strings.TrimSpace(*req.AreaID))
+		if err != nil {
+			return failFields[TableView](CodeValidation, map[string]string{"areaId": "invalid"})
+		}
+		areaID = &a
+	}
+	t, err := s.repo.Update(ctx, db.UpdateTableParams{
+		Label: label, Seats: seats, AreaID: optUUID(areaID), ID: id, BusinessID: businessID,
+	})
+	if err != nil {
+		return persist[TableView]("update table", err)
+	}
+	return httpx.Ok(toTableView(t), CodeTableUpdated)
+}
+
+func (s *service) Delete(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[struct{}] {
+	if _, found, err := s.repo.Get(ctx, businessID, id); err != nil {
+		return persist[struct{}]("get table", err)
+	} else if !found {
+		return fail[struct{}](CodeTableNotFound)
+	}
+	// deactivate the QR first so a printed code stops resolving, then delete the table (cascade drops
+	// tokens + scans + menu-group links).
+	_ = s.repo.DeactivateTokens(ctx, id)
+	if err := s.repo.Delete(ctx, businessID, id); err != nil {
+		return persist[struct{}]("delete table", err)
+	}
+	return httpx.Ok(struct{}{}, CodeTableDeleted)
+}
+
+// ============================ pause / resume ============================
+
+func (s *service) Pause(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[TableView] {
+	t, found, err := s.repo.Get(ctx, businessID, id)
+	if err != nil {
+		return persist[TableView]("get table", err)
+	}
+	if !found {
+		return fail[TableView](CodeTableNotFound)
+	}
+	if t.Status == StatusPaused {
+		return fail[TableView](CodeAlreadyPaused)
+	}
+	if err := s.repo.SetStatus(ctx, businessID, id, StatusPaused); err != nil {
+		return persist[TableView]("pause table", err)
+	}
+	t.Status = StatusPaused
+	return httpx.Ok(toTableView(t), CodeTablePaused)
+}
+
+func (s *service) Resume(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[TableView] {
+	t, found, err := s.repo.Get(ctx, businessID, id)
+	if err != nil {
+		return persist[TableView]("get table", err)
+	}
+	if !found {
+		return fail[TableView](CodeTableNotFound)
+	}
+	if t.Status == StatusActive {
+		return fail[TableView](CodeAlreadyActive)
+	}
+	if err := s.repo.SetStatus(ctx, businessID, id, StatusActive); err != nil {
+		return persist[TableView]("resume table", err)
+	}
+	t.Status = StatusActive
+	return httpx.Ok(toTableView(t), CodeTableResumed)
+}
+
+// ============================ menu-group assignment ============================
+
+// SetMenuGroups replaces the set of menu groups a table shows (clear + re-insert). Invalid UUIDs in
+// the list are a 422; unknown-but-valid IDs are tolerated (the guest read simply won't match them).
+func (s *service) SetMenuGroups(ctx context.Context, businessID, id uuid.UUID, req SetMenuGroupsReq) httpx.ServiceResult[struct{}] {
+	if _, found, err := s.repo.Get(ctx, businessID, id); err != nil {
+		return persist[struct{}]("get table", err)
+	} else if !found {
+		return fail[struct{}](CodeTableNotFound)
+	}
+	ids := make([]uuid.UUID, 0, len(req.MenuGroupIDs))
+	for _, raw := range req.MenuGroupIDs {
+		g, err := uuid.Parse(strings.TrimSpace(raw))
+		if err != nil {
+			return failFields[struct{}](CodeValidation, map[string]string{"menuGroupIds": "contains an invalid id"})
+		}
+		ids = append(ids, g)
+	}
+	if err := s.repo.ClearMenuGroups(ctx, id); err != nil {
+		return persist[struct{}]("clear menu groups", err)
+	}
+	for _, g := range ids {
+		if err := s.repo.AssignMenuGroup(ctx, g, id); err != nil {
+			return persist[struct{}]("assign menu group", err)
+		}
+	}
+	return httpx.Ok(struct{}{}, CodeMenuGroupsSet)
+}
+
+// ============================ QR ============================
+
+// QR returns the table's QR short-link, minting a token if one is somehow missing.
+func (s *service) QR(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[QRView] {
+	t, found, err := s.repo.Get(ctx, businessID, id)
+	if err != nil {
+		return persist[QRView]("get table", err)
+	}
+	if !found {
+		return fail[QRView](CodeTableNotFound)
+	}
+	tok, has, err := s.repo.GetActiveToken(ctx, id)
+	if err != nil {
+		return persist[QRView]("get token", err)
+	}
+	token := ""
+	if has {
+		token = tok.Token
+	} else {
+		token = newToken()
+		if err := s.repo.CreateToken(ctx, token, id, t.BranchID, businessID); err != nil {
+			return persist[QRView]("mint token", err)
+		}
+	}
+	return httpx.Ok(QRView{
+		TableID: id.String(), Label: t.Label, Token: token, URL: s.guestBase + "/t/" + token,
+	}, CodeQR)
+}
+
+// ============================ scans ============================
+
+func (s *service) ScansToday(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[ScanCountView] {
+	if _, found, err := s.repo.Get(ctx, businessID, id); err != nil {
+		return persist[ScanCountView]("get table", err)
+	} else if !found {
+		return fail[ScanCountView](CodeTableNotFound)
+	}
+	since := startOfDay(s.now())
+	n, err := s.repo.CountScansSince(ctx, id, since)
+	if err != nil {
+		return persist[ScanCountView]("count scans", err)
+	}
+	return httpx.Ok(ScanCountView{TableID: id.String(), Since: iso(since), Count: n}, CodeScanCount)
+}
+
+// RecordScan resolves a guest's QR token and records a scan. An unknown/inactive token is a silent
+// no-op success — we never reveal which tokens exist (no table enumeration), mirroring the guest
+// token-resolution 403 convention elsewhere but here the public hit just acks.
+func (s *service) RecordScan(ctx context.Context, token, userAgent string) httpx.ServiceResult[struct{}] {
+	tok, found, err := s.repo.ResolveToken(ctx, strings.TrimSpace(token))
+	if err != nil {
+		return persist[struct{}]("resolve token", err)
+	}
+	if !found {
+		return httpx.Ok(struct{}{}, CodeScanRecorded) // unknown token — nothing to record, no leak
+	}
+	if err := s.repo.RecordScan(ctx, tok.BusinessID, tok.BranchID, tok.TableID, uaClass(userAgent)); err != nil {
+		return persist[struct{}]("record scan", err)
+	}
+	return httpx.Ok(struct{}{}, CodeScanRecorded)
+}
+
+// ============================ helpers ============================
+
+// startOfDay truncates to midnight UTC (the "today" window for scan counts).
+func startOfDay(t time.Time) time.Time {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+// newToken mints an opaque, URL-safe table token baked into the QR (RFC §5a.i — the token is the
+// only guest identity; it must be unguessable).
+func newToken() string {
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	out := make([]byte, 16)
+	for i := range b {
+		out[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return "t_" + string(out)
+}

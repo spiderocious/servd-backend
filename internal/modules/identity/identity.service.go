@@ -1,0 +1,620 @@
+package identity
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"servd/backend/internal/platform/auth"
+	"servd/backend/internal/platform/codes"
+	"servd/backend/internal/platform/httpx"
+	"servd/backend/internal/platform/providers"
+
+	"github.com/google/uuid"
+)
+
+// otpStore is the OTP seam the service depends on (auth.OTPStore satisfies it). Kept narrow and
+// local so service tests can stub it without Redis.
+type otpStore interface {
+	Issue(ctx context.Context, id string) (string, error)
+	Verify(ctx context.Context, id, code string) error
+}
+
+// providerResolver is the subset of the providers.Registry the service uses — resolves the active
+// OTP sender and emailer at call time (global selection, RFC §4f).
+type providerResolver interface {
+	OTP(ctx context.Context) (providers.OtpSender, error)
+	Email(ctx context.Context) (providers.Emailer, error)
+}
+
+// service is the identity business logic (RFC §5). Typed in, ServiceResult out; never sees gin.
+type service struct {
+	repo      Repository
+	issuer    *auth.Issuer
+	otp       otpStore
+	providers providerResolver
+	currency  string // platform default currency for a new business (NGN today)
+	maxRoles  int    // plan cap on custom roles (v1 flat cap)
+	// onboarding runs after a new business's signup commits — the server wires it to
+	// subscription.EnsureTrialing (start the 14-day trial). A one-way seam: identity never imports
+	// the subscription module. A nil hook or a hook error never fails signup (best-effort).
+	onboarding func(ctx context.Context, businessID uuid.UUID) error
+}
+
+// ServiceOption configures the service.
+type ServiceOption func(*service)
+
+func WithMaxCustomRoles(n int) ServiceOption { return func(s *service) { s.maxRoles = n } }
+func WithCurrency(c string) ServiceOption    { return func(s *service) { s.currency = c } }
+
+// WithOnboardingHook sets the post-signup hook (start the trial). Best-effort; see the field doc.
+func WithOnboardingHook(h func(ctx context.Context, businessID uuid.UUID) error) ServiceOption {
+	return func(s *service) { s.onboarding = h }
+}
+
+// NewService assembles the identity service.
+func NewService(repo Repository, issuer *auth.Issuer, otp otpStore, pr providerResolver, opts ...ServiceOption) *service {
+	s := &service{
+		repo:      repo,
+		issuer:    issuer,
+		otp:       otp,
+		providers: pr,
+		currency:  "NGN",
+		maxRoles:  20,
+	}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
+}
+
+// --- validation helpers ---
+
+var (
+	emailRe = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+	slugRe  = regexp.MustCompile(`[^a-z0-9]+`)
+)
+
+func validEmail(s string) bool { return emailRe.MatchString(strings.TrimSpace(s)) }
+
+func slugify(name string) string {
+	s := slugRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(name)), "-")
+	s = strings.Trim(s, "-")
+	if s == "" {
+		s = "business"
+	}
+	// append a short random suffix so slugs never collide across businesses
+	return fmt.Sprintf("%s-%s", s, uuid.NewString()[:8])
+}
+
+func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
+
+func failFields[T any](c codes.Code, fields map[string]string) httpx.ServiceResult[T] {
+	return httpx.Err[T](httpx.NewFailure(c).WithFields(fields))
+}
+
+// =========================================================================================
+// OTP: request + verify (RFC §5c). The flow is challenge-first: request a code, then either
+// sign up (new email) or log in (existing) with the verified address.
+// =========================================================================================
+
+// RequestOTP issues a code for an email and sends it via the active OTP provider. The address is
+// the challenge identity. Resend is cooldown-capped in the store.
+func (s *service) RequestOTP(ctx context.Context, in OTPRequestInput) httpx.ServiceResult[OTPChallengeView] {
+	addr := strings.TrimSpace(strings.ToLower(in.Address))
+	if !validEmail(addr) {
+		return failFields[OTPChallengeView](CodeValidation, map[string]string{"address": "a valid email is required"})
+	}
+	code, err := s.otp.Issue(ctx, addr)
+	if errors.Is(err, auth.ErrResendTooSoon) {
+		return fail[OTPChallengeView](CodeOTPResendTooSoon)
+	}
+	if err != nil {
+		return httpx.Err[OTPChallengeView](httpx.NewFailure(CodePersist).WithDiagnostic("otp issue: " + err.Error()))
+	}
+	sender, err := s.providers.OTP(ctx)
+	if err != nil {
+		return httpx.Err[OTPChallengeView](httpx.NewFailure(CodeOTPSendFailed).WithDiagnostic("resolve otp provider: " + err.Error()))
+	}
+	if err := sender.SendOTP(ctx, providers.Recipient{Channel: "email", Address: addr}, code); err != nil {
+		return httpx.Err[OTPChallengeView](httpx.NewFailure(CodeOTPSendFailed).WithDiagnostic("send otp: " + err.Error()))
+	}
+	return httpx.Ok(OTPChallengeView{Address: addr, ExpiresIn: 600}, CodeOTPSent)
+}
+
+// verifyOTP consumes a challenge, mapping store errors to codes. Returns a failure result (zero T)
+// on any problem, or an OK sentinel the caller discards.
+func (s *service) verifyOTP(ctx context.Context, addr, code string) *httpx.Failure {
+	err := s.otp.Verify(ctx, addr, code)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, auth.ErrNoChallenge):
+		f := httpx.NewFailure(CodeOTPNoChallenge)
+		return &f
+	case errors.Is(err, auth.ErrWrongCode):
+		f := httpx.NewFailure(CodeOTPWrong)
+		return &f
+	case errors.Is(err, auth.ErrTooManyTries):
+		f := httpx.NewFailure(CodeOTPTooManyTries)
+		return &f
+	default:
+		f := httpx.NewFailure(CodePersist).WithDiagnostic("otp verify: " + err.Error())
+		return &f
+	}
+}
+
+// =========================================================================================
+// Signup: provision business + default branch + owner role + owner user, atomically (RFC §5f).
+// OTP for the email must have been verified in the same call (code required in the input).
+// =========================================================================================
+
+// SignupInputWithCode carries the signup fields plus the OTP code proving email ownership.
+type SignupInputWithCode struct {
+	SignupInput
+	Code string `json:"code"`
+}
+
+// Signup creates a new business and its owner. Idempotency at the HTTP layer; here we enforce the
+// email is globally unique (one owner identity per email) and verify the OTP first.
+func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.ServiceResult[TokenView] {
+	email := strings.TrimSpace(strings.ToLower(in.Email))
+	fields := map[string]string{}
+	if strings.TrimSpace(in.BusinessName) == "" {
+		fields["businessName"] = "required"
+	}
+	if strings.TrimSpace(in.OwnerName) == "" {
+		fields["ownerName"] = "required"
+	}
+	if !validEmail(email) {
+		fields["email"] = "a valid email is required"
+	}
+	if strings.TrimSpace(in.Code) == "" {
+		fields["code"] = "required"
+	}
+	if len(fields) > 0 {
+		return failFields[TokenView](CodeValidation, fields)
+	}
+
+	if f := s.verifyOTP(ctx, email, in.Code); f != nil {
+		return httpx.Err[TokenView](*f)
+	}
+
+	// Global email uniqueness: an email already owning/working an account can't start a new one.
+	if _, exists, err := s.repo.FindUserByEmailAnyBusiness(ctx, email); err != nil {
+		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("find user: " + err.Error()))
+	} else if exists {
+		return fail[TokenView](CodeEmailTaken)
+	}
+
+	var (
+		biz    BusinessRow
+		user   UserRow
+		perms  = auth.OwnerPerms()
+	)
+	err := s.repo.Tx(ctx, func(r Repository) error {
+		var typ *string
+		if t := strings.TrimSpace(in.Type); t != "" {
+			typ = &t
+		}
+		b, err := r.CreateBusiness(ctx, strings.TrimSpace(in.BusinessName), slugify(in.BusinessName), typ, "Africa/Lagos", s.currency)
+		if err != nil {
+			return fmt.Errorf("create business: %w", err)
+		}
+		biz = b
+		branch, err := r.CreateBranch(ctx, b.ID, "Main", true)
+		if err != nil {
+			return fmt.Errorf("create branch: %w", err)
+		}
+		role, err := r.CreateRole(ctx, b.ID, "Owner", "owner", perms, false)
+		if err != nil {
+			return fmt.Errorf("create role: %w", err)
+		}
+		rid := role.ID
+		bid := branch.ID
+		u, err := r.CreateUser(ctx, NewUser{
+			BusinessID:   b.ID,
+			Name:         strings.TrimSpace(in.OwnerName),
+			Email:        &email,
+			RoleID:       &rid,
+			HomeBranchID: &bid,
+		})
+		if err != nil {
+			return fmt.Errorf("create user: %w", err)
+		}
+		user = u
+		if err := r.UpsertCredentials(ctx, u.ID, nil, nil); err != nil {
+			return fmt.Errorf("create credentials: %w", err)
+		}
+		// Emit the signup event in the SAME tx (transactional outbox): it is durable only if the
+		// whole provisioning commits. The worker fans it out (welcome email / admin audit / SSE).
+		if err := r.Enqueue(ctx, EventBusinessCreated, &b.ID, &branch.ID, map[string]any{
+			"businessId": b.ID.String(),
+			"businessName": b.Name,
+			"ownerName":  u.Name,
+			"ownerEmail": email,
+		}); err != nil {
+			return fmt.Errorf("enqueue business.created: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic(err.Error()))
+	}
+
+	// Start the 14-day trial (RFC §3g.v). Best-effort: a hook failure is logged by the hook itself
+	// and never blocks sign-in — the renewal worker + a billing read both tolerate a missing sub,
+	// and a later EnsureTrialing call (idempotent) backfills it.
+	if s.onboarding != nil {
+		_ = s.onboarding(ctx, biz.ID)
+	}
+
+	pair, failure := s.mintSession(ctx, user, biz.ID, perms, "", auth.AudOwner, nil)
+	if failure != nil {
+		return httpx.Err[TokenView](*failure)
+	}
+	return httpx.Ok(TokenView{Tokens: pair, User: toUserView(user, perms)}, CodeSignedUp)
+}
+
+// =========================================================================================
+// Login: OTP-verified passwordless sign-in for an existing owner/staff (RFC §5a).
+// =========================================================================================
+
+// LoginInput is an email + the OTP code proving ownership.
+type LoginInput struct {
+	Email string `json:"email"`
+	Code  string `json:"code"`
+}
+
+// Login signs in an existing user by verified email. Unknown email → user-not-found (the code
+// tells the client to offer signup).
+func (s *service) Login(ctx context.Context, in LoginInput) httpx.ServiceResult[TokenView] {
+	email := strings.TrimSpace(strings.ToLower(in.Email))
+	if !validEmail(email) || strings.TrimSpace(in.Code) == "" {
+		return failFields[TokenView](CodeValidation, map[string]string{"email": "email and code are required"})
+	}
+	if f := s.verifyOTP(ctx, email, in.Code); f != nil {
+		return httpx.Err[TokenView](*f)
+	}
+	user, found, err := s.repo.FindUserByEmailAnyBusiness(ctx, email)
+	if err != nil {
+		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("find user: " + err.Error()))
+	}
+	if !found {
+		return fail[TokenView](CodeUserNotFound)
+	}
+	perms, err := s.PermissionsFor(ctx, user.BusinessID, user.ID)
+	if err != nil {
+		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("perms: " + err.Error()))
+	}
+	aud := auth.AudStaff
+	if isOwner(user, perms) {
+		aud = auth.AudOwner
+	}
+	pair, failure := s.mintSession(ctx, user, user.BusinessID, perms, "", aud, nil)
+	if failure != nil {
+		return httpx.Err[TokenView](*failure)
+	}
+	return httpx.Ok(TokenView{Tokens: pair, User: toUserView(user, perms)}, CodeLoggedIn)
+}
+
+// =========================================================================================
+// Refresh + logout (RFC §5b): rotate the opaque refresh token, re-mint the access token.
+// =========================================================================================
+
+type RefreshInput struct {
+	RefreshToken string `json:"refreshToken"`
+}
+
+// Refresh rotates a refresh token and mints a fresh access token. Rotation invalidates the old
+// refresh (single-use) — a replayed old token won't match and fails as invalid.
+func (s *service) Refresh(ctx context.Context, in RefreshInput) httpx.ServiceResult[TokenView] {
+	raw := strings.TrimSpace(in.RefreshToken)
+	if raw == "" {
+		return fail[TokenView](CodeInvalidRefresh)
+	}
+	hash := auth.HashToken(raw)
+	sess, found, err := s.repo.GetSessionByRefresh(ctx, hash)
+	if err != nil {
+		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("session lookup: " + err.Error()))
+	}
+	if !found || time.Now().After(sess.ExpiresAt) {
+		return fail[TokenView](CodeInvalidRefresh)
+	}
+	user, found, err := s.repo.GetUser(ctx, sess.BusinessID, sess.UserID)
+	if err != nil || !found {
+		return fail[TokenView](CodeInvalidRefresh)
+	}
+	perms, err := s.PermissionsFor(ctx, user.BusinessID, user.ID)
+	if err != nil {
+		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("perms: " + err.Error()))
+	}
+
+	newRaw, newHash := auth.NewRefreshToken()
+	newExp := time.Now().Add(s.issuer.RefreshTTL())
+	if _, err := s.repo.RotateSession(ctx, sess.ID, newHash, newExp); err != nil {
+		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("rotate: " + err.Error()))
+	}
+
+	aud := auth.AudStaff
+	if isOwner(user, perms) {
+		aud = auth.AudOwner
+	}
+	access, accessExp, err := s.mintAccess(user, user.BusinessID, perms, "", aud, sess.ID.String())
+	if err != nil {
+		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("mint: " + err.Error()))
+	}
+	pair := auth.TokenPair{
+		Access: access, Refresh: newRaw, AccessExp: accessExp, RefreshExp: newExp,
+	}
+	return httpx.Ok(TokenView{Tokens: pair, User: toUserView(user, perms)}, CodeRefreshed)
+}
+
+type LogoutInput struct {
+	SessionID string
+	UserID    uuid.UUID
+}
+
+// Logout revokes the current session (refresh token can no longer rotate). Access tokens still
+// validate until they expire (no revocation in v1) — the sid is the hook for a future denylist.
+func (s *service) Logout(ctx context.Context, in LogoutInput) httpx.ServiceResult[struct{}] {
+	sid, err := uuid.Parse(in.SessionID)
+	if err != nil {
+		return httpx.Ok(struct{}{}, CodeSignedOut) // nothing to revoke; idempotent sign-out
+	}
+	if err := s.repo.RevokeSession(ctx, sid, in.UserID); err != nil {
+		return httpx.Err[struct{}](httpx.NewFailure(CodePersist).WithDiagnostic("revoke: " + err.Error()))
+	}
+	return httpx.Ok(struct{}{}, CodeSignedOut)
+}
+
+// =========================================================================================
+// PIN: set + verify for POS/device passcode unlock (RFC §5d). 5 fails locks the device row.
+// =========================================================================================
+
+// SetPIN sets/replaces a user's PIN (hashed). Owner/manager action or self-serve on first device.
+func (s *service) SetPIN(ctx context.Context, businessID uuid.UUID, in PinInput) httpx.ServiceResult[struct{}] {
+	uid, err := uuid.Parse(in.UserID)
+	if err != nil || len(in.PIN) < 4 {
+		return failFields[struct{}](CodeValidation, map[string]string{"pin": "a 4–6 digit PIN is required"})
+	}
+	if _, found, err := s.repo.GetUser(ctx, businessID, uid); err != nil {
+		return httpx.Err[struct{}](httpx.NewFailure(CodePersist).WithDiagnostic("get user: " + err.Error()))
+	} else if !found {
+		return fail[struct{}](CodeUserNotFound)
+	}
+	hash, err := auth.HashSecret(in.PIN)
+	if err != nil {
+		return httpx.Err[struct{}](httpx.NewFailure(CodePersist).WithDiagnostic("hash pin: " + err.Error()))
+	}
+	if err := s.repo.SetPinHash(ctx, uid, hash); err != nil {
+		return httpx.Err[struct{}](httpx.NewFailure(CodePersist).WithDiagnostic("set pin: " + err.Error()))
+	}
+	return httpx.Ok(struct{}{}, CodePinOK)
+}
+
+// VerifyPIN checks a PIN, bumping the failure counter and locking at the cap. A locked credential
+// returns pin-locked until a manager unlocks it.
+func (s *service) VerifyPIN(ctx context.Context, businessID uuid.UUID, in PinInput) httpx.ServiceResult[UserView] {
+	uid, err := uuid.Parse(in.UserID)
+	if err != nil {
+		return failFields[UserView](CodeValidation, map[string]string{"userId": "required"})
+	}
+	user, found, err := s.repo.GetUser(ctx, businessID, uid)
+	if err != nil {
+		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("get user: " + err.Error()))
+	}
+	if !found {
+		return fail[UserView](CodeUserNotFound)
+	}
+	cred, found, err := s.repo.GetCredentials(ctx, uid)
+	if err != nil {
+		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("get cred: " + err.Error()))
+	}
+	if !found || cred.PinHash == nil {
+		return fail[UserView](CodePinWrong)
+	}
+	if cred.PinLocked {
+		return fail[UserView](CodePinLocked)
+	}
+	if !auth.VerifySecret(in.PIN, *cred.PinHash) {
+		_, locked, berr := s.repo.BumpPinFail(ctx, uid)
+		if berr != nil {
+			return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("bump pin: " + berr.Error()))
+		}
+		if locked {
+			return fail[UserView](CodePinLocked)
+		}
+		return fail[UserView](CodePinWrong)
+	}
+	if err := s.repo.UnlockPin(ctx, uid); err != nil {
+		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("reset pin fails: " + err.Error()))
+	}
+	perms, _ := s.PermissionsFor(ctx, businessID, uid)
+	return httpx.Ok(toUserView(user, perms), CodePinOK)
+}
+
+// =========================================================================================
+// Roles (RFC §5e): list the permission catalogue, create a custom role, update its permissions.
+// =========================================================================================
+
+func (s *service) ListRoles(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]RoleView] {
+	rows, err := s.repo.ListRoles(ctx, businessID)
+	if err != nil {
+		return httpx.Err[[]RoleView](httpx.NewFailure(CodePersist).WithDiagnostic("list roles: " + err.Error()))
+	}
+	out := make([]RoleView, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, toRoleView(r))
+	}
+	return httpx.Ok(out, CodeMe)
+}
+
+func (s *service) CreateRole(ctx context.Context, businessID uuid.UUID, in RoleInput) httpx.ServiceResult[RoleView] {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return failFields[RoleView](CodeValidation, map[string]string{"name": "required"})
+	}
+	perms := sanitizePerms(in.Permissions)
+	count, err := s.repo.CountCustomRoles(ctx, businessID)
+	if err != nil {
+		return httpx.Err[RoleView](httpx.NewFailure(CodePersist).WithDiagnostic("count roles: " + err.Error()))
+	}
+	if int(count) >= s.maxRoles {
+		return fail[RoleView](CodeRoleLimit)
+	}
+	row, err := s.repo.CreateRole(ctx, businessID, name, "custom", perms, in.BranchOnly)
+	if err != nil {
+		return httpx.Err[RoleView](httpx.NewFailure(CodePersist).WithDiagnostic("create role: " + err.Error()))
+	}
+	return httpx.Ok(toRoleView(row), CodeRoleSaved)
+}
+
+func (s *service) UpdateRolePermissions(ctx context.Context, businessID, roleID uuid.UUID, perms []string) httpx.ServiceResult[RoleView] {
+	role, found, err := s.repo.GetRole(ctx, businessID, roleID)
+	if err != nil {
+		return httpx.Err[RoleView](httpx.NewFailure(CodePersist).WithDiagnostic("get role: " + err.Error()))
+	}
+	if !found {
+		return fail[RoleView](CodeUserNotFound)
+	}
+	if role.Kind == "owner" {
+		return fail[RoleView](CodeRoleLimit) // the owner role is immutable (holds every permission)
+	}
+	row, err := s.repo.UpdateRolePermissions(ctx, businessID, roleID, sanitizePerms(perms))
+	if err != nil {
+		return httpx.Err[RoleView](httpx.NewFailure(CodePersist).WithDiagnostic("update role: " + err.Error()))
+	}
+	return httpx.Ok(toRoleView(row), CodeRoleSaved)
+}
+
+// =========================================================================================
+// Cross-module seam methods (the Service interface).
+// =========================================================================================
+
+func (s *service) ResolveTableToken(ctx context.Context, token string) httpx.ServiceResult[GuestScope] {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return fail[GuestScope](CodeValidation)
+	}
+	row, found, err := s.repo.ResolveTableToken(ctx, token)
+	if err != nil {
+		return httpx.Err[GuestScope](httpx.NewFailure(CodePersist).WithDiagnostic("resolve token: " + err.Error()))
+	}
+	if !found || !row.Active {
+		return fail[GuestScope](CodeUserNotFound)
+	}
+	return httpx.Ok(GuestScope{
+		BusinessID: row.BusinessID,
+		BranchID:   row.BranchID,
+		TableID:    row.TableID,
+		Token:      row.Token,
+	}, CodeMe)
+}
+
+func (s *service) GetUser(ctx context.Context, businessID, userID uuid.UUID) httpx.ServiceResult[UserView] {
+	user, found, err := s.repo.GetUser(ctx, businessID, userID)
+	if err != nil {
+		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("get user: " + err.Error()))
+	}
+	if !found {
+		return fail[UserView](CodeUserNotFound)
+	}
+	perms, err := s.PermissionsFor(ctx, businessID, userID)
+	if err != nil {
+		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("perms: " + err.Error()))
+	}
+	return httpx.Ok(toUserView(user, perms), CodeMe)
+}
+
+// PermissionsFor resolves the effective permission set for a user. An owner (role kind "owner")
+// holds every permission; staff hold their role's set; a user with no role holds none.
+func (s *service) PermissionsFor(ctx context.Context, businessID, userID uuid.UUID) ([]string, error) {
+	user, found, err := s.repo.GetUser(ctx, businessID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !found || !user.RoleID.Valid {
+		return []string{}, nil
+	}
+	rid := uuid.UUID(user.RoleID.Bytes)
+	role, found, err := s.repo.GetRole(ctx, businessID, rid)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return []string{}, nil
+	}
+	if role.Kind == "owner" {
+		return auth.OwnerPerms(), nil
+	}
+	return role.Permissions, nil
+}
+
+// =========================================================================================
+// internal helpers
+// =========================================================================================
+
+// mintSession creates a refresh session row and mints the access+refresh pair for a user.
+func (s *service) mintSession(ctx context.Context, user UserRow, businessID uuid.UUID, perms []string, branchScope, aud string, deviceLabel *string) (auth.TokenPair, *httpx.Failure) {
+	raw, hash := auth.NewRefreshToken()
+	exp := time.Now().Add(s.issuer.RefreshTTL())
+	sess, err := s.repo.CreateSession(ctx, NewSession{
+		UserID:      user.ID,
+		BusinessID:  businessID,
+		DeviceLabel: deviceLabel,
+		RefreshHash: hash,
+		ExpiresAt:   exp,
+	})
+	if err != nil {
+		f := httpx.NewFailure(CodePersist).WithDiagnostic("create session: " + err.Error())
+		return auth.TokenPair{}, &f
+	}
+	access, accessExp, err := s.mintAccess(user, businessID, perms, branchScope, aud, sess.ID.String())
+	if err != nil {
+		f := httpx.NewFailure(CodePersist).WithDiagnostic("mint access: " + err.Error())
+		return auth.TokenPair{}, &f
+	}
+	return auth.TokenPair{Access: access, Refresh: raw, AccessExp: accessExp, RefreshExp: exp}, nil
+}
+
+func (s *service) mintAccess(user UserRow, businessID uuid.UUID, perms []string, branchScope, aud, sid string) (string, time.Time, error) {
+	claims := auth.Claims{
+		UserID:      user.ID,
+		BusinessID:  businessID,
+		Perms:       perms,
+		BranchScope: branchScope,
+		Audience:    aud,
+		SessionID:   sid,
+	}
+	if user.RoleID.Valid {
+		claims.RoleID = uuid.UUID(user.RoleID.Bytes).String()
+	}
+	return s.issuer.Mint(claims)
+}
+
+// isOwner reports whether a user is the business owner (holds the full permission set via an
+// owner-kind role). Used to stamp the token audience.
+func isOwner(user UserRow, perms []string) bool {
+	return len(perms) >= len(auth.AllPerms)
+}
+
+// sanitizePerms drops any permission string not in the catalogue (defends against a client
+// sending an invented permission). Order-preserving, de-duplicated.
+func sanitizePerms(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, p := range in {
+		if auth.HasPerm(auth.AllPerms, p) && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// compile-time: *service satisfies the cross-module Service interface.
+var _ Service = (*service)(nil)

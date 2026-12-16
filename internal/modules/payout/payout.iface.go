@@ -1,0 +1,89 @@
+package payout
+
+import (
+	"context"
+
+	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/platform/httpx"
+	"servd/backend/internal/platform/money"
+	"servd/backend/internal/platform/providers"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// Repository is the Postgres seam. The execution path (flip to processing + available→payout ledger
+// post) runs inside one Tx so money and payout state never diverge.
+type Repository interface {
+	Tx(ctx context.Context, fn func(TxRepository) error) error
+
+	CreateAccount(ctx context.Context, p db.CreatePayoutAccountParams) (db.PayoutAccount, error)
+	GetAccount(ctx context.Context, businessID, id uuid.UUID) (db.PayoutAccount, bool, error)
+	ListAccounts(ctx context.Context, businessID uuid.UUID) ([]db.PayoutAccount, error)
+	ClearDefaults(ctx context.Context, businessID uuid.UUID) error
+	SetDefault(ctx context.Context, businessID, id uuid.UUID) (db.PayoutAccount, error)
+
+	CreatePayout(ctx context.Context, p db.CreatePayoutParams) (db.Payout, error)
+	GetPayout(ctx context.Context, businessID, id uuid.UUID) (db.Payout, bool, error)
+	Approve(ctx context.Context, businessID, id, approvedBy uuid.UUID) (db.Payout, bool, error)
+	Reject(ctx context.Context, businessID, id, approvedBy uuid.UUID, reason string) (db.Payout, bool, error)
+	Requeue(ctx context.Context, businessID, id uuid.UUID) (db.Payout, bool, error) // admin re-queue of a failed payout
+	ListPayouts(ctx context.Context, businessID uuid.UUID, limit int32) ([]db.Payout, error)
+
+	ListApproved(ctx context.Context, limit int32) ([]db.Payout, error)   // worker: ready to execute
+	ListProcessing(ctx context.Context, limit int32) ([]db.Payout, error) // worker: verify-before-retry
+	SetProviderRef(ctx context.Context, id uuid.UUID, providerRef string) error
+	MarkCompleted(ctx context.Context, id uuid.UUID, providerRef, receipt *string) (db.Payout, error)
+	MarkFailed(ctx context.Context, id uuid.UUID, reason string) (db.Payout, error)
+}
+
+// TxRepository is the subset usable inside Tx; it exposes the live pgx.Tx so the available→payout
+// ledger post shares the same transaction as the status flip + outbox enqueue.
+type TxRepository interface {
+	Tx() pgx.Tx
+	MarkProcessing(ctx context.Context, id uuid.UUID, providerRef *string) (db.Payout, bool, error)
+	Enqueue(ctx context.Context, kind string, businessID, branchID *uuid.UUID, payload any) error
+}
+
+// Provider gives the active PaymentProvider (global selection) for name-enquiry + transfer.
+type Provider interface {
+	Payment(ctx context.Context) (providers.PaymentProvider, error)
+}
+
+// Balances reads the business's available-to-pay-out balance from the ledger (RFC §6d.iv).
+type Balances interface {
+	Available(ctx context.Context, businessID uuid.UUID, cur money.Currency) (money.Money, error)
+}
+
+// Banks lists the supported NGN banks for the name-enquiry UI (GET /ref/banks).
+type Banks interface {
+	List() []providers.Bank
+}
+
+// Service is the worker-facing seam: the payout executor the scheduler ticks, plus the admin
+// re-queue action (RFC §7d.iii) that money-ops drives through the composition root.
+type Service interface {
+	// RunApproved executes every approved payout (RFC §6h). Called on a ticker by cmd/worker.
+	RunApproved(ctx context.Context, batch int32) (int, error)
+	// VerifyProcessing re-checks provider state for processing payouts (verify-before-retry).
+	VerifyProcessing(ctx context.Context, batch int32) (int, error)
+	// RequeuePayout flips a FAILED payout back to approved so the worker re-executes it. Returns an
+	// error (not a ServiceResult) because the caller is the admin module, not an HTTP controller.
+	RequeuePayout(ctx context.Context, businessID, id uuid.UUID) error
+}
+
+// controllerService is the owner-facing surface.
+type controllerService interface {
+	AddAccount(ctx context.Context, businessID uuid.UUID, req AddAccountReq) httpx.ServiceResult[AccountView]
+	ListAccounts(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]AccountView]
+	SetDefaultAccount(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[AccountView]
+	Resolve(ctx context.Context, req ResolveReq) httpx.ServiceResult[NameView]
+	Banks(ctx context.Context) httpx.ServiceResult[[]BankView]
+	Balance(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[BalanceView]
+
+	Request(ctx context.Context, businessID uuid.UUID, req RequestReq) httpx.ServiceResult[PayoutView]
+	ApprovePayout(ctx context.Context, businessID, id, approvedBy uuid.UUID) httpx.ServiceResult[PayoutView]
+	RejectPayout(ctx context.Context, businessID, id, approvedBy uuid.UUID, req RejectReq) httpx.ServiceResult[PayoutView]
+	ListPayouts(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]PayoutView]
+	GetPayout(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[PayoutView]
+}

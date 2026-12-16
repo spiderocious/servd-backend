@@ -1,0 +1,4 @@
+-- Reverse of 000005.
+DROP TABLE IF EXISTS call_passes;
+DROP TABLE IF EXISTS calls;
+DROP TABLE IF EXISTS shifts;

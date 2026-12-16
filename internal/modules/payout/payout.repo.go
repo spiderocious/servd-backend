@@ -1,0 +1,140 @@
+package payout
+
+import (
+	"context"
+	"errors"
+
+	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/platform/outbox"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type pgRepo struct {
+	pool *pgxpool.Pool
+	q    *db.Queries
+}
+
+func NewRepo(pool *pgxpool.Pool) Repository { return &pgRepo{pool: pool, q: db.New(pool)} }
+
+func noRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
+
+func (r *pgRepo) Tx(ctx context.Context, fn func(TxRepository) error) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := fn(&txRepo{tx: tx, q: r.q.WithTx(tx)}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// --- accounts ---
+
+func (r *pgRepo) CreateAccount(ctx context.Context, p db.CreatePayoutAccountParams) (db.PayoutAccount, error) {
+	return r.q.CreatePayoutAccount(ctx, p)
+}
+func (r *pgRepo) GetAccount(ctx context.Context, businessID, id uuid.UUID) (db.PayoutAccount, bool, error) {
+	a, err := r.q.GetPayoutAccount(ctx, db.GetPayoutAccountParams{ID: id, BusinessID: businessID})
+	if noRows(err) {
+		return db.PayoutAccount{}, false, nil
+	}
+	return a, err == nil, err
+}
+func (r *pgRepo) ListAccounts(ctx context.Context, businessID uuid.UUID) ([]db.PayoutAccount, error) {
+	return r.q.ListPayoutAccounts(ctx, businessID)
+}
+func (r *pgRepo) ClearDefaults(ctx context.Context, businessID uuid.UUID) error {
+	return r.q.ClearDefaultPayoutAccounts(ctx, businessID)
+}
+func (r *pgRepo) SetDefault(ctx context.Context, businessID, id uuid.UUID) (db.PayoutAccount, error) {
+	return r.q.SetPayoutAccountDefault(ctx, db.SetPayoutAccountDefaultParams{ID: id, BusinessID: businessID})
+}
+
+// --- payouts ---
+
+func (r *pgRepo) CreatePayout(ctx context.Context, p db.CreatePayoutParams) (db.Payout, error) {
+	return r.q.CreatePayout(ctx, p)
+}
+func (r *pgRepo) GetPayout(ctx context.Context, businessID, id uuid.UUID) (db.Payout, bool, error) {
+	p, err := r.q.GetPayout(ctx, db.GetPayoutParams{ID: id, BusinessID: businessID})
+	if noRows(err) {
+		return db.Payout{}, false, nil
+	}
+	return p, err == nil, err
+}
+func (r *pgRepo) Approve(ctx context.Context, businessID, id, approvedBy uuid.UUID) (db.Payout, bool, error) {
+	p, err := r.q.ApprovePayout(ctx, db.ApprovePayoutParams{
+		ApprovedBy: pgtype.UUID{Bytes: approvedBy, Valid: true}, ID: id, BusinessID: businessID})
+	if noRows(err) {
+		return db.Payout{}, false, nil // not in requested state
+	}
+	return p, err == nil, err
+}
+func (r *pgRepo) Reject(ctx context.Context, businessID, id, approvedBy uuid.UUID, reason string) (db.Payout, bool, error) {
+	var rp *string
+	if reason != "" {
+		rp = &reason
+	}
+	p, err := r.q.RejectPayout(ctx, db.RejectPayoutParams{
+		ApprovedBy: pgtype.UUID{Bytes: approvedBy, Valid: true}, FailureReason: rp, ID: id, BusinessID: businessID})
+	if noRows(err) {
+		return db.Payout{}, false, nil
+	}
+	return p, err == nil, err
+}
+func (r *pgRepo) Requeue(ctx context.Context, businessID, id uuid.UUID) (db.Payout, bool, error) {
+	p, err := r.q.RequeueFailedPayout(ctx, db.RequeueFailedPayoutParams{ID: id, BusinessID: businessID})
+	if noRows(err) {
+		return db.Payout{}, false, nil // not in failed state
+	}
+	return p, err == nil, err
+}
+func (r *pgRepo) ListPayouts(ctx context.Context, businessID uuid.UUID, limit int32) ([]db.Payout, error) {
+	return r.q.ListPayouts(ctx, db.ListPayoutsParams{BusinessID: businessID, Lim: limit})
+}
+func (r *pgRepo) ListApproved(ctx context.Context, limit int32) ([]db.Payout, error) {
+	return r.q.ListApprovedPayouts(ctx, limit)
+}
+func (r *pgRepo) ListProcessing(ctx context.Context, limit int32) ([]db.Payout, error) {
+	return r.q.ListProcessingPayouts(ctx, limit)
+}
+func (r *pgRepo) SetProviderRef(ctx context.Context, id uuid.UUID, providerRef string) error {
+	return r.q.SetPayoutProviderRef(ctx, db.SetPayoutProviderRefParams{ProviderRef: &providerRef, ID: id})
+}
+func (r *pgRepo) MarkCompleted(ctx context.Context, id uuid.UUID, providerRef, receipt *string) (db.Payout, error) {
+	return r.q.MarkPayoutCompleted(ctx, db.MarkPayoutCompletedParams{ProviderRef: providerRef, ReceiptPdf: receipt, ID: id})
+}
+func (r *pgRepo) MarkFailed(ctx context.Context, id uuid.UUID, reason string) (db.Payout, error) {
+	var rp *string
+	if reason != "" {
+		rp = &reason
+	}
+	return r.q.MarkPayoutFailed(ctx, db.MarkPayoutFailedParams{FailureReason: rp, ID: id})
+}
+
+// --- tx-bound ---
+
+type txRepo struct {
+	tx pgx.Tx
+	q  *db.Queries
+}
+
+func (r *txRepo) Tx() pgx.Tx { return r.tx }
+
+func (r *txRepo) MarkProcessing(ctx context.Context, id uuid.UUID, providerRef *string) (db.Payout, bool, error) {
+	p, err := r.q.MarkPayoutProcessing(ctx, db.MarkPayoutProcessingParams{ProviderRef: providerRef, ID: id})
+	if noRows(err) {
+		return db.Payout{}, false, nil // not approved — already moved on (idempotent)
+	}
+	return p, err == nil, err
+}
+
+func (r *txRepo) Enqueue(ctx context.Context, kind string, businessID, branchID *uuid.UUID, payload any) error {
+	return outbox.Enqueue(ctx, r.tx, kind, businessID, branchID, payload)
+}

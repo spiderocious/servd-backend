@@ -11,9 +11,12 @@ package providers
 import (
 	"context"
 	"fmt"
+	"sort"
 	"sync"
 
 	"servd/backend/internal/platform/configstore"
+
+	"github.com/google/uuid"
 )
 
 // Capability names the config keys the registry reads (config_entries, seeded in migration 0001).
@@ -105,4 +108,82 @@ func (r *Registry) Vision(ctx context.Context) (MenuVision, error) {
 		return impl, nil
 	}
 	return nil, fmt.Errorf("providers: no Vision impl registered for %q", name)
+}
+
+// --- introspection (admin console, RFC §7c) ---
+
+// capabilityKeys maps the four capabilities to their config keys + built-in default. The admin
+// provider-switching console reads this to know what it can switch and to what.
+var capabilityKeys = map[string]struct {
+	key, def string
+}{
+	"payment": {KeyPayment, "mock"},
+	"otp":     {KeyOTP, "mock"},
+	"email":   {KeyEmail, "resend"},
+	"vision":  {KeyVision, "mock"},
+}
+
+// Capabilities returns the capability names in a stable order.
+func Capabilities() []string { return []string{"payment", "otp", "email", "vision"} }
+
+// Capabilities (method form) lets a *Registry satisfy a consumer interface that expects it as a
+// method (e.g. the admin provider-switching seam) without the caller importing the package func.
+func (r *Registry) Capabilities() []string { return Capabilities() }
+
+// RegisteredNames returns the registered impl names for a capability, sorted. Empty for an unknown
+// capability. These are the only values Switch will accept.
+func (r *Registry) RegisteredNames(capability string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var m []string
+	switch capability {
+	case "payment":
+		for n := range r.payment {
+			m = append(m, n)
+		}
+	case "otp":
+		for n := range r.otp {
+			m = append(m, n)
+		}
+	case "email":
+		for n := range r.email {
+			m = append(m, n)
+		}
+	case "vision":
+		for n := range r.vision {
+			m = append(m, n)
+		}
+	}
+	sort.Strings(m)
+	return m
+}
+
+// Active returns the currently-selected impl name for a capability (the config value or its
+// default). Empty for an unknown capability.
+func (r *Registry) Active(ctx context.Context, capability string) string {
+	ck, ok := capabilityKeys[capability]
+	if !ok {
+		return ""
+	}
+	return r.cfg.GetString(ctx, ck.key, ck.def, nil, nil)
+}
+
+// Switch sets the global active impl for a capability. It rejects a name with no registered impl
+// (a misconfiguration we refuse rather than apply). updatedBy is the admin who made the change.
+func (r *Registry) Switch(ctx context.Context, capability, name string, updatedBy *uuid.UUID) error {
+	ck, ok := capabilityKeys[capability]
+	if !ok {
+		return fmt.Errorf("providers: unknown capability %q", capability)
+	}
+	known := false
+	for _, n := range r.RegisteredNames(capability) {
+		if n == name {
+			known = true
+			break
+		}
+	}
+	if !known {
+		return fmt.Errorf("providers: no %s impl registered for %q", capability, name)
+	}
+	return r.cfg.Set(ctx, configstore.ScopeGlobal, nil, ck.key, name, updatedBy)
 }

@@ -1,0 +1,124 @@
+-- Ordering + ticket + table-session queries (RFC §3d). The service enforces the state machines;
+-- these are the typed data access. Money is minor units + currency; tax_lines is frozen jsonb.
+
+-- ===== table sessions =====
+
+-- name: OpenTableSession :one
+INSERT INTO table_sessions (business_id, branch_id, table_id, seated_count, owner_user_id)
+VALUES (sqlc.arg(business_id), sqlc.arg(branch_id), sqlc.arg(table_id), sqlc.narg(seated_count), sqlc.narg(owner_user_id))
+RETURNING *;
+
+-- name: GetOpenSessionForTable :one
+SELECT * FROM table_sessions WHERE table_id = $1 AND closed_at IS NULL ORDER BY opened_at DESC LIMIT 1;
+
+-- name: GetTableSession :one
+SELECT * FROM table_sessions WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
+
+-- name: CloseTableSession :one
+UPDATE table_sessions SET closed_at = now() WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
+RETURNING *;
+
+-- name: SetSessionOwner :exec
+UPDATE table_sessions SET owner_user_id = sqlc.narg(owner_user_id) WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
+
+-- name: MoveSessionOrders :exec
+UPDATE orders SET table_id = sqlc.arg(table_id), updated_at = now() WHERE session_id = sqlc.arg(session_id);
+
+-- ===== orders =====
+
+-- name: CreateOrder :one
+INSERT INTO orders (ref, business_id, branch_id, table_id, session_id, status, currency,
+                    subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor,
+                    tax_lines, payment_state, payment_mode, prep_target_minutes, note)
+VALUES (sqlc.arg(ref), sqlc.arg(business_id), sqlc.arg(branch_id), sqlc.narg(table_id), sqlc.narg(session_id),
+        sqlc.arg(status), sqlc.arg(currency), sqlc.arg(subtotal_minor), sqlc.arg(discount_minor),
+        sqlc.arg(service_charge_minor), sqlc.arg(tax_total_minor), sqlc.arg(total_minor),
+        sqlc.arg(tax_lines)::jsonb, sqlc.arg(payment_state), sqlc.arg(payment_mode),
+        sqlc.arg(prep_target_minutes), sqlc.narg(note))
+RETURNING *;
+
+-- name: CreateOrderLine :one
+INSERT INTO order_lines (order_id, item_id, item_name_snapshot, variation_id, variation_label_snapshot,
+                         side_ids, side_labels_snapshot, qty, unit_price_minor, line_total_minor, note)
+VALUES (sqlc.arg(order_id), sqlc.arg(item_id), sqlc.arg(item_name_snapshot), sqlc.narg(variation_id),
+        sqlc.narg(variation_label_snapshot), sqlc.arg(side_ids)::text[], sqlc.arg(side_labels_snapshot)::text[],
+        sqlc.arg(qty), sqlc.arg(unit_price_minor), sqlc.arg(line_total_minor), sqlc.narg(note))
+RETURNING *;
+
+-- name: GetOrder :one
+SELECT * FROM orders WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
+
+-- name: GetOrderByRef :one
+SELECT * FROM orders WHERE ref = $1;
+
+-- name: ListOrderLines :many
+SELECT * FROM order_lines WHERE order_id = $1 ORDER BY created_at;
+
+-- name: ListOrdersForSession :many
+SELECT * FROM orders WHERE session_id = $1 AND status <> 'voided' ORDER BY placed_at;
+
+-- name: ListOrdersForBranch :many
+SELECT * FROM orders WHERE branch_id = sqlc.arg(branch_id)
+  AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status))
+ORDER BY placed_at DESC LIMIT sqlc.arg(lim);
+
+-- name: SetOrderStatus :one
+UPDATE orders SET status = sqlc.arg(status),
+    started_at = COALESCE(started_at, sqlc.narg(started_at)),
+    ready_at   = COALESCE(ready_at, sqlc.narg(ready_at)),
+    served_at  = COALESCE(served_at, sqlc.narg(served_at)),
+    voided_at  = COALESCE(voided_at, sqlc.narg(voided_at)),
+    updated_at = now()
+WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
+RETURNING *;
+
+-- name: BumpPrepTarget :one
+UPDATE orders SET prep_target_minutes = prep_target_minutes + sqlc.arg(minutes), updated_at = now()
+WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
+RETURNING *;
+
+-- name: SetOrderPaymentState :exec
+UPDATE orders SET payment_state = sqlc.arg(payment_state), updated_at = now()
+WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
+
+-- ===== tickets =====
+
+-- name: CreateTicket :one
+INSERT INTO tickets (order_id, business_id, branch_id, station_id, status, note)
+VALUES (sqlc.arg(order_id), sqlc.arg(business_id), sqlc.arg(branch_id), sqlc.narg(station_id), 'new', sqlc.narg(note))
+RETURNING *;
+
+-- name: CreateTicketLineState :exec
+INSERT INTO ticket_line_states (ticket_id, order_line_id, done) VALUES (sqlc.arg(ticket_id), sqlc.arg(order_line_id), false);
+
+-- name: GetTicket :one
+SELECT * FROM tickets WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
+
+-- name: GetTicketByOrder :one
+SELECT * FROM tickets WHERE order_id = $1;
+
+-- name: ListTicketsForBranch :many
+SELECT * FROM tickets WHERE branch_id = $1 AND status <> 'ready' ORDER BY new_at;
+
+-- name: ListReadyTicketsForBranch :many
+SELECT * FROM tickets WHERE branch_id = $1 AND status = 'ready' ORDER BY ready_at;
+
+-- name: SetTicketStatus :one
+UPDATE tickets SET status = sqlc.arg(status),
+    started_at = COALESCE(started_at, sqlc.narg(started_at)),
+    ready_at   = COALESCE(ready_at, sqlc.narg(ready_at)),
+    updated_at = now()
+WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
+RETURNING *;
+
+-- name: ListTicketLineStates :many
+SELECT * FROM ticket_line_states WHERE ticket_id = $1;
+
+-- name: SetTicketLineDone :exec
+UPDATE ticket_line_states SET done = sqlc.arg(done), done_at = CASE WHEN sqlc.arg(done) THEN now() ELSE NULL END
+WHERE ticket_id = sqlc.arg(ticket_id) AND order_line_id = sqlc.arg(order_line_id);
+
+-- name: CountAutoAdvanceCandidates :many
+-- Orders still 'incoming' past the auto-advance delay (worker flips them to 'preparing').
+SELECT id, business_id, branch_id FROM orders
+WHERE status = 'incoming' AND placed_at <= now() - make_interval(secs => sqlc.arg(delay_seconds)::int);

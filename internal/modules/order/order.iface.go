@@ -1,0 +1,141 @@
+package order
+
+import (
+	"context"
+	"time"
+
+	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/platform/httpx"
+
+	"github.com/google/uuid"
+)
+
+// Service is the order module's cross-module seam. Only the worker (for auto-advance) reaches in;
+// everything else is driven by the controllers. Kept small on purpose.
+type Service interface {
+	// AutoAdvanceDue advances every order still incoming past its 30s window to preparing, emitting
+	// order.status_changed for each. Called by the worker on a tick (RFC §3d.iv). Returns how many
+	// it advanced so the worker can log/meter it.
+	AutoAdvanceDue(ctx context.Context) (int, error)
+
+	// LookupForPayment returns the payment-relevant facts about an order (total, currency, branch,
+	// payment state). The payment module depends on this narrow read, never on the order module's
+	// wider surface. ok=false means no such order in this business.
+	LookupForPayment(ctx context.Context, businessID, orderID uuid.UUID) (PaymentLookup, bool, error)
+}
+
+// PaymentLookup is the slice of an order the payment module needs (mirror of payment.OrderInfo
+// through a one-way seam adapted at the composition root).
+type PaymentLookup struct {
+	ID           uuid.UUID
+	BusinessID   uuid.UUID
+	BranchID     uuid.UUID
+	TotalMinor   int64
+	Currency     string
+	PaymentState string
+}
+
+// GuestScope is the resolved table-token scope an order is placed into. Same shape the menu module
+// uses; the composition root adapts identity.Service.ResolveTableToken to this seam.
+type GuestScope struct {
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+	TableID    uuid.UUID
+}
+
+// TokenResolver resolves a guest's table token to its scope. ok=false means a bad/inactive token.
+type TokenResolver interface {
+	Resolve(ctx context.Context, token string) (GuestScope, bool)
+}
+
+// Repository is the Postgres persistence seam for the order domain. Write paths that must be atomic
+// (place an order + its lines + its ticket + the outbox event) run inside Tx; Enqueue is only valid
+// inside Tx so the event is durable exactly when the rows commit.
+type Repository interface {
+	// transaction + outbox
+	Tx(ctx context.Context, fn func(Repository) error) error
+	Enqueue(ctx context.Context, kind string, businessID, branchID *uuid.UUID, payload any) error
+
+	// orders
+	CreateOrder(ctx context.Context, p db.CreateOrderParams) (db.Order, error)
+	CreateOrderLine(ctx context.Context, p db.CreateOrderLineParams) (db.OrderLine, error)
+	GetOrder(ctx context.Context, businessID, orderID uuid.UUID) (db.Order, bool, error)
+	GetOrderByRef(ctx context.Context, ref string) (db.Order, bool, error)
+	ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]db.OrderLine, error)
+	ListOrdersForBranch(ctx context.Context, branchID uuid.UUID, status *string, limit int32) ([]db.Order, error)
+	ListOrdersForSession(ctx context.Context, sessionID uuid.UUID) ([]db.Order, error)
+	SetOrderStatus(ctx context.Context, p db.SetOrderStatusParams) (db.Order, error)
+	BumpPrepTarget(ctx context.Context, businessID, orderID uuid.UUID, minutes int32) (db.Order, error)
+
+	// auto-advance
+	AutoAdvanceCandidates(ctx context.Context, olderThan time.Duration) ([]db.CountAutoAdvanceCandidatesRow, error)
+
+	// tickets
+	CreateTicket(ctx context.Context, orderID, businessID, branchID uuid.UUID, note *string) (db.Ticket, error)
+	CreateTicketLineState(ctx context.Context, ticketID, orderLineID uuid.UUID) error
+	GetTicket(ctx context.Context, businessID, ticketID uuid.UUID) (db.Ticket, bool, error)
+	GetTicketByOrder(ctx context.Context, orderID uuid.UUID) (db.Ticket, bool, error)
+	ListTicketsForBranch(ctx context.Context, branchID uuid.UUID) ([]db.Ticket, error)
+	SetTicketStatus(ctx context.Context, businessID, ticketID uuid.UUID, status string, started, ready bool) (db.Ticket, error)
+	ListTicketLineStates(ctx context.Context, ticketID uuid.UUID) ([]db.TicketLineState, error)
+	SetTicketLineDone(ctx context.Context, ticketID, orderLineID uuid.UUID, done bool) error
+
+	// table sessions
+	OpenTableSession(ctx context.Context, businessID, branchID, tableID uuid.UUID, seated *int32) (db.TableSession, error)
+	GetTableSession(ctx context.Context, businessID, sessionID uuid.UUID) (db.TableSession, bool, error)
+	GetOpenSessionForTable(ctx context.Context, tableID uuid.UUID) (db.TableSession, bool, error)
+	CloseTableSession(ctx context.Context, businessID, sessionID uuid.UUID) (db.TableSession, error)
+}
+
+// Pricer is the slice of menu.Service the order module needs: resolve + price + snapshot a line.
+// Adapted from menu.Service in the composition root so the order module doesn't import menu's whole
+// surface (dependency stays one-way and narrow).
+type Pricer interface {
+	Price(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, itemID uuid.UUID, variationID *uuid.UUID, sideIDs []uuid.UUID) (PricedLine, error)
+}
+
+// PricedLine is a resolved, snapshotted line price (mirror of menu.PricedLine through the seam).
+type PricedLine struct {
+	ItemName       string
+	VariationLabel *string
+	SideLabels     []string
+	UnitPriceMinor int64
+	Available      bool
+	Reason         string // "item" | "variation" | "side" when unavailable
+}
+
+// Taxer is the slice of tax.Service the order module needs: compute frozen tax lines for a subtotal.
+type Taxer interface {
+	Compute(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, subtotalMinor int64, currency string, orderType string) (TaxResult, error)
+}
+
+// TaxResult is the frozen tax computation (mirror of tax.Computation through the seam). RawLines is
+// the JSON the order freezes into order.tax_lines verbatim.
+type TaxResult struct {
+	TaxTotalMinor int64
+	RawLines      string // json array of tax.TaxLine, stored in order.tax_lines
+}
+
+// controllerService is the full in-process surface the controllers call. It is not exported — other
+// modules depend only on Service above.
+type controllerService interface {
+	Service
+
+	PlaceOrder(ctx context.Context, token string, req PlaceOrderReq) httpx.ServiceResult[OrderView]
+	TrackOrder(ctx context.Context, ref string) httpx.ServiceResult[OrderTrackView]
+	GetOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
+	ListOrders(ctx context.Context, branchID uuid.UUID, status string) httpx.ServiceResult[[]OrderView]
+	ServeOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
+	VoidOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
+	BumpPrep(ctx context.Context, businessID, orderID uuid.UUID, addMinutes int32) httpx.ServiceResult[OrderView]
+
+	ListTickets(ctx context.Context, branchID uuid.UUID) httpx.ServiceResult[[]TicketView]
+	GetTicket(ctx context.Context, businessID, ticketID uuid.UUID) httpx.ServiceResult[TicketView]
+	StartTicket(ctx context.Context, businessID, ticketID uuid.UUID) httpx.ServiceResult[TicketView]
+	ReadyTicket(ctx context.Context, businessID, ticketID uuid.UUID) httpx.ServiceResult[TicketView]
+	SetLineDone(ctx context.Context, businessID, ticketID, orderLineID uuid.UUID, done bool) httpx.ServiceResult[TicketView]
+
+	OpenSession(ctx context.Context, businessID, branchID uuid.UUID, req OpenSessionReq) httpx.ServiceResult[SessionView]
+	GetSession(ctx context.Context, businessID, sessionID uuid.UUID) httpx.ServiceResult[SessionView]
+	CloseSession(ctx context.Context, businessID, sessionID uuid.UUID) httpx.ServiceResult[SessionView]
+}

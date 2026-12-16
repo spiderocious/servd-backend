@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const createArea = `-- name: CreateArea :one
@@ -87,7 +88,7 @@ const createBusiness = `-- name: CreateBusiness :one
 
 INSERT INTO businesses (name, slug, type, timezone, currency)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at
+RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by
 `
 
 type CreateBusinessParams struct {
@@ -118,6 +119,32 @@ func (q *Queries) CreateBusiness(ctx context.Context, arg CreateBusinessParams) 
 		&i.Currency,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SuspendedReason,
+		&i.SuspendedAt,
+		&i.SuspendedBy,
+	)
+	return i, err
+}
+
+const getArea = `-- name: GetArea :one
+SELECT id, business_id, branch_id, name, sort_order, created_at FROM areas WHERE id = $1 AND business_id = $2
+`
+
+type GetAreaParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+func (q *Queries) GetArea(ctx context.Context, arg GetAreaParams) (Area, error) {
+	row := q.db.QueryRow(ctx, getArea, arg.ID, arg.BusinessID)
+	var i Area
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.BranchID,
+		&i.Name,
+		&i.SortOrder,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -150,7 +177,7 @@ func (q *Queries) GetBranch(ctx context.Context, arg GetBranchParams) (Branch, e
 }
 
 const getBusiness = `-- name: GetBusiness :one
-SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at FROM businesses WHERE id = $1
+SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by FROM businesses WHERE id = $1
 `
 
 func (q *Queries) GetBusiness(ctx context.Context, id uuid.UUID) (Business, error) {
@@ -166,12 +193,15 @@ func (q *Queries) GetBusiness(ctx context.Context, id uuid.UUID) (Business, erro
 		&i.Currency,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SuspendedReason,
+		&i.SuspendedAt,
+		&i.SuspendedBy,
 	)
 	return i, err
 }
 
 const getBusinessBySlug = `-- name: GetBusinessBySlug :one
-SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at FROM businesses WHERE slug = $1
+SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by FROM businesses WHERE slug = $1
 `
 
 func (q *Queries) GetBusinessBySlug(ctx context.Context, slug string) (Business, error) {
@@ -187,6 +217,9 @@ func (q *Queries) GetBusinessBySlug(ctx context.Context, slug string) (Business,
 		&i.Currency,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SuspendedReason,
+		&i.SuspendedAt,
+		&i.SuspendedBy,
 	)
 	return i, err
 }
@@ -291,21 +324,137 @@ func (q *Queries) ListBranches(ctx context.Context, businessID uuid.UUID) ([]Bra
 }
 
 const reactivateBusiness = `-- name: ReactivateBusiness :exec
-UPDATE businesses SET status = 'active', updated_at = now() WHERE id = $1
+UPDATE businesses
+SET status = 'active',
+    suspended_reason = NULL,
+    suspended_at = NULL,
+    suspended_by = NULL,
+    updated_at = now()
+WHERE id = $1
 `
 
+// Admin console reactivate — clears the suspension metadata.
 func (q *Queries) ReactivateBusiness(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, reactivateBusiness, id)
 	return err
 }
 
-const suspendBusiness = `-- name: SuspendBusiness :exec
-UPDATE businesses SET status = 'suspended', updated_at = now() WHERE id = $1
+const setBranchStatus = `-- name: SetBranchStatus :exec
+UPDATE branches SET status = $1, updated_at = now()
+WHERE id = $2 AND business_id = $3
 `
 
-func (q *Queries) SuspendBusiness(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, suspendBusiness, id)
+type SetBranchStatusParams struct {
+	Status     string
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+func (q *Queries) SetBranchStatus(ctx context.Context, arg SetBranchStatusParams) error {
+	_, err := q.db.Exec(ctx, setBranchStatus, arg.Status, arg.ID, arg.BusinessID)
 	return err
+}
+
+const suspendBusiness = `-- name: SuspendBusiness :exec
+UPDATE businesses
+SET status = 'suspended',
+    suspended_reason = $1,
+    suspended_at = now(),
+    suspended_by = $2,
+    updated_at = now()
+WHERE id = $3
+`
+
+type SuspendBusinessParams struct {
+	Reason      *string
+	SuspendedBy pgtype.UUID
+	ID          uuid.UUID
+}
+
+// Admin console suspend (RFC §7d.i). Records who/why/when; businesses.status stays source of truth.
+func (q *Queries) SuspendBusiness(ctx context.Context, arg SuspendBusinessParams) error {
+	_, err := q.db.Exec(ctx, suspendBusiness, arg.Reason, arg.SuspendedBy, arg.ID)
+	return err
+}
+
+const updateBranch = `-- name: UpdateBranch :one
+UPDATE branches
+SET name = $1, address = $2, state = $3, lga = $4, updated_at = now()
+WHERE id = $5 AND business_id = $6
+RETURNING id, business_id, name, address, state, lga, is_default, status, created_at, updated_at
+`
+
+type UpdateBranchParams struct {
+	Name       string
+	Address    *string
+	State      *string
+	Lga        *string
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+func (q *Queries) UpdateBranch(ctx context.Context, arg UpdateBranchParams) (Branch, error) {
+	row := q.db.QueryRow(ctx, updateBranch,
+		arg.Name,
+		arg.Address,
+		arg.State,
+		arg.Lga,
+		arg.ID,
+		arg.BusinessID,
+	)
+	var i Branch
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.Name,
+		&i.Address,
+		&i.State,
+		&i.Lga,
+		&i.IsDefault,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updateBusinessProfile = `-- name: UpdateBusinessProfile :one
+UPDATE businesses
+SET name = $1, type = $2, timezone = $3, updated_at = now()
+WHERE id = $4
+RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by
+`
+
+type UpdateBusinessProfileParams struct {
+	Name     string
+	Type     *string
+	Timezone string
+	ID       uuid.UUID
+}
+
+func (q *Queries) UpdateBusinessProfile(ctx context.Context, arg UpdateBusinessProfileParams) (Business, error) {
+	row := q.db.QueryRow(ctx, updateBusinessProfile,
+		arg.Name,
+		arg.Type,
+		arg.Timezone,
+		arg.ID,
+	)
+	var i Business
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Slug,
+		&i.Type,
+		&i.Status,
+		&i.Timezone,
+		&i.Currency,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.SuspendedReason,
+		&i.SuspendedAt,
+		&i.SuspendedBy,
+	)
+	return i, err
 }
 
 const upsertBusinessSettings = `-- name: UpsertBusinessSettings :one

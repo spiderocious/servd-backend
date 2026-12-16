@@ -1,0 +1,72 @@
+package menu
+
+import (
+	"net/http"
+
+	"servd/backend/internal/platform/codes"
+	"servd/backend/internal/platform/messages"
+)
+
+// Menu module codes (RFC §3c). SV-MENU-… namespace.
+var (
+	// guest + read
+	CodeGuestMenu = codes.New("SV-MENU-OK-0001", "menu.guest_menu", codes.SevOK, http.StatusOK)
+	CodeGroups    = codes.New("SV-MENU-OK-0002", "menu.groups", codes.SevOK, http.StatusOK)
+	CodeGroupSaved = codes.New("SV-MENU-OK-0003", "menu.group_saved", codes.SevOK, http.StatusCreated)
+	CodeGroupUpdated = codes.New("SV-MENU-OK-0004", "menu.group_updated", codes.SevOK, http.StatusOK)
+	CodeGroupRemoved = codes.New("SV-MENU-OK-0005", "menu.group_removed", codes.SevOK, http.StatusOK)
+	CodeCategorySaved = codes.New("SV-MENU-OK-0006", "menu.category_saved", codes.SevOK, http.StatusCreated)
+	CodeItems     = codes.New("SV-MENU-OK-0007", "menu.items", codes.SevOK, http.StatusOK)
+	CodeItemSaved = codes.New("SV-MENU-OK-0008", "menu.item_saved", codes.SevOK, http.StatusCreated)
+	CodeItemUpdated = codes.New("SV-MENU-OK-0009", "menu.item_updated", codes.SevOK, http.StatusOK)
+	CodeItemRemoved = codes.New("SV-MENU-OK-0010", "menu.item_removed", codes.SevOK, http.StatusOK)
+	CodeKitchenBoard = codes.New("SV-MENU-OK-0011", "menu.kitchen_board", codes.SevOK, http.StatusOK)
+	CodeAvailabilitySet = codes.New("SV-MENU-OK-0012", "menu.availability_set", codes.SevOK, http.StatusOK)
+	CodeAddonSaved = codes.New("SV-MENU-OK-0013", "menu.addon_saved", codes.SevOK, http.StatusCreated)
+	CodeGroupDetail = codes.New("SV-MENU-OK-0014", "menu.group_detail", codes.SevOK, http.StatusOK)
+
+	// failures
+	CodeValidation   = codes.New("SV-MENU-ERR-0001", "menu.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeGroupNotFound = codes.New("SV-MENU-ERR-0002", "menu.group_not_found", codes.SevNotFound, http.StatusNotFound)
+	CodeItemNotFound = codes.New("SV-MENU-ERR-0003", "menu.item_not_found", codes.SevNotFound, http.StatusNotFound)
+	CodeNoLiveMenu   = codes.New("SV-MENU-ERR-0004", "menu.no_live_menu", codes.SevNotFound, http.StatusNotFound)
+	CodeBadToken     = codes.New("SV-MENU-ERR-0005", "menu.bad_token", codes.SevForbidden, http.StatusForbidden)
+	CodePersist      = codes.New("SV-MENU-ERR-0006", "menu.persist", codes.SevServerFault, http.StatusInternalServerError)
+)
+
+func init() {
+	for k, v := range map[string]string{
+		"menu.guest_menu":       "OK",
+		"menu.groups":           "OK",
+		"menu.group_saved":      "Menu created.",
+		"menu.group_updated":    "Menu updated.",
+		"menu.group_removed":    "Menu removed.",
+		"menu.category_saved":   "Category saved.",
+		"menu.items":            "OK",
+		"menu.item_saved":       "Item saved.",
+		"menu.item_updated":     "Item updated.",
+		"menu.item_removed":     "Item removed.",
+		"menu.kitchen_board":    "OK",
+		"menu.availability_set": "Updated.",
+		"menu.addon_saved":      "Add-on saved.",
+		"menu.group_detail":     "OK",
+		"menu.validation":       "Please check the details you entered.",
+		"menu.group_not_found":  "We couldn't find that menu.",
+		"menu.item_not_found":   "We couldn't find that item.",
+		"menu.no_live_menu":     "No menu is available right now.",
+		"menu.bad_token":        "This table's menu link isn't active.",
+		"menu.persist":          "Something went wrong. Please try again.",
+	} {
+		messages.Register(messages.DefaultLocale, k, v)
+	}
+}
+
+func requiredMessageKeys() []string {
+	return []string{
+		"menu.guest_menu", "menu.groups", "menu.group_saved", "menu.group_updated", "menu.group_removed",
+		"menu.category_saved", "menu.items", "menu.item_saved", "menu.item_updated", "menu.item_removed",
+		"menu.kitchen_board", "menu.availability_set", "menu.addon_saved", "menu.group_detail",
+		"menu.validation", "menu.group_not_found", "menu.item_not_found", "menu.no_live_menu",
+		"menu.bad_token", "menu.persist",
+	}
+}

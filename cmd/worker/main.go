@@ -1,0 +1,230 @@
+// Command worker is the Servd backend's background process (RFC §2c.i, role "worker"). It runs
+// off the SAME image as cmd/api, selected by PROCESS_ROLE=worker. Its job is to drain the
+// transactional outbox and fan events out to realtime subscribers (SSE), and — in later phases —
+// to process webhooks, renewals, payouts, AI-Snap jobs and outbound email. A stopped worker's
+// only symptom is silence: no events reach clients even though writes still commit. It connects
+// only (never migrates); migrations are the separate pre-start `cmd/migrate up`.
+package main
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"servd/backend/internal/modules/order"
+	"servd/backend/internal/modules/payout"
+	"servd/backend/internal/modules/subscription"
+	"servd/backend/internal/platform/config"
+	"servd/backend/internal/platform/ledger"
+	"servd/backend/internal/platform/logging"
+	"servd/backend/internal/platform/metrics"
+	"servd/backend/internal/platform/outbox"
+	"servd/backend/internal/platform/postgres"
+	"servd/backend/internal/platform/redis"
+	"servd/backend/internal/platform/sse"
+	"servd/backend/internal/server"
+)
+
+func main() {
+	if err := run(); err != nil {
+		logging.New("development").Error("worker startup failed", "err", err.Error())
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	log := logging.New(cfg.Env).With("role", "worker")
+	log.Info("booting worker", "env", cfg.Env)
+
+	bootCtx, cancel := context.WithTimeout(context.Background(), cfg.PostgresTimeout+cfg.RedisTimeout+10*time.Second)
+	defer cancel()
+
+	// Postgres — the outbox lives here; connect-only.
+	pg, err := postgres.Connect(bootCtx, postgres.Config{
+		URL:      cfg.DatabaseURL,
+		Timeout:  cfg.PostgresTimeout,
+		MaxConns: cfg.PGMaxConns,
+		MinConns: cfg.PGMinConns,
+	})
+	if err != nil {
+		return err
+	}
+	defer pg.Close()
+	log.Info("postgres connected")
+
+	// Redis — SSE fan-out channels + backlog.
+	rc, err := redis.Connect(bootCtx, cfg.RedisURL, cfg.RedisTimeout)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rc.Close() }()
+	log.Info("redis connected")
+
+	// Build the realtime pipeline: outbox → SSE dispatcher → Redis channels.
+	hub := sse.NewHub(rc.Raw(), log)
+	dispatcher := sse.NewDispatcher(hub)
+	worker := outbox.NewWorker(pg.Pool(), dispatcher, log)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// Report the outbox-lag gauge on a slow tick so a stuck worker/queue is visible on /metrics
+	// (scraped from the api process; the gauge is process-global within the image's metric registry
+	// — in a split deploy the worker would expose its own /metrics, wired when that lands).
+	go reportLag(ctx, worker, log)
+
+	// Order auto-advance (RFC §3d.iv): flip orders still 'incoming' past their 30s window to
+	// 'preparing', emitting order.status_changed{reason:"auto"} so the register board + guest
+	// tracker move without a human touch. The order service needs only its repo for this path
+	// (pricing/tax/token seams are nil — used only by PlaceOrder, which runs in the api process).
+	orderSvc := order.NewService(order.NewRepo(pg.Pool()), nil, nil, nil, cfg.Currency, log)
+	go autoAdvanceOrders(ctx, orderSvc, log)
+
+	// Ledger-imbalance probe (RFC §6d.iii): the servd_ledger_imbalance gauge must always read 0; any
+	// non-zero value is a sev-1 alarm. The worker recomputes it on a slow tick from the live ledger.
+	go reportLedgerImbalance(ctx, ledger.NewReader(pg.Pool()), log)
+
+	// Provider registry for the money-movement schedulers (RFC §6e, §6h). Same global selection as
+	// the api process, resolved at call time from the config store.
+	registry := server.BuildWorkerProviders(pg.Pool(), rc.Raw(), cfg, log)
+
+	// Subscription renewals (RFC §6e): Servd is the recurring-billing engine (Payshiga has none), so
+	// the worker charges the stored card-auth of every subscription whose period/trial has elapsed,
+	// advancing it and writing a paid invoice — or flipping it to past_due on a failed charge.
+	subSvc := subscription.NewService(subscription.NewRepo(pg.Pool()), registry, log)
+	go runSubscriptionRenewals(ctx, subSvc, log)
+
+	// Payout execution + verification (RFC §6h): execute approved payouts via the provider Transfer
+	// (debiting available in the same tx), then verify-before-retry the ones still processing.
+	payoutSvc := payout.NewService(payout.NewRepo(pg.Pool()), registry, ledger.NewReader(pg.Pool()), payout.StaticBanks{}, log)
+	go runPayouts(ctx, payoutSvc, log)
+
+	// Drain loop — blocks until the signal cancels ctx.
+	worker.Run(ctx)
+	log.Info("worker stopped cleanly")
+	return nil
+}
+
+// reportLag periodically publishes the pending-outbox count to the lag gauge.
+func reportLag(ctx context.Context, w *outbox.Worker, log *slog.Logger) {
+	t := time.NewTicker(15 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := w.PendingCount(ctx)
+			if err != nil {
+				log.Warn("outbox lag probe failed", "err", err.Error())
+				continue
+			}
+			metrics.SetOutboxLag(n)
+		}
+	}
+}
+
+// autoAdvanceOrders ticks every 5s, advancing any order past its 30s auto-advance window. A tight
+// tick keeps the perceived delay close to the 30s promise without hammering the DB; the query is a
+// single indexed scan. Errors are logged and the loop continues — a transient DB blip must not kill
+// the worker, whose silence would otherwise strand every guest tracker.
+func autoAdvanceOrders(ctx context.Context, svc order.Service, log *slog.Logger) {
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := svc.AutoAdvanceDue(ctx)
+			if err != nil {
+				log.Warn("order auto-advance tick failed", "err", err.Error())
+				continue
+			}
+			if n > 0 {
+				log.Info("orders auto-advanced to preparing", "count", n)
+			}
+		}
+	}
+}
+
+// runSubscriptionRenewals ticks every 60s, charging due subscriptions (RFC §6e). Monthly billing
+// doesn't need a tight tick; 60s keeps a renewal within a minute of its due time, which is far
+// finer than a billing period. Errors inside a single renewal are handled per-subscription by the
+// service; a batch-level error is logged and the loop continues.
+func runSubscriptionRenewals(ctx context.Context, svc subscription.Service, log *slog.Logger) {
+	t := time.NewTicker(60 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := svc.RunDueRenewals(ctx, 100)
+			if err != nil {
+				log.Warn("subscription renewal tick failed", "err", err.Error())
+				continue
+			}
+			if n > 0 {
+				log.Info("subscriptions renewed", "count", n)
+			}
+		}
+	}
+}
+
+// runPayouts ticks every 30s: first execute approved payouts, then verify-before-retry the ones
+// still processing (RFC §6h). Executing before verifying means a freshly approved payout is sent
+// promptly, and the verify pass settles anything the provider reported asynchronously. A payout
+// provider failure reverses the hold inside the service; batch errors are logged and the loop goes on.
+func runPayouts(ctx context.Context, svc payout.Service, log *slog.Logger) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if n, err := svc.RunApproved(ctx, 50); err != nil {
+				log.Warn("payout execution tick failed", "err", err.Error())
+			} else if n > 0 {
+				log.Info("payouts executed", "count", n)
+			}
+			if n, err := svc.VerifyProcessing(ctx, 50); err != nil {
+				log.Warn("payout verify tick failed", "err", err.Error())
+			} else if n > 0 {
+				log.Info("payouts settled on verify", "count", n)
+			}
+		}
+	}
+}
+
+// reportLedgerImbalance recomputes the ledger-imbalance count on a 30s tick and publishes it to the
+// gauge. A balanced ledger always reads 0; a non-zero reading means a journal's lines don't sum to
+// zero — data corruption, a sev-1 page. The probe is cheap (one grouped aggregate).
+func reportLedgerImbalance(ctx context.Context, r *ledger.Reader, log *slog.Logger) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := r.ImbalanceCount(ctx)
+			if err != nil {
+				log.Warn("ledger imbalance probe failed", "err", err.Error())
+				continue
+			}
+			metrics.SetLedgerImbalance(n)
+			if n != 0 {
+				log.Error("LEDGER IMBALANCE DETECTED", "count", n)
+			}
+		}
+	}
+}

@@ -1,0 +1,75 @@
+package payment
+
+import (
+	"net/http"
+
+	"servd/backend/internal/platform/codes"
+	"servd/backend/internal/platform/messages"
+)
+
+// Payment module codes (RFC §6b, §6f, §6g). SV-PAY-… namespace. Each branch of initiate / capture /
+// cash / refund / webhook carries a distinct identity, separate from its HTTP status.
+var (
+	// success
+	CodeChargeInitiated = codes.New("SV-PAY-OK-0001", "payment.charge_initiated", codes.SevOK, http.StatusCreated)
+	CodePaymentDetail   = codes.New("SV-PAY-OK-0002", "payment.detail", codes.SevOK, http.StatusOK)
+	CodePaymentList     = codes.New("SV-PAY-OK-0003", "payment.list", codes.SevOK, http.StatusOK)
+	CodeCashRecorded    = codes.New("SV-PAY-OK-0004", "payment.cash_recorded", codes.SevOK, http.StatusCreated)
+	CodeRefunded        = codes.New("SV-PAY-OK-0005", "payment.refunded", codes.SevOK, http.StatusOK)
+	CodeWebhookAccepted = codes.New("SV-PAY-OK-0006", "payment.webhook_accepted", codes.SevOK, http.StatusOK)
+	CodeCaptured        = codes.New("SV-PAY-OK-0007", "payment.captured", codes.SevOK, http.StatusOK)
+
+	// validation
+	CodeValidation = codes.New("SV-PAY-ERR-0001", "payment.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeBadAmount  = codes.New("SV-PAY-ERR-0002", "payment.bad_amount", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+
+	// not found
+	CodeOrderNotFound   = codes.New("SV-PAY-ERR-0010", "payment.order_not_found", codes.SevNotFound, http.StatusNotFound)
+	CodePaymentNotFound = codes.New("SV-PAY-ERR-0011", "payment.not_found", codes.SevNotFound, http.StatusNotFound)
+
+	// conflicts / provider
+	CodeAlreadyPaid   = codes.New("SV-PAY-ERR-0020", "payment.already_paid", codes.SevConflict, http.StatusConflict)
+	CodeProviderDown  = codes.New("SV-PAY-ERR-0021", "payment.provider_error", codes.SevServerFault, http.StatusBadGateway)
+	CodeRefundTooMuch = codes.New("SV-PAY-ERR-0022", "payment.refund_too_much", codes.SevConflict, http.StatusConflict)
+	CodeNotRefundable = codes.New("SV-PAY-ERR-0023", "payment.not_refundable", codes.SevConflict, http.StatusConflict)
+
+	// webhook
+	CodeWebhookBadSig = codes.New("SV-PAY-ERR-0030", "payment.webhook_bad_signature", codes.SevForbidden, http.StatusUnauthorized)
+
+	// persistence
+	CodePersist = codes.New("SV-PAY-ERR-0040", "payment.persist", codes.SevServerFault, http.StatusInternalServerError)
+)
+
+func init() {
+	for k, v := range map[string]string{
+		"payment.charge_initiated":      "Payment started.",
+		"payment.detail":                "OK",
+		"payment.list":                  "OK",
+		"payment.cash_recorded":         "Cash payment recorded.",
+		"payment.refunded":              "Refund issued.",
+		"payment.webhook_accepted":      "OK",
+		"payment.captured":              "Payment captured.",
+		"payment.validation":            "Some fields need attention.",
+		"payment.bad_amount":            "The amount isn't valid.",
+		"payment.order_not_found":       "We couldn't find that order.",
+		"payment.not_found":             "We couldn't find that payment.",
+		"payment.already_paid":          "That order is already paid.",
+		"payment.provider_error":        "The payment provider is unavailable. Please try again.",
+		"payment.refund_too_much":       "A refund can't exceed what was paid.",
+		"payment.not_refundable":        "That payment can't be refunded.",
+		"payment.webhook_bad_signature": "Invalid webhook signature.",
+		"payment.persist":               "Something went wrong with the payment.",
+	} {
+		messages.Register(messages.DefaultLocale, k, v)
+	}
+}
+
+func requiredMessageKeys() []string {
+	return []string{
+		"payment.charge_initiated", "payment.detail", "payment.list", "payment.cash_recorded",
+		"payment.refunded", "payment.webhook_accepted", "payment.captured",
+		"payment.validation", "payment.bad_amount", "payment.order_not_found", "payment.not_found",
+		"payment.already_paid", "payment.provider_error", "payment.refund_too_much", "payment.not_refundable",
+		"payment.webhook_bad_signature", "payment.persist",
+	}
+}

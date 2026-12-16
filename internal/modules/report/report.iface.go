@@ -1,0 +1,27 @@
+package report
+
+import (
+	"context"
+
+	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/platform/httpx"
+
+	"github.com/google/uuid"
+)
+
+// Repository is the read-only aggregation seam over orders/payments/calls. All queries are
+// business-scoped with an optional branch and a [from,to) time window.
+type Repository interface {
+	OrderSummary(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) (db.ReportOrderSummaryRow, error)
+	SalesByDay(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportSalesByDayRow, error)
+	PaymentsByMethod(ctx context.Context, businessID uuid.UUID, rng Range) ([]db.ReportPaymentsByMethodRow, error)
+	WaiterCalls(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) (db.ReportWaiterCallsRow, error)
+}
+
+// controllerService is the owner-facing surface.
+type controllerService interface {
+	Summary(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[SummaryView]
+	Sales(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[[]SalesPoint]
+	Payments(ctx context.Context, businessID uuid.UUID, rng Range) httpx.ServiceResult[[]PaymentSlice]
+	WaiterCalls(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[WaiterCallsView]
+}

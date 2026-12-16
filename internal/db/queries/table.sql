@@ -1,0 +1,49 @@
+-- Table + QR queries for the owner tables module (RFC §10h, ui-detail §4.5). Table create/list/get/
+-- status already exist (menu.sql); these add update/delete, QR token management, menu-group
+-- assignment, and scan analytics. Tenant-scoped on business_id throughout.
+
+-- ===== tables (owner management) =====
+
+-- name: UpdateTable :one
+UPDATE tables
+SET label = sqlc.arg(label), seats = sqlc.arg(seats), area_id = sqlc.narg(area_id), updated_at = now()
+WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
+RETURNING *;
+
+-- name: DeleteTable :exec
+DELETE FROM tables WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
+
+-- name: ListTablesForBusiness :many
+SELECT * FROM tables WHERE business_id = sqlc.arg(business_id) ORDER BY label;
+
+-- ===== QR tokens (one active token per table, baked into the QR) =====
+
+-- name: GetActiveTokenForTable :one
+SELECT * FROM table_tokens WHERE table_id = sqlc.arg(table_id) AND active = true LIMIT 1;
+
+-- name: DeactivateTokensForTable :exec
+UPDATE table_tokens SET active = false WHERE table_id = sqlc.arg(table_id);
+
+-- ===== menu-group assignment (which menu groups a table shows) =====
+
+-- name: ClearTableMenuGroups :exec
+DELETE FROM menu_group_tables WHERE table_id = sqlc.arg(table_id);
+
+-- name: AssignTableMenuGroup :exec
+INSERT INTO menu_group_tables (menu_group_id, table_id)
+VALUES (sqlc.arg(menu_group_id), sqlc.arg(table_id))
+ON CONFLICT DO NOTHING;
+
+-- ===== scans (analytics) =====
+
+-- name: RecordTableScan :exec
+INSERT INTO table_scans (business_id, branch_id, table_id, ua_class)
+VALUES (sqlc.arg(business_id), sqlc.arg(branch_id), sqlc.arg(table_id), sqlc.arg(ua_class));
+
+-- name: CountTableScansSince :one
+SELECT count(*) FROM table_scans
+WHERE table_id = sqlc.arg(table_id) AND scanned_at >= sqlc.arg(since);
+
+-- name: CountBusinessScansSince :one
+SELECT count(*) FROM table_scans
+WHERE business_id = sqlc.arg(business_id) AND scanned_at >= sqlc.arg(since);

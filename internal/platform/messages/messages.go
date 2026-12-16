@@ -22,6 +22,11 @@ var (
 			"request.not_found":    "Not found.",
 			"request.rate_limited": "Too many requests. Please wait a moment and try again.",
 			"request.server_fault": "Something went wrong on our end.",
+			"request.idempotency_mismatch": "This request was already made with different details.",
+			"request.idempotency_missing":  "This action requires an Idempotency-Key header.",
+			"request.unauthorized":         "Please sign in to continue.",
+			"request.forbidden":            "You don't have permission to do that.",
+			"request.feature_locked":       "Your plan doesn't include this feature.",
 			// demo-request module
 			"demo.booked":     "Your demo request is in — we'll send a confirmation shortly.",
 			"demo.duplicate":  "We've already got this request — no need to send it again.",

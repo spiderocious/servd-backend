@@ -42,6 +42,23 @@ type Config struct {
 	PGMinConns int32
 	// Mail / notifications (outbound email for demo bookings).
 	Mail MailConfig
+	// Auth (RFC §5). JWTSecret signs HS256 access tokens — a real secret, required in production
+	// (no silent fallback that would let forged tokens validate). AccessTTL/RefreshTTL are the
+	// token lifetimes.
+	JWTSecret  string
+	AccessTTL  time.Duration
+	RefreshTTL time.Duration
+	// Currency is the platform default currency a new business is created with (NGN today;
+	// multi-currency by design, RFC §3b).
+	Currency string
+	// GuestBaseURL is the public host a table QR points at: the short-link is
+	// <GuestBaseURL>/t/<token> (RFC §10h, ui-detail §4.5). Defaults to the marketing site host.
+	GuestBaseURL string
+	// AdminBootstrapEmail/Name upsert an initial super_admin operator at boot (RFC §7a.i), so the
+	// admin console is reachable on a fresh deploy. Email is env-only (never committed); empty means
+	// no bootstrap (an existing operator must already be seeded some other way).
+	AdminBootstrapEmail string
+	AdminBootstrapName  string
 }
 
 // MailConfig configures outbound email. The provider is pluggable (RFC SoC): "resend" uses the
@@ -86,6 +103,13 @@ func Load() (Config, error) {
 		PostgresTimeout: dur("POSTGRES_TIMEOUT", 10*time.Second),
 		PGMaxConns:      int32(intenv("PG_MAX_CONNS", 10)),
 		PGMinConns:      int32(intenv("PG_MIN_CONNS", 2)),
+		JWTSecret:  strings.TrimSpace(os.Getenv("JWT_SECRET")),
+		AccessTTL:  dur("JWT_ACCESS_TTL", 15*time.Minute),
+		RefreshTTL: dur("JWT_REFRESH_TTL", 30*24*time.Hour),
+		Currency:   getenv("DEFAULT_CURRENCY", "NGN"),
+		GuestBaseURL: getenv("GUEST_BASE_URL", getenv("MAIL_SITE_URL", "https://getservd.io")),
+		AdminBootstrapEmail: strings.TrimSpace(os.Getenv("ADMIN_BOOTSTRAP_EMAIL")),
+		AdminBootstrapName:  getenv("ADMIN_BOOTSTRAP_NAME", "Servd Admin"),
 		Mail: MailConfig{
 			Provider:       getenv("MAIL_PROVIDER", "resend"),
 			ResendAPIKey:   strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
@@ -114,6 +138,15 @@ func Load() (Config, error) {
 	// connect-only — the schema is owned by migrations, never created at runtime.
 	if strings.TrimSpace(c.DatabaseURL) == "" {
 		return Config{}, fmt.Errorf("DATABASE_URL is required and was not set (Postgres is the source of truth)")
+	}
+	// JWT secret: required in production (a forged token must never validate). In development we
+	// allow a marked ephemeral secret so a fresh checkout boots — it rotates every restart, which
+	// only invalidates dev tokens, never a security risk in prod (where this path is refused).
+	if strings.TrimSpace(c.JWTSecret) == "" {
+		if c.IsProd() {
+			return Config{}, fmt.Errorf("JWT_SECRET is required in production (refusing to start with a guessable signing key)")
+		}
+		c.JWTSecret = "dev-only-ephemeral-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	}
 	return c, nil
 }

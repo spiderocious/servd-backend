@@ -1,0 +1,122 @@
+package aisnap
+
+import (
+	"time"
+
+	"servd/backend/internal/platform/money"
+)
+
+// Job statuses (RFC §3h.ii). uploaded → extracting → review → published, with failed as a terminal
+// error state.
+const (
+	StatusUploaded   = "uploaded"
+	StatusExtracting = "extracting"
+	StatusReview     = "review"
+	StatusPublished  = "published"
+	StatusFailed     = "failed"
+)
+
+// --- Mongo document (RFC §3h.ii AiSnapJob) ---
+
+// jobDoc is the stored AI-Snap job. bson tags map to the Mongo document; the _id is our own UUID
+// string so the HTTP id and the Mongo id are the same value (no ObjectID leakage to the API).
+type jobDoc struct {
+	ID               string         `bson:"_id"`
+	BusinessID       string         `bson:"business_id"`
+	BranchID         *string        `bson:"branch_id,omitempty"`
+	MenuGroupID      *string        `bson:"menu_group_id,omitempty"` // publish target (optional; new group if nil)
+	Status           string         `bson:"status"`
+	SourceImageRefs  []string       `bson:"source_image_refs"`
+	Extracted        []extractedCat `bson:"extracted"`
+	PublishedItemIDs []string       `bson:"published_item_ids"`
+	FailureReason    string         `bson:"failure_reason,omitempty"`
+	CreatedAt        time.Time      `bson:"created_at"`
+	UpdatedAt        time.Time      `bson:"updated_at"`
+}
+
+// extractedCat groups extracted dishes under a category name (the vision model infers sections).
+type extractedCat struct {
+	Name   string          `bson:"name"`
+	Dishes []extractedDish `bson:"dishes"`
+}
+
+// extractedDish is one dish the vision model found; flags carry low-confidence / needs-review hints.
+type extractedDish struct {
+	Name       string   `bson:"name"`
+	PriceMinor int64    `bson:"price_minor"`
+	Confidence float64  `bson:"confidence"`
+	Flags      []string `bson:"flags"`
+}
+
+// --- wire requests ---
+
+// CreateJobReq starts a job from one or more uploaded image references (already stored by the
+// client upload step; we only take their refs/URLs). An optional menuGroupId targets an existing
+// group; otherwise publish creates a new "AI-Snap import" group.
+type CreateJobReq struct {
+	ImageRefs   []string `json:"imageRefs"`
+	BranchID    *string  `json:"branchId"`
+	MenuGroupID *string  `json:"menuGroupId"`
+}
+
+// PublishReq selects which extracted dishes (by category index + dish index) to publish. An empty
+// selection publishes nothing (a 422); the client always sends the reviewed set.
+type PublishReq struct {
+	Selections []Selection `json:"selections"`
+}
+
+// Selection points at one extracted dish by its position in the job's extracted tree, optionally
+// overriding the name/price the owner edited in review.
+type Selection struct {
+	CategoryIndex int     `json:"categoryIndex"`
+	DishIndex     int     `json:"dishIndex"`
+	NameOverride  *string `json:"name"`
+	PriceOverride *int64  `json:"priceMinor"`
+}
+
+// --- wire responses ---
+
+type DishView struct {
+	Name       string      `json:"name"`
+	Price      money.Money `json:"price"`
+	Confidence float64     `json:"confidence"`
+	Flags      []string    `json:"flags"`
+}
+
+type CategoryView struct {
+	Name   string     `json:"name"`
+	Dishes []DishView `json:"dishes"`
+}
+
+// JobView is the full job as the review screen reads it (status + extracted tree + flags).
+type JobView struct {
+	ID               string         `json:"id"`
+	Status           string         `json:"status"`
+	SourceImageRefs  []string       `json:"sourceImageRefs"`
+	Extracted        []CategoryView `json:"extracted"`
+	PublishedItemIDs []string       `json:"publishedItemIds"`
+	FailureReason    string         `json:"failureReason,omitempty"`
+	CreatedAt        string         `json:"createdAt"`
+}
+
+// --- mappers ---
+
+func iso(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+func toJobView(d jobDoc, cur money.Currency) JobView {
+	cats := make([]CategoryView, 0, len(d.Extracted))
+	for _, c := range d.Extracted {
+		dishes := make([]DishView, 0, len(c.Dishes))
+		for _, dish := range c.Dishes {
+			dishes = append(dishes, DishView{
+				Name: dish.Name, Price: money.New(dish.PriceMinor, cur),
+				Confidence: dish.Confidence, Flags: dish.Flags,
+			})
+		}
+		cats = append(cats, CategoryView{Name: c.Name, Dishes: dishes})
+	}
+	return JobView{
+		ID: d.ID, Status: d.Status, SourceImageRefs: d.SourceImageRefs, Extracted: cats,
+		PublishedItemIDs: d.PublishedItemIDs, FailureReason: d.FailureReason, CreatedAt: iso(d.CreatedAt),
+	}
+}

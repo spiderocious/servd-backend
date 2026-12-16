@@ -6,30 +6,73 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
+	"servd/backend/internal/modules/admin"
+	"servd/backend/internal/modules/business"
+	"servd/backend/internal/modules/call"
+	configmod "servd/backend/internal/modules/config"
+	"servd/backend/internal/modules/identity"
 	"servd/backend/internal/modules/lead"
+	"servd/backend/internal/modules/menu"
+	"servd/backend/internal/modules/aisnap"
+	"servd/backend/internal/modules/order"
+	"servd/backend/internal/modules/payment"
+	"servd/backend/internal/modules/payout"
+	"servd/backend/internal/modules/report"
+	"servd/backend/internal/modules/shift"
+	"servd/backend/internal/modules/subscription"
+	tablemod "servd/backend/internal/modules/table"
+	"servd/backend/internal/modules/tax"
+	"servd/backend/internal/platform/audit"
+	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/config"
+	"servd/backend/internal/platform/configstore"
 	"servd/backend/internal/platform/httpx"
+	"servd/backend/internal/platform/ledger"
+	"servd/backend/internal/platform/metrics"
+	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/mongo"
 	"servd/backend/internal/platform/notify"
+	"servd/backend/internal/platform/outbox"
 	"servd/backend/internal/platform/postgres"
+	"servd/backend/internal/platform/providers"
 	"servd/backend/internal/platform/redis"
+	"servd/backend/internal/platform/sse"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 // Server bundles the configured engine and the resources it owns.
 type Server struct {
-	Engine *gin.Engine
-	cfg    config.Config
-	pg     *postgres.Client
-	mongo  *mongo.Client
-	redis  *redis.Client
-	log    *slog.Logger
+	Engine   *gin.Engine
+	cfg      config.Config
+	pg       *postgres.Client
+	mongo    *mongo.Client
+	redis    *redis.Client
+	log      *slog.Logger
+	orderSvc order.Service        // exposed so the worker can drive 30s auto-advance (RFC §3d.iv)
+	subSvc   subscription.Service // worker renewal scheduler (RFC §6e)
+	payoutSvc payout.Service      // worker payout executor + verify-before-retry (RFC §6h)
 }
+
+// OrderService exposes the order module's worker seam (auto-advance) to cmd/worker.
+func (s *Server) OrderService() order.Service { return s.orderSvc }
+
+// SubscriptionService exposes the renewal scheduler seam to cmd/worker.
+func (s *Server) SubscriptionService() subscription.Service { return s.subSvc }
+
+// PayoutService exposes the payout executor seam to cmd/worker.
+func (s *Server) PayoutService() payout.Service { return s.payoutSvc }
 
 // New builds the server: connects nothing itself except wiring (Postgres + Mongo + Redis are
 // passed in, already connected), registers middleware + routes, and runs each module's one-time
@@ -38,12 +81,13 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	if cfg.IsProd() {
 		gin.SetMode(gin.ReleaseMode)
 	}
-	ru := httpx.NewResponseUtil(cfg.Locale)
+	ru := httpx.NewResponseUtil(cfg.Locale).WithLogger(log)
 
 	engine := gin.New()
-	// Deliberate chain (RFC §2a), trimmed for this slice:
+	// Deliberate chain (RFC §2a):
 	engine.Use(httpx.RequestID())
 	engine.Use(httpx.AccessLog(log))
+	engine.Use(metrics.Middleware()) // request count + latency by route template
 	engine.Use(httpx.Recovery(ru, log))
 	engine.Use(httpx.CORS(cfg.AllowOrigins))
 
@@ -51,6 +95,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 
 	// --- platform routes ---
 	engine.GET("/healthz", s.healthz)
+	engine.GET("/metrics", metrics.Handler()) // Prometheus scrape (RFC §4c); ledger-imbalance gauge lives here
 	engine.NoRoute(func(c *gin.Context) { ru.FailCode(c, codes.NotFound) })
 
 	// --- rate limiter for the public endpoint (per-IP fixed window, fail-open) ---
@@ -63,6 +108,21 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// --- mail notifier (pluggable provider; noop when no key, so bookings never depend on it) ---
 	notifier := buildNotifier(cfg, log)
 
+	// --- platform services the domain modules share: config store, provider registry (global
+	// selection), OTP store, token issuer. Built once, here in the composition root. ---
+	cfgStore := configstore.New(pg.Pool(), rc.Raw(), 60*time.Second)
+	registry := buildProviders(cfgStore, cfg, log)
+	otpStore := auth.NewOTPStore(rc.Raw())
+	issuer := auth.NewIssuer(cfg.JWTSecret, cfg.AccessTTL, cfg.RefreshTTL)
+
+	// --- auth rate limiter: the OTP/login/signup endpoints are public and abusable, so they get
+	// their own per-IP window (reusing the public-endpoint limiter policy). ---
+	authLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
+		Max:    cfg.RateLimitMax,
+		Window: cfg.RateLimitWindow,
+		Prefix: "rl:auth",
+	}, ru, log)
+
 	// --- modules under /api/v1 ---
 	v1 := engine.Group("/api/v1")
 
@@ -72,7 +132,391 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	}
 	leadMod.Register(v1, demoLimiter.Middleware())
 
+	identityMod := identity.New(identity.Deps{
+		Pool:      pg.Pool(),
+		RU:        ru,
+		Issuer:    issuer,
+		OTP:       otpStore,
+		Providers: registry,
+		Currency:  cfg.Currency,
+		Log:       log,
+	})
+	if err := identityMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	identityMod.Register(v1, authLimiter.Middleware())
+
+	// Business module: owner-facing profile / branches / areas / devices / settings. It reuses the
+	// identity module's auth middleware and permission gate, and a principal accessor — so it never
+	// imports the identity package (one-directional dependency, RFC §9c).
+	businessMod := business.New(business.Deps{
+		Pool:          pg.Pool(),
+		RU:            ru,
+		Auth:          identityMod.Authenticator(),
+		RequireManage: identityMod.RequirePerm(auth.PermManageBranches),
+		Principal: func(c *gin.Context) (string, string, bool) {
+			p, ok := identity.CurrentPrincipal(c)
+			if !ok {
+				return "", "", false
+			}
+			return p.BusinessID.String(), p.UserID.String(), true
+		},
+	})
+	if err := businessMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	businessMod.Register(v1)
+
+	// Shared principal accessors (bridge identity → other modules without an import cycle).
+	taxPrincipal := func(c *gin.Context) (string, string, bool) {
+		p, ok := identity.CurrentPrincipal(c)
+		if !ok {
+			return "", "", false
+		}
+		return p.BusinessID.String(), p.BranchScope, true
+	}
+	menuPrincipal := func(c *gin.Context) (string, string, string, bool) {
+		p, ok := identity.CurrentPrincipal(c)
+		if !ok {
+			return "", "", "", false
+		}
+		return p.BusinessID.String(), p.BranchScope, p.UserID.String(), true
+	}
+
+	// Config / reference data (call reasons, rates, public boot, geo/types).
+	cfgPrincipal := func(c *gin.Context) (string, bool) {
+		p, ok := identity.CurrentPrincipal(c)
+		if !ok {
+			return "", false
+		}
+		return p.BusinessID.String(), true
+	}
+	configMod := configmod.New(configmod.Deps{
+		Pool:         pg.Pool(),
+		Redis:        rc.Raw(),
+		RU:           ru,
+		BaseCurrency: cfg.Currency,
+		Principal:    cfgPrincipal,
+		Auth:         identityMod.Authenticator(),
+		OptionalAuth: identityMod.OptionalAuthenticator(),
+		RequireOwner: identityMod.RequireOwner(),
+	})
+	if err := configMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	configMod.Register(v1)
+
+	// Tax rules + compute. Its Service is the pricing seam the order module will use (Phase 2).
+	taxMod := tax.New(tax.Deps{
+		Pool:         pg.Pool(),
+		RU:           ru,
+		Currency:     cfg.Currency,
+		Principal:    taxPrincipal,
+		Auth:         identityMod.Authenticator(),
+		RequireOwner: identityMod.RequireOwner(),
+	})
+	if err := taxMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	taxMod.Register(v1)
+
+	// Menu: guest read composition + owner authoring + kitchen 86-board. Adapts identity's
+	// table-token resolver and business's profile into its narrow seams (one-way dependency).
+	menuGuestLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
+		Max:    120, // generous: a guest refreshes the menu often while browsing
+		Window: time.Minute,
+		Prefix: "rl:guestmenu",
+	}, ru, log)
+	menuMod := menu.New(menu.Deps{
+		Pool:           pg.Pool(),
+		RU:             ru,
+		Currency:       cfg.Currency,
+		Tokens:         tokenResolver{svc: identityMod.Service},
+		Business:       businessInfo{svc: businessMod.Service},
+		Principal:      menuPrincipal,
+		Auth:           identityMod.Authenticator(),
+		RequireEdit:    identityMod.RequirePerm(auth.PermEditMenus),
+		RequireSoldOut: identityMod.RequirePerm(auth.PermSoldOut),
+		GuestLimiter:   menuGuestLimiter.Middleware(),
+	})
+	if err := menuMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	menuMod.Register(v1)
+
+	// Order: guest ordering + kitchen tickets + table sessions + SSE live (RFC §3d, §3e). Prices
+	// every line server-side through the menu module's PriceLine seam, freezes tax via the tax
+	// module's ComputeForOrder seam, and resolves the guest's table token via identity — all behind
+	// narrow adapters defined at this composition root so the order module imports none of them.
+	orderGuestLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
+		Max:    40, // a guest places far fewer orders than it refreshes a menu
+		Window: time.Minute,
+		Prefix: "rl:guestorder",
+	}, ru, log)
+	orderMod := order.New(order.Deps{
+		Pool:                pg.Pool(),
+		RU:                  ru,
+		Currency:            cfg.Currency,
+		Log:                 log,
+		Pricer:              orderPricer{svc: menuMod.Service},
+		Taxer:               orderTaxer{svc: taxMod.Service},
+		Tokens:              orderTokens{svc: identityMod.Service},
+		Principal:           menuPrincipal,
+		Auth:                identityMod.Authenticator(),
+		RequireTakeOrders:   identityMod.RequirePerm(auth.PermTakeOrders),
+		RequireMarkServed:   identityMod.RequirePerm(auth.PermMarkServed),
+		RequireCancel:       identityMod.RequirePerm(auth.PermCancelOrders),
+		RequireManageTables: identityMod.RequirePerm(auth.PermManageTables),
+		GuestLimiter:        orderGuestLimiter.Middleware(),
+	})
+	if err := orderMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	orderMod.Register(v1)
+	s.orderSvc = orderMod.Service
+
+	// Call: guest "call a waiter" + waiter board + kitchen "order is late" (RFC §3e.i, §8d.ii). The
+	// token resolver yields the table's area too (via a one-row lookup on the pool) so call.created
+	// can route to the waiters covering that area.
+	callGuestLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
+		Max:    20, // the 2-min throttle is the real guard; this stops token-scan abuse
+		Window: time.Minute,
+		Prefix: "rl:guestcall",
+	}, ru, log)
+	callMod := call.New(call.Deps{
+		Pool:              pg.Pool(),
+		RU:                ru,
+		Log:               log,
+		Tokens:            callTokens{svc: identityMod.Service, pool: pg.Pool()},
+		Principal:         menuPrincipal,
+		Auth:              identityMod.Authenticator(),
+		RequireTableCalls: identityMod.RequirePerm(auth.PermTableCalls),
+		GuestLimiter:      callGuestLimiter.Middleware(),
+	})
+	if err := callMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	callMod.Register(v1)
+
+	// Shift: waiter Me (on/break/resume/end) + owner schedule-ahead CRUD (RFC §3e.ii).
+	shiftMod := shift.New(shift.Deps{
+		Pool:               pg.Pool(),
+		RU:                 ru,
+		Log:                log,
+		Principal:          menuPrincipal,
+		Auth:               identityMod.Authenticator(),
+		RequireManageStaff: identityMod.RequirePerm(auth.PermManageStaff),
+	})
+	if err := shiftMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	shiftMod.Register(v1)
+
+	// Payment + ledger: pay-before/pay-at-table/cash + refunds + provider webhooks (RFC §6). Every
+	// money move posts a balanced ledger journal in the same tx as the payment + order state flip.
+	// The provider is the global registry selection; order facts come through a narrow lookup seam;
+	// raw webhooks are captured to Mongo before processing.
+	paymentMod := payment.New(payment.Deps{
+		Pool:           pg.Pool(),
+		RU:             ru,
+		Log:            log,
+		Provider:       registry,
+		Orders:         paymentOrders{svc: orderMod.Service},
+		Raw:            mongoRawCapture{mc: mc, log: log},
+		Principal:      menuPrincipal,
+		Auth:           identityMod.Authenticator(),
+		RequireCollect: identityMod.RequirePerm(auth.PermCollectPayments),
+		RequireRefund:  identityMod.RequirePerm(auth.PermIssueRefunds),
+	})
+	if err := paymentMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	paymentMod.Register(v1)
+
+	// Subscription + billing: the SaaS plan catalogue, owner billing (change/cancel/pause/resume),
+	// invoices, and the feature gate. The renewal scheduler (RFC §6e) is Servd-owned and runs on the
+	// worker, charging the stored card-auth through the global payment provider.
+	subscriptionMod := subscription.New(subscription.Deps{
+		Pool:         pg.Pool(),
+		RU:           ru,
+		Log:          log,
+		Provider:     registry,
+		Principal:    menuPrincipal,
+		Auth:         identityMod.Authenticator(),
+		RequireOwner: identityMod.RequireOwner(),
+	})
+	if err := subscriptionMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	subscriptionMod.Register(v1)
+	s.subSvc = subscriptionMod.Service
+	// Start the 14-day trial when a new business signs up (one-way seam; identity holds only a func).
+	identityMod.SetOnboardingHook(subscriptionMod.Service.EnsureTrialing)
+
+	// Payout: restaurant withdrawals (RFC §6h). Name-enquiry + manager approval + provider Transfer,
+	// with the available→payout ledger move in the same tx as the status flip and a verify-before-
+	// retry worker pass. The available balance is read from the ledger (a pure view).
+	payoutMod := payout.New(payout.Deps{
+		Pool:         pg.Pool(),
+		RU:           ru,
+		Log:          log,
+		Provider:     registry,
+		Balances:     ledger.NewReader(pg.Pool()),
+		Banks:        payout.StaticBanks{},
+		Principal:    menuPrincipal,
+		Auth:         identityMod.Authenticator(),
+		RequireOwner: identityMod.RequireOwner(),
+	})
+	if err := payoutMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	payoutMod.Register(v1)
+	s.payoutSvc = payoutMod.Service
+
+	// Tables & QR (RFC §10h): owner table CRUD + pause/resume + menu-group assignment + QR issuance +
+	// scan analytics, plus a PUBLIC scan hit when a guest opens a table QR. The QR short-link points
+	// at the guest base host configured for this env.
+	scanLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
+		Max:    60, // a guest opening a QR; generous, just stops token-scan abuse
+		Window: time.Minute,
+		Prefix: "rl:scan",
+	}, ru, log)
+	tableMod := tablemod.New(tablemod.Deps{
+		Pool:                pg.Pool(),
+		RU:                  ru,
+		Log:                 log,
+		GuestBaseURL:        cfg.GuestBaseURL,
+		Principal:           menuPrincipal,
+		Auth:                identityMod.Authenticator(),
+		RequireManageTables: identityMod.RequirePerm(auth.PermManageTables),
+		ScanLimiter:         scanLimiter.Middleware(),
+	})
+	if err := tableMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	tableMod.Register(v1)
+
+	// AI-Snap (RFC §9a.xiv, §10g): upload a menu photo → vision extract → owner review → publish
+	// into the menu. Jobs live in Mongo; the vision provider is the global registry selection; the
+	// action is plan-gated (RequireFeature(ai_snap)) via the subscription feature gate; publishing
+	// goes through a one-way adapter into the menu module's authoring methods. Outbox events carry
+	// extract/publish to the owner's screen.
+	aisnapMod := aisnap.New(aisnap.Deps{
+		Col:         mc.Collection("aisnap_jobs"),
+		RU:          ru,
+		Log:         log,
+		Currency:    cfg.Currency,
+		Vision:      registry,
+		Gate:        subscriptionMod.Service,
+		Publisher:   menuPublisher{authoring: menuMod.Authoring()},
+		Outbox:      standaloneOutbox{pool: pg.Pool()},
+		Principal:   menuPrincipal,
+		Auth:        identityMod.Authenticator(),
+		RequireEdit: identityMod.RequirePerm(auth.PermEditMenus),
+	})
+	if err := aisnapMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	aisnapMod.Register(v1)
+
+	// Reports (RFC §10i): owner read-only roll-ups over orders/payments/calls, windowed by a range
+	// (?range=today|7d|30d|90d|mtd or ?from=&to=&branch=). Owner + view-reports gated. Finance
+	// figures that must tie to the money invariant read the ledger; these are operational views.
+	reportMod := report.New(report.Deps{
+		Pool:               pg.Pool(),
+		RU:                 ru,
+		Log:                log,
+		Currency:           cfg.Currency,
+		Principal:          menuPrincipal,
+		Auth:               identityMod.Authenticator(),
+		RequireViewReports: identityMod.RequirePerm(auth.PermViewReports),
+	})
+	if err := reportMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	reportMod.Register(v1)
+
+	// Admin console (RFC §7): a SEPARATE audience (aud:admin) with its own OTP login, permission
+	// namespace, and operator table. It reuses the shared Issuer, OTP store, email provider, provider
+	// registry, config store, and the payment/payout domain services through narrow seams — admin
+	// NEVER posts to the ledger directly. The audit log (Mongo, 12-month TTL) records every mutation.
+	auditLog := audit.New(mc.Collection(audit.Collection()))
+	if err := auditLog.EnsureIndexes(ctx); err != nil {
+		return nil, err
+	}
+	adminLoginLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
+		Max:    cfg.RateLimitMax,
+		Window: cfg.RateLimitWindow,
+		Prefix: "rl:admin-login",
+	}, ru, log)
+	adminMod := admin.New(admin.Deps{
+		Pool:      pg.Pool(),
+		RU:        ru,
+		Log:       log,
+		Issuer:    issuer,
+		Tokens:    adminTokens{issuer: issuer},
+		OTP:       otpStore,
+		Sender:    adminSender{reg: registry, log: log},
+		Providers: registry,
+		Flags:     adminFlags{cfg: cfgStore},
+		Money:     adminMoneyOps{payment: paymentMod, payout: payoutMod.Service},
+		Audit:     auditLog,
+		BootstrapEmail: cfg.AdminBootstrapEmail,
+		BootstrapName:  cfg.AdminBootstrapName,
+		LoginLimiter:   adminLoginLimiter.Middleware(),
+	})
+	if err := adminMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	adminMod.Register(v1)
+
+	// --- realtime: one authenticated SSE endpoint (RFC §8a). A connected owner/staff client
+	// subscribes to its business stream and, when the token is branch-scoped, that branch too. The
+	// worker process publishes to these channels by draining the outbox through the SSE dispatcher;
+	// the api process only subscribes. Guest streams (table/order scoped) are opened on the guest
+	// routes in later phases. ---
+	hub := sse.NewHub(rc.Raw(), log)
+	v1.GET("/stream", identityMod.Authenticator(), func(c *gin.Context) {
+		p, ok := identity.CurrentPrincipal(c)
+		if !ok {
+			ru.FailCode(c, codes.Unauthorized)
+			return
+		}
+		keys := []string{"business:" + p.BusinessID.String()}
+		if p.BranchScope != "" {
+			keys = append(keys, "branch:"+p.BranchScope)
+		}
+		hub.Stream(c, keys...)
+	})
+
 	return s, nil
+}
+
+// BuildWorkerProviders assembles the SAME global provider registry the api process uses, for the
+// worker process (RFC §6e, §6h): the renewal scheduler and payout executor resolve the active
+// payment provider through it. The worker owns its own configstore over its own pool+redis; the
+// selection semantics (global, config-driven) are identical to the api's.
+func BuildWorkerProviders(pool *pgxpool.Pool, rdb *goredis.Client, cfg config.Config, log *slog.Logger) *providers.Registry {
+	cfgStore := configstore.New(pool, rdb, 60*time.Second)
+	return buildProviders(cfgStore, cfg, log)
+}
+
+// buildProviders assembles the global provider registry: every capability gets its scriptable
+// mock registered under "mock", plus the real impls that exist today (Resend email). Which impl
+// is active is decided at call time by the config store (seeded to mock/mock/resend/mock in the
+// platform-foundation migration). Swapping a provider is a config write, not a redeploy (RFC §4f).
+func buildProviders(cfgStore *configstore.Store, cfg config.Config, log *slog.Logger) *providers.Registry {
+	reg := providers.NewRegistry(cfgStore)
+	// mocks — always available, selected by default in dev
+	reg.RegisterOtp("mock", providers.NewMockOtp(log))
+	reg.RegisterEmail("mock", providers.NewMockEmail(log))
+	reg.RegisterPayment("mock", providers.NewMockPayment(log))
+	reg.RegisterVision("mock", providers.NewMockVision(log))
+	// real email via Resend when a key is present (the seeded default email provider is "resend").
+	if cfg.Mail.Enabled() {
+		reg.RegisterEmail("resend", providers.NewResendEmailer(cfg.Mail.ResendAPIKey, cfg.Mail.From, log))
+	}
+	return reg
 }
 
 // buildNotifier selects the email provider from config. Resend when a key is present; otherwise
@@ -122,4 +566,267 @@ func (s *Server) healthz(c *gin.Context) {
 		"mongo":    mongoState,
 		"redis":    redisState,
 	})
+}
+
+// --- menu module seam adapters (one-way deps, defined here at the composition root) ---
+
+// tokenResolver adapts identity.Service.ResolveTableToken to menu.TokenResolver.
+type tokenResolver struct{ svc identity.Service }
+
+func (t tokenResolver) Resolve(ctx context.Context, token string) (menu.GuestScope, bool) {
+	res := t.svc.ResolveTableToken(ctx, token)
+	if !res.IsOk() {
+		return menu.GuestScope{}, false
+	}
+	v := res.Value()
+	return menu.GuestScope{BusinessID: v.BusinessID, BranchID: v.BranchID, TableID: v.TableID}, true
+}
+
+// businessInfo adapts business.Service.GetBusiness to menu.BusinessInfo.
+type businessInfo struct{ svc business.Service }
+
+func (b businessInfo) NameAndCurrency(ctx context.Context, businessID uuid.UUID) (string, string, bool) {
+	res := b.svc.GetBusiness(ctx, businessID)
+	if !res.IsOk() {
+		return "", "", false
+	}
+	v := res.Value()
+	return v.Name, v.Currency, true
+}
+
+// --- order module seam adapters (one-way deps, defined here at the composition root) ---
+
+// orderPricer adapts menu.Service.PriceLine to order.Pricer. The order module prices + snapshots
+// every line through this; it never imports the menu module's wider surface.
+type orderPricer struct{ svc menu.Service }
+
+func (p orderPricer) Price(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, itemID uuid.UUID, variationID *uuid.UUID, sideIDs []uuid.UUID) (order.PricedLine, error) {
+	res, err := p.svc.PriceLine(ctx, businessID, branchID, menu.PriceLineReq{
+		ItemID: itemID, VariationID: variationID, SideIDs: sideIDs,
+	})
+	if err != nil {
+		return order.PricedLine{}, err
+	}
+	return order.PricedLine{
+		ItemName:       res.ItemName,
+		VariationLabel: res.VariationLabel,
+		SideLabels:     res.SideLabels,
+		UnitPriceMinor: res.UnitPriceMinor,
+		Available:      res.Available,
+		Reason:         res.Reason,
+	}, nil
+}
+
+// orderTaxer adapts tax.Service.ComputeForOrder to order.Taxer, marshalling the frozen lines to the
+// JSON the order stores verbatim in order.tax_lines.
+type orderTaxer struct{ svc tax.Service }
+
+func (t orderTaxer) Compute(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, subtotalMinor int64, currency string, orderType string) (order.TaxResult, error) {
+	cur := money.Currency(currency)
+	comp, err := t.svc.ComputeForOrder(ctx, businessID, branchID, money.New(subtotalMinor, cur), tax.OrderType(orderType))
+	if err != nil {
+		return order.TaxResult{}, err
+	}
+	raw, err := json.Marshal(comp.Lines)
+	if err != nil {
+		return order.TaxResult{}, err
+	}
+	return order.TaxResult{TaxTotalMinor: comp.TaxTotal.Amount(), RawLines: string(raw)}, nil
+}
+
+// orderTokens adapts identity.Service.ResolveTableToken to order.TokenResolver.
+type orderTokens struct{ svc identity.Service }
+
+func (t orderTokens) Resolve(ctx context.Context, token string) (order.GuestScope, bool) {
+	res := t.svc.ResolveTableToken(ctx, token)
+	if !res.IsOk() {
+		return order.GuestScope{}, false
+	}
+	v := res.Value()
+	return order.GuestScope{BusinessID: v.BusinessID, BranchID: v.BranchID, TableID: v.TableID}, true
+}
+
+// --- call module seam adapter ---
+
+// callTokens adapts identity.Service.ResolveTableToken to call.TokenResolver, enriching the scope
+// with the table's area (one indexed lookup) so call.created routes to the waiters covering it.
+type callTokens struct {
+	svc  identity.Service
+	pool *pgxpool.Pool
+}
+
+func (t callTokens) Resolve(ctx context.Context, token string) (call.GuestScope, bool) {
+	res := t.svc.ResolveTableToken(ctx, token)
+	if !res.IsOk() {
+		return call.GuestScope{}, false
+	}
+	v := res.Value()
+	scope := call.GuestScope{BusinessID: v.BusinessID, BranchID: v.BranchID, TableID: v.TableID}
+	// best-effort area lookup; a table with no area still raises a (branch-wide) call.
+	var areaID pgtype.UUID
+	if err := t.pool.QueryRow(ctx, `SELECT area_id FROM tables WHERE id = $1`, v.TableID).Scan(&areaID); err == nil && areaID.Valid {
+		a := uuid.UUID(areaID.Bytes)
+		scope.AreaID = &a
+	}
+	return scope, true
+}
+
+// --- payment module seam adapters ---
+
+// paymentOrders adapts order.Service.LookupForPayment to payment.OrderLookup.
+type paymentOrders struct{ svc order.Service }
+
+func (p paymentOrders) Lookup(ctx context.Context, businessID, orderID uuid.UUID) (payment.OrderInfo, bool, error) {
+	info, found, err := p.svc.LookupForPayment(ctx, businessID, orderID)
+	if err != nil || !found {
+		return payment.OrderInfo{}, found, err
+	}
+	return payment.OrderInfo{
+		ID: info.ID, BusinessID: info.BusinessID, BranchID: info.BranchID,
+		TotalMinor: info.TotalMinor, Currency: info.Currency, PaymentState: info.PaymentState,
+	}, true, nil
+}
+
+// mongoRawCapture stores a provider's raw webhook body to Mongo before processing (RFC §6f.ii).
+// Best-effort: a capture failure is logged, never fatal — the webhook must still be acked.
+type mongoRawCapture struct {
+	mc  *mongo.Client
+	log *slog.Logger
+}
+
+func (m mongoRawCapture) Capture(ctx context.Context, provider string, raw []byte, headers map[string]string) {
+	doc := map[string]any{
+		"provider":  provider,
+		"raw":       string(raw),
+		"headers":   headers,
+		"capt:asof": time.Now().UTC(),
+	}
+	if _, err := m.mc.Collection("webhook_captures").InsertOne(ctx, doc); err != nil {
+		m.log.Warn("webhook raw-capture failed", "provider", provider, "err", err.Error())
+	}
+}
+
+// --- aisnap module seam adapters ---
+
+// menuPublisher adapts the menu module's Authoring surface (ServiceResult-returning create methods)
+// to aisnap.MenuPublisher (plain value/error). EnsureGroup always creates a fresh "AI-Snap import"
+// group when none is targeted, keeping the import isolated and easy to discard.
+type menuPublisher struct{ authoring menu.Authoring }
+
+func (p menuPublisher) EnsureGroup(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, groupID *uuid.UUID) (uuid.UUID, error) {
+	if groupID != nil {
+		return *groupID, nil
+	}
+	var branchStr *string
+	if branchID != nil {
+		s := branchID.String()
+		branchStr = &s
+	}
+	res := p.authoring.CreateGroup(ctx, businessID, menu.GroupInput{Name: "AI-Snap import", BranchID: branchStr})
+	if !res.IsOk() {
+		return uuid.UUID{}, errors.New(res.Failure().Code.Identity)
+	}
+	return uuid.Parse(res.Value().ID)
+}
+
+func (p menuPublisher) CreateCategory(ctx context.Context, businessID, groupID uuid.UUID, name string) (uuid.UUID, error) {
+	res := p.authoring.CreateCategory(ctx, businessID, groupID, menu.CategoryInput{Name: name, Visible: true})
+	if !res.IsOk() {
+		return uuid.UUID{}, errors.New(res.Failure().Code.Identity)
+	}
+	return uuid.Parse(res.Value().ID)
+}
+
+func (p menuPublisher) CreateItem(ctx context.Context, businessID, groupID, categoryID uuid.UUID, name string, priceMinor int64) (aisnap.PublishedItem, error) {
+	price := priceMinor
+	res := p.authoring.CreateItem(ctx, businessID, groupID, menu.ItemInput{
+		CategoryID: categoryID.String(), Name: name, Status: "available", BasePriceMinor: &price,
+	})
+	if !res.IsOk() {
+		return aisnap.PublishedItem{}, errors.New(res.Failure().Code.Identity)
+	}
+	return aisnap.PublishedItem{ID: res.Value().ID, Name: res.Value().Name}, nil
+}
+
+// standaloneOutbox enqueues an SSE event in its own short transaction. AI-Snap's writes are in
+// Mongo, so unlike the SQL modules it can't fold the enqueue into the same tx as its state change;
+// it enqueues separately (at-least-once delivery; a dropped enqueue only costs a live update, not
+// correctness — the job state is the source of truth in Mongo).
+type standaloneOutbox struct{ pool *pgxpool.Pool }
+
+func (o standaloneOutbox) Enqueue(ctx context.Context, kind string, businessID, branchID *uuid.UUID, payload any) error {
+	tx, err := o.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := outbox.Enqueue(ctx, tx, kind, businessID, branchID, payload); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// --- admin module seam adapters (one-way deps, defined here at the composition root) ---
+
+// adminTokens mints an aud:admin access token from the shared Issuer. The admin module never
+// touches the signing secret — it holds only this interface.
+type adminTokens struct{ issuer *auth.Issuer }
+
+func (t adminTokens) MintAdmin(adminID uuid.UUID, role string, perms []string) (string, int64, error) {
+	tok, exp, err := t.issuer.Mint(auth.Claims{
+		UserID:   adminID,
+		RoleID:   role, // the admin role travels in rid; the middleware reads it back for /me etc.
+		Perms:    perms,
+		Audience: auth.AudAdmin,
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	return tok, exp.Unix(), nil
+}
+
+// adminSender delivers the login OTP through the globally-selected email provider. Best-effort:
+// a send failure is logged by the admin service; the code is still valid in Redis.
+type adminSender struct {
+	reg *providers.Registry
+	log *slog.Logger
+}
+
+func (s adminSender) SendOTP(ctx context.Context, email, code string) error {
+	em, err := s.reg.Email(ctx)
+	if err != nil {
+		return err
+	}
+	return em.SendEmail(ctx, providers.Email{
+		To:      []string{email},
+		Subject: "Your Servd admin sign-in code",
+		Text:    "Your Servd admin console sign-in code is " + code + ". It expires in 10 minutes.",
+	})
+}
+
+// adminFlags adapts the config store to the admin Flags seam (global-scope runtime flags only).
+type adminFlags struct{ cfg *configstore.Store }
+
+func (f adminFlags) GetGlobalString(ctx context.Context, key, def string) string {
+	return f.cfg.GetString(ctx, key, def, nil, nil)
+}
+
+func (f adminFlags) SetGlobal(ctx context.Context, key string, value any, updatedBy *uuid.UUID) error {
+	return f.cfg.Set(ctx, configstore.ScopeGlobal, nil, key, value, updatedBy)
+}
+
+// adminMoneyOps routes admin money actions through the SAME ledger-safe domain services the owner
+// uses: refunds through the payment module, payout re-queue through the payout service. Admin never
+// posts to the ledger directly (RFC §7d.iii).
+type adminMoneyOps struct {
+	payment *payment.Module
+	payout  payout.Service
+}
+
+func (m adminMoneyOps) Refund(ctx context.Context, businessID, paymentID uuid.UUID, amount money.Money, reason string) error {
+	return m.payment.AdminRefund(ctx, businessID, paymentID, amount.Amount())
+}
+
+func (m adminMoneyOps) RetryPayout(ctx context.Context, businessID, payoutID uuid.UUID) error {
+	return m.payout.RequeuePayout(ctx, businessID, payoutID)
 }

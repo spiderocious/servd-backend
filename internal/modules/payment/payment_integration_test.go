@@ -1,0 +1,194 @@
+//go:build integration
+
+// Payment integration tests prove the money paths against a live Postgres + the mock provider:
+// cash settle (payment + ledger cash post + order→paid in one tx), and the async webhook capture
+// (pending → charge.success → ledger order_capture + order→paid), idempotent on replay. Behind the
+// `integration` tag.
+package payment
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"testing"
+
+	"servd/backend/internal/platform/ledger"
+	"servd/backend/internal/platform/providers"
+	"servd/backend/internal/platform/testinfra"
+
+	"github.com/google/uuid"
+)
+
+// testLog is a discarding slog logger — the mock provider logs each call and panics on a nil logger.
+var testLog = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+// liveOrders reads the seeded orders table directly (stands in for the order module's lookup seam).
+type liveOrders struct{ h *testinfra.Harness }
+
+func (o liveOrders) Lookup(ctx context.Context, businessID, orderID uuid.UUID) (OrderInfo, bool, error) {
+	var info OrderInfo
+	err := o.h.Pool.QueryRow(ctx,
+		`SELECT id, business_id, branch_id, total_minor, currency, payment_state FROM orders WHERE id=$1 AND business_id=$2`,
+		orderID, businessID).Scan(&info.ID, &info.BusinessID, &info.BranchID, &info.TotalMinor, &info.Currency, &info.PaymentState)
+	if err != nil {
+		return OrderInfo{}, false, nil
+	}
+	return info, true, nil
+}
+
+// staticProvider hands back a fixed mock payment provider.
+type staticProvider struct{ p providers.PaymentProvider }
+
+func (s staticProvider) Payment(ctx context.Context) (providers.PaymentProvider, error) { return s.p, nil }
+
+type noopRaw struct{}
+
+func (noopRaw) Capture(ctx context.Context, provider string, raw []byte, headers map[string]string) {}
+
+type seeded struct {
+	biz, branch, order uuid.UUID
+	total              int64
+}
+
+func seed(t *testing.T, h *testinfra.Harness) seeded {
+	t.Helper()
+	ctx := context.Background()
+	var s seeded
+	s.total = 322500
+	scan := func(dst *uuid.UUID, q string, args ...any) {
+		if err := h.Pool.QueryRow(ctx, q, args...).Scan(dst); err != nil {
+			t.Fatalf("seed: %v\n%s", err, q)
+		}
+	}
+	scan(&s.biz, `INSERT INTO businesses (name, slug) VALUES ('Pay Diner','pay-diner') RETURNING id`)
+	scan(&s.branch, `INSERT INTO branches (business_id, name, is_default) VALUES ($1,'Main',true) RETURNING id`, s.biz)
+	scan(&s.order, `INSERT INTO orders (ref, business_id, branch_id, status, currency, subtotal_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes)
+	                VALUES ('SV-PAYTST', $1, $2, 'ready', 'NGN', 300000, 22500, $3, '[]'::jsonb, 'unpaid', 'after', 20) RETURNING id`, s.biz, s.branch, s.total)
+	return s
+}
+
+func liveService(h *testinfra.Harness) *service {
+	mock := providers.NewMockPayment(testLog)
+	return NewService(NewRepo(h.Pool), staticProvider{p: mock}, liveOrders{h: h}, noopRaw{}, testLog)
+}
+
+func TestIntegration_Cash_SettlesOrderAndPostsLedger(t *testing.T) {
+	h := testinfra.New(t)
+	s := seed(t, h)
+	svc := liveService(h)
+	ctx := context.Background()
+
+	res := svc.RecordCash(ctx, s.biz, RecordCashReq{OrderID: s.order.String()})
+	if !res.IsOk() {
+		t.Fatalf("cash failed: %s / %s", res.Failure().Code.Identity, res.Failure().Diagnostic)
+	}
+	// order flipped to paid
+	var pstate string
+	h.Pool.QueryRow(ctx, `SELECT payment_state FROM orders WHERE id=$1`, s.order).Scan(&pstate)
+	if pstate != "paid" {
+		t.Fatalf("order payment_state=%s want paid", pstate)
+	}
+	// a balanced cash journal exists and the ledger is balanced
+	r := ledger.NewReader(h.Pool)
+	if n, _ := r.ImbalanceCount(ctx); n != 0 {
+		t.Fatalf("ledger imbalance=%d want 0", n)
+	}
+	avail, _ := r.Available(ctx, s.biz, "NGN")
+	if avail.Amount() <= 0 {
+		t.Fatalf("expected positive available balance, got %d", avail.Amount())
+	}
+	// order.paid event enqueued
+	var evCount int
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE kind=$1`, EventOrderPaid).Scan(&evCount)
+	if evCount != 1 {
+		t.Fatalf("order.paid events=%d want 1", evCount)
+	}
+}
+
+func TestIntegration_Cash_AlreadyPaidIsConflict(t *testing.T) {
+	h := testinfra.New(t)
+	s := seed(t, h)
+	svc := liveService(h)
+	ctx := context.Background()
+
+	if r := svc.RecordCash(ctx, s.biz, RecordCashReq{OrderID: s.order.String()}); !r.IsOk() {
+		t.Fatalf("first cash failed: %s", r.Failure().Code.Identity)
+	}
+	r2 := svc.RecordCash(ctx, s.biz, RecordCashReq{OrderID: s.order.String()})
+	if r2.IsOk() || r2.Failure().Code.Identity != CodeAlreadyPaid.Identity {
+		t.Fatalf("expected already-paid, got %+v", r2)
+	}
+}
+
+func TestIntegration_Webhook_CapturesAndIsIdempotent(t *testing.T) {
+	h := testinfra.New(t)
+	s := seed(t, h)
+	svc := liveService(h)
+	ctx := context.Background()
+
+	// initiate a pending card charge
+	init := svc.InitiateCharge(ctx, s.biz, InitiateChargeReq{OrderID: s.order.String(), Email: "guest@pay.test", Method: MethodCard})
+	if !init.IsOk() {
+		t.Fatalf("initiate failed: %s / %s", init.Failure().Code.Identity, init.Failure().Diagnostic)
+	}
+	payRef := init.Value().Ref
+
+	// the mock's provider ref is "mock_<reference>"; drive a charge.success webhook for it.
+	body, _ := json.Marshal(map[string]any{
+		"kind": "charge.success", "reference": payRef, "providerId": "mock_" + payRef,
+		"amountMinor": s.total, "currency": "NGN",
+	})
+	if r := svc.HandleWebhook(ctx, "mock", body, nil); !r.IsOk() {
+		t.Fatalf("webhook failed: %s", r.Failure().Code.Identity)
+	}
+	// payment successful, order paid, ledger balanced
+	var pstatus, ostate string
+	h.Pool.QueryRow(ctx, `SELECT status FROM payments WHERE ref=$1`, payRef).Scan(&pstatus)
+	h.Pool.QueryRow(ctx, `SELECT payment_state FROM orders WHERE id=$1`, s.order).Scan(&ostate)
+	if pstatus != StatusSuccessful || ostate != "paid" {
+		t.Fatalf("payment=%s order=%s want successful/paid", pstatus, ostate)
+	}
+	if n, _ := ledger.NewReader(h.Pool).ImbalanceCount(ctx); n != 0 {
+		t.Fatalf("ledger imbalance=%d want 0", n)
+	}
+
+	// replay the same webhook → idempotent: no second capture journal.
+	svc.HandleWebhook(ctx, "mock", body, nil)
+	var capJournals int
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM ledger_journals WHERE kind='order_capture'`).Scan(&capJournals)
+	if capJournals != 1 {
+		t.Fatalf("expected exactly one capture journal after replay, got %d", capJournals)
+	}
+}
+
+func TestIntegration_Refund_PostsReversal(t *testing.T) {
+	h := testinfra.New(t)
+	s := seed(t, h)
+	svc := liveService(h)
+	ctx := context.Background()
+
+	// pay by cash first so there's a successful payment to refund
+	cash := svc.RecordCash(ctx, s.biz, RecordCashReq{OrderID: s.order.String()})
+	if !cash.IsOk() {
+		t.Fatalf("cash failed: %s", cash.Failure().Code.Identity)
+	}
+	paymentID, _ := uuid.Parse(cash.Value().ID)
+
+	half := s.total / 2
+	res := svc.Refund(ctx, s.biz, RefundReq{PaymentID: paymentID.String(), AmountMinor: &half})
+	if !res.IsOk() {
+		t.Fatalf("refund failed: %s / %s", res.Failure().Code.Identity, res.Failure().Diagnostic)
+	}
+	if res.Value().Status != StatusPartial {
+		t.Fatalf("status=%s want partial", res.Value().Status)
+	}
+	var ostate string
+	h.Pool.QueryRow(ctx, `SELECT payment_state FROM orders WHERE id=$1`, s.order).Scan(&ostate)
+	if ostate != "partial" {
+		t.Fatalf("order payment_state=%s want partial", ostate)
+	}
+	if n, _ := ledger.NewReader(h.Pool).ImbalanceCount(ctx); n != 0 {
+		t.Fatalf("ledger imbalance after refund=%d want 0", n)
+	}
+}

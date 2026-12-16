@@ -1,0 +1,111 @@
+package payment
+
+import (
+	"context"
+	"errors"
+
+	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/platform/outbox"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type pgRepo struct {
+	pool *pgxpool.Pool
+	q    *db.Queries
+}
+
+func NewRepo(pool *pgxpool.Pool) Repository { return &pgRepo{pool: pool, q: db.New(pool)} }
+
+func noRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
+
+// Tx runs fn inside one transaction with a tx-bound TxRepository.
+func (r *pgRepo) Tx(ctx context.Context, fn func(TxRepository) error) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := fn(&txRepo{tx: tx, q: r.q.WithTx(tx)}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *pgRepo) CreatePayment(ctx context.Context, p db.CreatePaymentParams) (db.Payment, error) {
+	return r.q.CreatePayment(ctx, p)
+}
+func (r *pgRepo) GetPayment(ctx context.Context, businessID, id uuid.UUID) (db.Payment, bool, error) {
+	p, err := r.q.GetPayment(ctx, db.GetPaymentParams{ID: id, BusinessID: businessID})
+	if noRows(err) {
+		return db.Payment{}, false, nil
+	}
+	return p, err == nil, err
+}
+func (r *pgRepo) GetPaymentByRef(ctx context.Context, ref string) (db.Payment, bool, error) {
+	p, err := r.q.GetPaymentByRef(ctx, ref)
+	if noRows(err) {
+		return db.Payment{}, false, nil
+	}
+	return p, err == nil, err
+}
+func (r *pgRepo) GetPaymentByProviderRef(ctx context.Context, provider, providerRef string) (db.Payment, bool, error) {
+	p, err := r.q.GetPaymentByProviderRef(ctx, db.GetPaymentByProviderRefParams{Provider: provider, ProviderRef: &providerRef})
+	if noRows(err) {
+		return db.Payment{}, false, nil
+	}
+	return p, err == nil, err
+}
+func (r *pgRepo) SetProviderRef(ctx context.Context, id uuid.UUID, providerRef string, hostedURL *string) error {
+	return r.q.SetPaymentProviderRef(ctx, db.SetPaymentProviderRefParams{ProviderRef: &providerRef, HostedUrl: hostedURL, ID: id})
+}
+func (r *pgRepo) ListForOrder(ctx context.Context, orderID uuid.UUID) ([]db.Payment, error) {
+	return r.q.ListPaymentsForOrder(ctx, pgtype.UUID{Bytes: orderID, Valid: true})
+}
+func (r *pgRepo) ListForBusiness(ctx context.Context, businessID uuid.UUID, limit int32) ([]db.Payment, error) {
+	return r.q.ListPaymentsForBranchBusiness(ctx, db.ListPaymentsForBranchBusinessParams{BusinessID: businessID, Lim: limit})
+}
+
+// --- tx-bound ---
+
+type txRepo struct {
+	tx pgx.Tx
+	q  *db.Queries
+}
+
+func (r *txRepo) Tx() pgx.Tx { return r.tx }
+
+func (r *txRepo) CreatePayment(ctx context.Context, p db.CreatePaymentParams) (db.Payment, error) {
+	return r.q.CreatePayment(ctx, p)
+}
+
+func (r *txRepo) MarkSuccessful(ctx context.Context, id uuid.UUID, providerRef *string, feeMinor int64) (db.Payment, bool, error) {
+	p, err := r.q.MarkPaymentSuccessful(ctx, db.MarkPaymentSuccessfulParams{ProviderRef: providerRef, FeeMinor: feeMinor, ID: id})
+	if noRows(err) {
+		return db.Payment{}, false, nil // already not pending (idempotent replay)
+	}
+	return p, err == nil, err
+}
+
+func (r *txRepo) MarkFailed(ctx context.Context, id uuid.UUID) (db.Payment, bool, error) {
+	p, err := r.q.MarkPaymentFailed(ctx, id)
+	if noRows(err) {
+		return db.Payment{}, false, nil
+	}
+	return p, err == nil, err
+}
+
+func (r *txRepo) SetRefundStatus(ctx context.Context, businessID, id uuid.UUID, status string) error {
+	return r.q.SetPaymentRefundStatus(ctx, db.SetPaymentRefundStatusParams{Status: status, ID: id, BusinessID: businessID})
+}
+
+func (r *txRepo) SetOrderPaymentState(ctx context.Context, businessID, orderID uuid.UUID, state string) error {
+	return r.q.SetOrderPaymentState(ctx, db.SetOrderPaymentStateParams{PaymentState: state, ID: orderID, BusinessID: businessID})
+}
+
+func (r *txRepo) Enqueue(ctx context.Context, kind string, businessID, branchID *uuid.UUID, payload any) error {
+	return outbox.Enqueue(ctx, r.tx, kind, businessID, branchID, payload)
+}

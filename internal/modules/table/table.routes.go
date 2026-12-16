@@ -1,0 +1,73 @@
+package table
+
+import (
+	"context"
+	"log/slog"
+
+	"servd/backend/internal/platform/httpx"
+	"servd/backend/internal/platform/messages"
+
+	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Deps are injected by the composition root. Owner table management needs auth + manage-tables; the
+// scan hit is PUBLIC (a guest opening a QR), rate-limited by the caller's middleware.
+type Deps struct {
+	Pool               *pgxpool.Pool
+	RU                 *httpx.ResponseUtil
+	Log                *slog.Logger
+	GuestBaseURL       string
+	Principal          PrincipalFunc
+	Auth               gin.HandlerFunc
+	RequireManageTables gin.HandlerFunc
+	ScanLimiter        gin.HandlerFunc // optional public-hit limiter
+}
+
+type Module struct {
+	controller          *controller
+	Service             controllerService
+	auth                gin.HandlerFunc
+	requireManageTables gin.HandlerFunc
+	scanLimiter         gin.HandlerFunc
+}
+
+func New(d Deps) *Module {
+	svc := NewService(NewRepo(d.Pool), d.GuestBaseURL)
+	return &Module{
+		controller:          newController(svc, d.RU, d.Principal),
+		Service:             svc,
+		auth:                d.Auth,
+		requireManageTables: d.RequireManageTables,
+		scanLimiter:         d.ScanLimiter,
+	}
+}
+
+func (m *Module) Init(ctx context.Context) error { return messages.MustHave(requiredMessageKeys()...) }
+
+// Register mounts the table routes (RFC §10h owner tables & QR + the public scan hit).
+func (m *Module) Register(r *gin.RouterGroup) {
+	// owner tables & QR — auth + manage-tables.
+	owner := r.Group("/owner/tables")
+	owner.Use(m.auth, m.requireManageTables)
+	{
+		owner.GET("", m.controller.list)
+		owner.POST("", m.controller.create)
+		owner.GET("/:id", m.controller.get)
+		owner.PATCH("/:id", m.controller.update)
+		owner.DELETE("/:id", m.controller.del)
+		owner.POST("/:id/pause", m.controller.pause)
+		owner.POST("/:id/resume", m.controller.resume)
+		owner.PATCH("/:id/menu-groups", m.controller.setMenuGroups)
+		owner.GET("/:id/qr", m.controller.qr)
+		owner.GET("/:id/scans", m.controller.scans)
+	}
+
+	// public scan hit — a guest opening a table QR. The guest app calls this once on load; the
+	// token is the path param. No auth, no business scope.
+	scan := r.Group("")
+	if m.scanLimiter != nil {
+		scan.Use(m.scanLimiter)
+	}
+	scan.POST("/t/:token/scan", m.controller.recordScan)
+}

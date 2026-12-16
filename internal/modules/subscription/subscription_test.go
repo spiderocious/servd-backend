@@ -1,0 +1,393 @@
+package subscription
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/platform/codes"
+	"servd/backend/internal/platform/httpx"
+	"servd/backend/internal/platform/providers"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// ============================ in-memory fake repo ============================
+
+// fakeRepo is enough for the service's non-renewal seam tests (plans, billing, change/cancel/pause/
+// resume, feature gate, EnsureTrialing). The renewal path posts to the ledger on a real pgx.Tx, so
+// it is covered by the integration test, not here. Tx() on the fake tx-repo returns nil — only the
+// renewal path dereferences it, and no unit test here drives that path.
+type fakeRepo struct {
+	plans      map[string]db.Plan     // by code
+	plansByID  map[uuid.UUID]db.Plan
+	subs       map[uuid.UUID]db.Subscription // by business
+	invoices   []db.Invoice
+	events     []string
+	failCreate bool
+}
+
+func newFakeRepo() *fakeRepo {
+	starter := db.Plan{ID: uuid.New(), Code: "starter", Name: "Starter", Currency: "NGN",
+		Prices:   `{"monthly":500000,"quarterly":1350000,"annual":5000000}`,
+		Limits:   `{"staff":3,"kitchens":1}`,
+		Features: `{"ai_snap":false,"csv_export":false}`, Active: true}
+	pro := db.Plan{ID: uuid.New(), Code: "pro", Name: "Pro", Currency: "NGN",
+		Prices:   `{"monthly":1500000,"quarterly":4050000,"annual":15000000}`,
+		Limits:   `{"staff":15,"kitchens":3}`,
+		Features: `{"ai_snap":true,"csv_export":true}`, Active: true}
+	return &fakeRepo{
+		plans:     map[string]db.Plan{"starter": starter, "pro": pro},
+		plansByID: map[uuid.UUID]db.Plan{starter.ID: starter, pro.ID: pro},
+		subs:      map[uuid.UUID]db.Subscription{},
+	}
+}
+
+func (f *fakeRepo) Tx(ctx context.Context, fn func(TxRepository) error) error { return fn(&fakeTx{f: f}) }
+
+func (f *fakeRepo) ListActivePlans(ctx context.Context) ([]db.Plan, error) {
+	return []db.Plan{f.plans["starter"], f.plans["pro"]}, nil
+}
+func (f *fakeRepo) GetPlan(ctx context.Context, id uuid.UUID) (db.Plan, bool, error) {
+	p, ok := f.plansByID[id]
+	return p, ok, nil
+}
+func (f *fakeRepo) GetPlanByCode(ctx context.Context, code string) (db.Plan, bool, error) {
+	p, ok := f.plans[code]
+	return p, ok, nil
+}
+func (f *fakeRepo) GetForBusiness(ctx context.Context, businessID uuid.UUID) (db.Subscription, bool, error) {
+	s, ok := f.subs[businessID]
+	return s, ok, nil
+}
+func (f *fakeRepo) GetSubscription(ctx context.Context, id uuid.UUID) (db.Subscription, bool, error) {
+	for _, s := range f.subs {
+		if s.ID == id {
+			return s, true, nil
+		}
+	}
+	return db.Subscription{}, false, nil
+}
+func (f *fakeRepo) CreateSubscription(ctx context.Context, p db.CreateSubscriptionParams) (db.Subscription, error) {
+	s := db.Subscription{
+		ID: uuid.New(), BusinessID: p.BusinessID, PlanID: p.PlanID, Cycle: p.Cycle, Status: p.Status,
+		Provider: p.Provider, CardAuthRef: p.CardAuthRef, TrialEndsAt: p.TrialEndsAt, CurrentPeriodEnd: p.CurrentPeriodEnd,
+	}
+	f.subs[p.BusinessID] = s
+	return s, nil
+}
+func (f *fakeRepo) SetPlan(ctx context.Context, businessID, id, planID uuid.UUID, cycle string) (db.Subscription, error) {
+	s := f.subs[businessID]
+	s.PlanID, s.Cycle = planID, cycle
+	f.subs[businessID] = s
+	return s, nil
+}
+func (f *fakeRepo) SetCardAuth(ctx context.Context, businessID, id uuid.UUID, authRef, provider string) (db.Subscription, error) {
+	s := f.subs[businessID]
+	s.CardAuthRef, s.Provider = &authRef, provider
+	f.subs[businessID] = s
+	return s, nil
+}
+func (f *fakeRepo) Pause(ctx context.Context, businessID, id uuid.UUID, until *time.Time) (db.Subscription, bool, error) {
+	s := f.subs[businessID]
+	if s.Status != StatusActive {
+		return db.Subscription{}, false, nil
+	}
+	s.Status, s.PausedUntil = StatusPaused, until
+	f.subs[businessID] = s
+	return s, true, nil
+}
+func (f *fakeRepo) Resume(ctx context.Context, businessID, id uuid.UUID) (db.Subscription, bool, error) {
+	s := f.subs[businessID]
+	if s.Status != StatusPaused {
+		return db.Subscription{}, false, nil
+	}
+	s.Status, s.PausedUntil = StatusActive, nil
+	f.subs[businessID] = s
+	return s, true, nil
+}
+func (f *fakeRepo) ScheduleCancel(ctx context.Context, businessID, id uuid.UUID) (db.Subscription, error) {
+	s := f.subs[businessID]
+	s.CancelAtPeriodEnd = true
+	f.subs[businessID] = s
+	return s, nil
+}
+func (f *fakeRepo) ListDue(ctx context.Context, now time.Time, limit int32) ([]db.Subscription, error) {
+	return nil, nil
+}
+func (f *fakeRepo) ListInvoices(ctx context.Context, businessID uuid.UUID, limit int32) ([]db.Invoice, error) {
+	return f.invoices, nil
+}
+func (f *fakeRepo) GetInvoice(ctx context.Context, businessID, id uuid.UUID) (db.Invoice, bool, error) {
+	for _, i := range f.invoices {
+		if i.ID == id {
+			return i, true, nil
+		}
+	}
+	return db.Invoice{}, false, nil
+}
+
+// fakeTx records enqueues; its Tx() returns nil (no renewal path runs in these tests).
+type fakeTx struct{ f *fakeRepo }
+
+func (t *fakeTx) Tx() pgx.Tx { return nil }
+func (t *fakeTx) Renew(ctx context.Context, id uuid.UUID, pe time.Time) (db.Subscription, error) {
+	return db.Subscription{}, nil
+}
+func (t *fakeTx) MarkPastDue(ctx context.Context, id uuid.UUID) (db.Subscription, error) {
+	return db.Subscription{}, nil
+}
+func (t *fakeTx) CancelNow(ctx context.Context, id uuid.UUID) (db.Subscription, error) {
+	return db.Subscription{}, nil
+}
+func (t *fakeTx) CreateInvoice(ctx context.Context, p db.CreateInvoiceParams) (db.Invoice, error) {
+	return db.Invoice{}, nil
+}
+func (t *fakeTx) SetInvoiceStatus(ctx context.Context, id uuid.UUID, status string, paymentID *uuid.UUID, pdfRef *string) (db.Invoice, error) {
+	return db.Invoice{}, nil
+}
+func (t *fakeTx) Enqueue(ctx context.Context, kind string, _, _ *uuid.UUID, _ any) error {
+	t.f.events = append(t.f.events, kind)
+	return nil
+}
+
+// fakeProvider only needs to exist for the non-renewal tests; its methods are inert.
+type fakeProvider struct{}
+
+func (fakeProvider) Payment(ctx context.Context) (providers.PaymentProvider, error) {
+	return providers.NewMockPayment(nil), nil
+}
+
+// ============================ helpers ============================
+
+func newSvc(f *fakeRepo) *service { return NewService(f, fakeProvider{}, nil) }
+
+func assertOk[T any](t *testing.T, r httpx.ServiceResult[T], want codes.Code) {
+	t.Helper()
+	if !r.IsOk() {
+		t.Fatalf("expected ok %s, got failure %s", want.Identity, r.Failure().Code.Identity)
+	}
+	if got := r.SuccessCode().Identity; got != want.Identity {
+		t.Fatalf("code = %s, want %s", got, want.Identity)
+	}
+}
+
+func assertFail[T any](t *testing.T, r httpx.ServiceResult[T], want codes.Code) {
+	t.Helper()
+	if r.IsOk() {
+		t.Fatalf("expected failure %s, got ok", want.Identity)
+	}
+	if got := r.Failure().Code.Identity; got != want.Identity {
+		t.Fatalf("code = %s, want %s", got, want.Identity)
+	}
+}
+
+// seed a trialing subscription for a business on a plan code.
+func (f *fakeRepo) seed(businessID uuid.UUID, planCode, status, cycle string, card bool) db.Subscription {
+	p := f.plans[planCode]
+	s := db.Subscription{ID: uuid.New(), BusinessID: businessID, PlanID: p.ID, Cycle: cycle, Status: status, Provider: "mock"}
+	if card {
+		ref := "mockauth_x"
+		s.CardAuthRef = &ref
+	}
+	f.subs[businessID] = s
+	return s
+}
+
+// ============================ tests ============================
+
+func TestListPlans(t *testing.T) {
+	svc := newSvc(newFakeRepo())
+	res := svc.ListPlans(context.Background())
+	assertOk(t, res, CodePlanList)
+	if len(res.Value()) != 2 {
+		t.Fatalf("want 2 plans, got %d", len(res.Value()))
+	}
+	// prices decoded from jsonb
+	if res.Value()[0].Prices["monthly"] != 500000 {
+		t.Fatalf("starter monthly price = %d", res.Value()[0].Prices["monthly"])
+	}
+}
+
+func TestGetBilling_NoSubscription(t *testing.T) {
+	svc := newSvc(newFakeRepo())
+	assertFail(t, svc.GetBilling(context.Background(), uuid.New()), CodeSubNotFound)
+}
+
+func TestGetBilling_OK(t *testing.T) {
+	f := newFakeRepo()
+	biz := uuid.New()
+	f.seed(biz, "starter", StatusTrialing, CycleMonthly, false)
+	res := newSvc(f).GetBilling(context.Background(), biz)
+	assertOk(t, res, CodeBillingDetail)
+	v := res.Value()
+	if v.Plan.Code != "starter" {
+		t.Fatalf("plan = %s, want starter", v.Plan.Code)
+	}
+	if v.Price.Amount() != 500000 {
+		t.Fatalf("monthly price = %d, want 500000", v.Price.Amount())
+	}
+	if v.HasCard {
+		t.Fatal("HasCard should be false (no card seeded)")
+	}
+}
+
+func TestChangePlan(t *testing.T) {
+	ctx := context.Background()
+	biz := uuid.New()
+
+	t.Run("bad cycle", func(t *testing.T) {
+		f := newFakeRepo()
+		f.seed(biz, "starter", StatusActive, CycleMonthly, true)
+		assertFail(t, newSvc(f).ChangePlan(ctx, biz, ChangePlanReq{PlanCode: "pro", Cycle: "weekly"}), CodeBadCycle)
+	})
+
+	t.Run("no card on paid plan change", func(t *testing.T) {
+		f := newFakeRepo()
+		f.seed(biz, "starter", StatusActive, CycleMonthly, false) // active, no card
+		assertFail(t, newSvc(f).ChangePlan(ctx, biz, ChangePlanReq{PlanCode: "pro", Cycle: CycleMonthly}), CodeNoCardOnFile)
+	})
+
+	t.Run("trialing may change without a card yet", func(t *testing.T) {
+		f := newFakeRepo()
+		f.seed(biz, "starter", StatusTrialing, CycleMonthly, false)
+		assertOk(t, newSvc(f).ChangePlan(ctx, biz, ChangePlanReq{PlanCode: "pro", Cycle: CycleMonthly}), CodePlanChanged)
+	})
+
+	t.Run("already on plan", func(t *testing.T) {
+		f := newFakeRepo()
+		f.seed(biz, "pro", StatusActive, CycleMonthly, true)
+		assertFail(t, newSvc(f).ChangePlan(ctx, biz, ChangePlanReq{PlanCode: "pro", Cycle: CycleMonthly}), CodeAlreadyOnPlan)
+	})
+
+	t.Run("unknown plan", func(t *testing.T) {
+		f := newFakeRepo()
+		f.seed(biz, "starter", StatusActive, CycleMonthly, true)
+		assertFail(t, newSvc(f).ChangePlan(ctx, biz, ChangePlanReq{PlanCode: "enterprise", Cycle: CycleMonthly}), CodePlanNotFound)
+	})
+
+	t.Run("cancelled can't change", func(t *testing.T) {
+		f := newFakeRepo()
+		f.seed(biz, "starter", StatusCancelled, CycleMonthly, true)
+		assertFail(t, newSvc(f).ChangePlan(ctx, biz, ChangePlanReq{PlanCode: "pro", Cycle: CycleMonthly}), CodeCancelled)
+	})
+}
+
+func TestPauseResumeStateMachine(t *testing.T) {
+	ctx := context.Background()
+	biz := uuid.New()
+
+	t.Run("pause active then resume", func(t *testing.T) {
+		f := newFakeRepo()
+		f.seed(biz, "pro", StatusActive, CycleMonthly, true)
+		svc := newSvc(f)
+		assertOk(t, svc.Pause(ctx, biz, PauseReq{Months: 2}), CodePaused)
+		assertOk(t, svc.Resume(ctx, biz), CodeResumed)
+	})
+
+	t.Run("can't pause a trialing sub", func(t *testing.T) {
+		f := newFakeRepo()
+		f.seed(biz, "pro", StatusTrialing, CycleMonthly, true)
+		assertFail(t, newSvc(f).Pause(ctx, biz, PauseReq{Months: 1}), CodeNotPausable)
+	})
+
+	t.Run("can't resume a non-paused sub", func(t *testing.T) {
+		f := newFakeRepo()
+		f.seed(biz, "pro", StatusActive, CycleMonthly, true)
+		assertFail(t, newSvc(f).Resume(ctx, biz), CodeNotResumable)
+	})
+
+	t.Run("pause over 3 months rejected", func(t *testing.T) {
+		f := newFakeRepo()
+		f.seed(biz, "pro", StatusActive, CycleMonthly, true)
+		assertFail(t, newSvc(f).Pause(ctx, biz, PauseReq{Months: 4}), CodeBadPause)
+	})
+}
+
+func TestCancel(t *testing.T) {
+	ctx := context.Background()
+	biz := uuid.New()
+	f := newFakeRepo()
+	f.seed(biz, "pro", StatusActive, CycleMonthly, true)
+	svc := newSvc(f)
+	assertOk(t, svc.Cancel(ctx, biz), CodeCancelScheduled)
+	if !f.subs[biz].CancelAtPeriodEnd {
+		t.Fatal("cancel_at_period_end not set")
+	}
+	// cancelling an already-cancelled sub
+	f.seed(biz, "pro", StatusCancelled, CycleMonthly, true)
+	assertFail(t, svc.Cancel(ctx, biz), CodeCancelled)
+}
+
+func TestFeatureGate(t *testing.T) {
+	ctx := context.Background()
+	biz := uuid.New()
+	f := newFakeRepo()
+	f.seed(biz, "starter", StatusActive, CycleMonthly, true)
+	svc := newSvc(f)
+
+	// starter: ai_snap false, staff limit 3
+	if on, _ := svc.FeatureEnabled(ctx, biz, "ai_snap"); on {
+		t.Fatal("starter should not have ai_snap")
+	}
+	if lim, _ := svc.LimitFor(ctx, biz, "staff"); lim != 3 {
+		t.Fatalf("starter staff limit = %d, want 3", lim)
+	}
+
+	// pro: ai_snap true
+	f.seed(biz, "pro", StatusActive, CycleMonthly, true)
+	if on, _ := svc.FeatureEnabled(ctx, biz, "ai_snap"); !on {
+		t.Fatal("pro should have ai_snap")
+	}
+
+	// a business with no subscription is un-entitled, not an error
+	if on, err := svc.FeatureEnabled(ctx, uuid.New(), "ai_snap"); err != nil || on {
+		t.Fatalf("no-sub feature gate: on=%v err=%v", on, err)
+	}
+}
+
+func TestEnsureTrialingIdempotent(t *testing.T) {
+	ctx := context.Background()
+	biz := uuid.New()
+	f := newFakeRepo()
+	fixed := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	svc := newSvc(f).WithClock(func() time.Time { return fixed })
+
+	if err := svc.EnsureTrialing(ctx, biz); err != nil {
+		t.Fatalf("ensure trialing: %v", err)
+	}
+	got := f.subs[biz]
+	if got.Status != StatusTrialing {
+		t.Fatalf("status = %s, want trialing", got.Status)
+	}
+	if got.TrialEndsAt == nil || !got.TrialEndsAt.Equal(fixed.AddDate(0, 0, 14)) {
+		t.Fatalf("trial_ends_at = %v, want +14d", got.TrialEndsAt)
+	}
+	// second call is a no-op (doesn't replace the sub)
+	firstID := got.ID
+	if err := svc.EnsureTrialing(ctx, biz); err != nil {
+		t.Fatalf("ensure trialing 2: %v", err)
+	}
+	if f.subs[biz].ID != firstID {
+		t.Fatal("EnsureTrialing created a second subscription")
+	}
+}
+
+// code uniqueness: every code this module registers has a distinct identity (boot invariant).
+func TestCodesDistinct(t *testing.T) {
+	seen := map[string]bool{}
+	for _, c := range []codes.Code{
+		CodePlanList, CodeBillingDetail, CodePlanChanged, CodeCancelScheduled, CodePaused, CodeResumed,
+		CodeInvoiceList, CodeInvoiceDetail, CodeCardAuthSet, CodeValidation, CodeBadCycle, CodeBadPause,
+		CodePlanNotFound, CodeSubNotFound, CodeInvoiceNotFound, CodeNotPausable, CodeNotResumable,
+		CodeAlreadyOnPlan, CodeNoCardOnFile, CodeCancelled, CodeFeatureLocked, CodeLimitReached,
+		CodeProviderDown, CodePersist,
+	} {
+		if seen[c.Identity] {
+			t.Fatalf("duplicate code identity %s", c.Identity)
+		}
+		seen[c.Identity] = true
+	}
+}

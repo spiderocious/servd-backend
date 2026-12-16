@@ -8,61 +8,361 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Querier interface {
+	// First-wins accept: only transitions a still-waiting call. A second accept affects 0 rows, which
+	// the service reads as "already taken".
+	AcceptCall(ctx context.Context, arg AcceptCallParams) (Call, error)
+	// Signed balance of an account: debits add, credits subtract. The caller interprets the sign per
+	// account kind. NULL (no lines) coalesces to 0.
+	AccountBalanceMinor(ctx context.Context, accountID uuid.UUID) (int64, error)
+	// Single-business drill-in for the console: profile + subscription + plan.
+	AdminBusinessDetail(ctx context.Context, id uuid.UUID) (AdminBusinessDetailRow, error)
+	AdminCountBusinesses(ctx context.Context, arg AdminCountBusinessesParams) (int64, error)
+	// Businesses console: paged, newest first, optional text search over name/slug and status filter.
+	// Left-joins the single subscription (one per business) for plan + billing status at a glance.
+	AdminListBusinesses(ctx context.Context, arg AdminListBusinessesParams) ([]AdminListBusinessesRow, error)
+	// Ops dashboard headline counts (RFC §7e). One round-trip.
+	AdminPlatformCounts(ctx context.Context) (AdminPlatformCountsRow, error)
+	ApprovePayout(ctx context.Context, arg ApprovePayoutParams) (Payout, error)
+	AssignTableMenuGroup(ctx context.Context, arg AssignTableMenuGroupParams) error
+	BreakShift(ctx context.Context, arg BreakShiftParams) (Shift, error)
 	BumpPinFail(ctx context.Context, userID uuid.UUID) (BumpPinFailRow, error)
+	BumpPrepTarget(ctx context.Context, arg BumpPrepTargetParams) (Order, error)
+	// All of a business's account balances in one read (the Finance/Payouts views).
+	BusinessBalancesByKind(ctx context.Context, businessID uuid.UUID) ([]BusinessBalancesByKindRow, error)
+	CallReasonLabel(ctx context.Context, id uuid.UUID) (string, error)
+	CancelCall(ctx context.Context, arg CancelCallParams) (Call, error)
+	// Guest cancels their own waiting call by id (no tenant key; id is the handle).
+	CancelCallPublic(ctx context.Context, id uuid.UUID) (Call, error)
+	CancelSubscriptionNow(ctx context.Context, id uuid.UUID) (Subscription, error)
+	ClearDefaultPayoutAccounts(ctx context.Context, businessID uuid.UUID) error
+	// Worker auto-return: any state whose `until` has passed flips back to available (returns ids).
+	ClearExpiredAvailability(ctx context.Context) ([]ClearExpiredAvailabilityRow, error)
+	// ===== menu-group assignment (which menu groups a table shows) =====
+	ClearTableMenuGroups(ctx context.Context, tableID uuid.UUID) error
+	CloseTableSession(ctx context.Context, arg CloseTableSessionParams) (TableSession, error)
+	CountAdminUsers(ctx context.Context) (int64, error)
+	// Orders still 'incoming' past the auto-advance delay (worker flips them to 'preparing').
+	CountAutoAdvanceCandidates(ctx context.Context, delaySeconds int32) ([]CountAutoAdvanceCandidatesRow, error)
+	CountBusinessCallReasons(ctx context.Context, businessID pgtype.UUID) (int64, error)
+	CountBusinessScansSince(ctx context.Context, arg CountBusinessScansSinceParams) (int64, error)
 	CountCustomRoles(ctx context.Context, businessID uuid.UUID) (int64, error)
+	CountTableScansSince(ctx context.Context, arg CountTableScansSinceParams) (int64, error)
+	// Used by the bootstrap upsert at boot and by super_admin inviting another operator.
+	CreateAdminUser(ctx context.Context, arg CreateAdminUserParams) (AdminUser, error)
 	CreateArea(ctx context.Context, arg CreateAreaParams) (Area, error)
 	CreateBranch(ctx context.Context, arg CreateBranchParams) (Branch, error)
 	// Business + tenancy queries (identity/business modules). sqlc generates type-safe Go from these.
 	CreateBusiness(ctx context.Context, arg CreateBusinessParams) (Business, error)
+	// Waiter-call queries (RFC §3e.i). The service enforces the 1/2-min guest throttle + the state
+	// machine; these are the typed data access. Response time = accepted_at − created_at (computed in
+	// the service from the row's timestamps).
+	CreateCall(ctx context.Context, arg CreateCallParams) (Call, error)
+	CreateCallReason(ctx context.Context, arg CreateCallReasonParams) (CallReason, error)
+	CreateCategory(ctx context.Context, arg CreateCategoryParams) (Category, error)
 	CreateDevice(ctx context.Context, arg CreateDeviceParams) (Device, error)
+	// ===== invoices =====
+	CreateInvoice(ctx context.Context, arg CreateInvoiceParams) (Invoice, error)
+	CreateItem(ctx context.Context, arg CreateItemParams) (Item, error)
+	CreateJournal(ctx context.Context, arg CreateJournalParams) (LedgerJournal, error)
+	CreateLine(ctx context.Context, arg CreateLineParams) (LedgerLine, error)
+	CreateMenuGroup(ctx context.Context, arg CreateMenuGroupParams) (MenuGroup, error)
+	// ===== orders =====
+	CreateOrder(ctx context.Context, arg CreateOrderParams) (Order, error)
+	CreateOrderLine(ctx context.Context, arg CreateOrderLineParams) (OrderLine, error)
+	// Payment queries (RFC §3f.i, §6b). The payment module orchestrates pending→charge→capture; the
+	// ledger post + order payment-state flip happen in the same tx as the status change.
+	CreatePayment(ctx context.Context, arg CreatePaymentParams) (Payment, error)
+	// ===== payouts =====
+	CreatePayout(ctx context.Context, arg CreatePayoutParams) (Payout, error)
+	// Payout queries (RFC §6h). A payout is REQUESTED, APPROVED by a manager, then EXECUTED via the
+	// provider Transfer with a verify-before-retry on the provider_ref. The available→payout ledger
+	// post happens in the same tx that flips the payout to processing.
+	// ===== payout accounts =====
+	CreatePayoutAccount(ctx context.Context, arg CreatePayoutAccountParams) (PayoutAccount, error)
 	// Identity queries: users, roles, credentials, sessions, devices, table tokens.
 	CreateRole(ctx context.Context, arg CreateRoleParams) (Role, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
+	CreateSide(ctx context.Context, arg CreateSideParams) (Side, error)
+	CreateSideSet(ctx context.Context, arg CreateSideSetParams) (SideSet, error)
+	// ===== subscriptions =====
+	CreateSubscription(ctx context.Context, arg CreateSubscriptionParams) (Subscription, error)
+	CreateTable(ctx context.Context, arg CreateTableParams) (Table, error)
 	CreateTableToken(ctx context.Context, arg CreateTableTokenParams) (TableToken, error)
+	CreateTaxRule(ctx context.Context, arg CreateTaxRuleParams) (TaxRule, error)
+	// ===== tickets =====
+	CreateTicket(ctx context.Context, arg CreateTicketParams) (Ticket, error)
+	CreateTicketLineState(ctx context.Context, arg CreateTicketLineStateParams) error
 	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
+	CreateVariation(ctx context.Context, arg CreateVariationParams) (Variation, error)
+	CreateVariationSet(ctx context.Context, arg CreateVariationSetParams) (VariationSet, error)
+	// The user's live shift (on|break) if any — the "Me" screen's current state.
+	CurrentShiftForUser(ctx context.Context, userID uuid.UUID) (Shift, error)
+	DeactivateCallReason(ctx context.Context, id uuid.UUID) error
 	DeactivateTableToken(ctx context.Context, token string) error
+	DeactivateTokensForTable(ctx context.Context, tableID uuid.UUID) error
+	DeleteItem(ctx context.Context, arg DeleteItemParams) error
+	DeleteMenuGroup(ctx context.Context, arg DeleteMenuGroupParams) error
 	DeleteRole(ctx context.Context, arg DeleteRoleParams) error
+	DeleteScheduledShift(ctx context.Context, arg DeleteScheduledShiftParams) error
+	DeleteTable(ctx context.Context, arg DeleteTableParams) error
 	DisableUser(ctx context.Context, arg DisableUserParams) error
+	DoneCall(ctx context.Context, arg DoneCallParams) (Call, error)
+	EndShift(ctx context.Context, arg EndShiftParams) (Shift, error)
 	// Platform queries: outbox, idempotency keys, runtime config store.
 	EnqueueOutbox(ctx context.Context, arg EnqueueOutboxParams) (OutboxEvent, error)
+	// Ledger queries (RFC §3f.ii, §6d). All money moves here via balanced journal posts. Balances are
+	// SUM-over-lines views, never a stored/updated column.
+	// Idempotently get-or-create a business account of a kind (the post path calls this for each line's
+	// account). ON CONFLICT returns the existing row.
+	EnsureAccount(ctx context.Context, arg EnsureAccountParams) (LedgerAccount, error)
 	FetchPendingOutbox(ctx context.Context, limit int32) ([]OutboxEvent, error)
 	FindUserByEmailAnyBusiness(ctx context.Context, lower string) (User, error)
+	GetAccountByKind(ctx context.Context, arg GetAccountByKindParams) (LedgerAccount, error)
+	// ===== QR tokens (one active token per table, baked into the QR) =====
+	GetActiveTokenForTable(ctx context.Context, tableID uuid.UUID) (TableToken, error)
+	GetAdminUser(ctx context.Context, id uuid.UUID) (AdminUser, error)
+	// Admin console queries (RFC §7). Admin principals are platform operators, SEPARATE from business
+	// users: their own table, their own roles. Admin auth reuses the JWT lib (aud:admin) + the OTP
+	// challenge; there are no passwords. These queries back admin login and the businesses console.
+	// Login lookup. Only an ACTIVE admin can authenticate; a deactivated row returns no match.
+	GetAdminUserByEmail(ctx context.Context, lower string) (AdminUser, error)
+	GetArea(ctx context.Context, arg GetAreaParams) (Area, error)
 	GetBranch(ctx context.Context, arg GetBranchParams) (Branch, error)
 	GetBusiness(ctx context.Context, id uuid.UUID) (Business, error)
 	GetBusinessBySlug(ctx context.Context, slug string) (Business, error)
 	GetBusinessSettings(ctx context.Context, businessID uuid.UUID) (BusinessSetting, error)
+	GetCall(ctx context.Context, arg GetCallParams) (Call, error)
+	// Guest read by id (no tenant key — the id is the unguessable handle the guest holds).
+	GetCallPublic(ctx context.Context, id uuid.UUID) (Call, error)
+	GetCallReason(ctx context.Context, id uuid.UUID) (CallReason, error)
 	GetConfigEntry(ctx context.Context, arg GetConfigEntryParams) (ConfigEntry, error)
 	GetCredentials(ctx context.Context, userID uuid.UUID) (Credential, error)
 	GetDefaultBranch(ctx context.Context, businessID uuid.UUID) (Branch, error)
+	GetDefaultPayoutAccount(ctx context.Context, businessID uuid.UUID) (PayoutAccount, error)
+	GetDevice(ctx context.Context, arg GetDeviceParams) (Device, error)
 	GetGlobalConfig(ctx context.Context, key string) (ConfigEntry, error)
 	GetIdempotency(ctx context.Context, arg GetIdempotencyParams) (IdempotencyKey, error)
+	GetInvoice(ctx context.Context, arg GetInvoiceParams) (Invoice, error)
+	GetItem(ctx context.Context, arg GetItemParams) (Item, error)
+	GetJournalByKey(ctx context.Context, arg GetJournalByKeyParams) (LedgerJournal, error)
+	GetMenuGroup(ctx context.Context, arg GetMenuGroupParams) (MenuGroup, error)
+	GetOpenSessionForTable(ctx context.Context, tableID uuid.UUID) (TableSession, error)
+	GetOrder(ctx context.Context, arg GetOrderParams) (Order, error)
+	GetOrderByRef(ctx context.Context, ref string) (Order, error)
+	GetPayment(ctx context.Context, arg GetPaymentParams) (Payment, error)
+	GetPaymentByProviderRef(ctx context.Context, arg GetPaymentByProviderRefParams) (Payment, error)
+	GetPaymentByRef(ctx context.Context, ref string) (Payment, error)
+	GetPayout(ctx context.Context, arg GetPayoutParams) (Payout, error)
+	GetPayoutAccount(ctx context.Context, arg GetPayoutAccountParams) (PayoutAccount, error)
+	GetPayoutByKey(ctx context.Context, arg GetPayoutByKeyParams) (Payout, error)
+	GetPlan(ctx context.Context, id uuid.UUID) (Plan, error)
+	GetPlanByCode(ctx context.Context, code string) (Plan, error)
 	GetRole(ctx context.Context, arg GetRoleParams) (Role, error)
 	GetSessionByRefresh(ctx context.Context, refreshHash string) (Session, error)
+	GetShift(ctx context.Context, arg GetShiftParams) (Shift, error)
+	GetSide(ctx context.Context, id uuid.UUID) (Side, error)
+	GetSubscription(ctx context.Context, id uuid.UUID) (Subscription, error)
+	GetSubscriptionForBusiness(ctx context.Context, businessID uuid.UUID) (Subscription, error)
+	GetTable(ctx context.Context, arg GetTableParams) (Table, error)
+	GetTableSession(ctx context.Context, arg GetTableSessionParams) (TableSession, error)
+	GetTaxRule(ctx context.Context, arg GetTaxRuleParams) (TaxRule, error)
+	GetTicket(ctx context.Context, arg GetTicketParams) (Ticket, error)
+	GetTicketByOrder(ctx context.Context, orderID uuid.UUID) (Ticket, error)
 	GetUser(ctx context.Context, arg GetUserParams) (User, error)
 	GetUserByEmail(ctx context.Context, arg GetUserByEmailParams) (User, error)
+	GetVariation(ctx context.Context, id uuid.UUID) (Variation, error)
+	// Count of journals whose lines DON'T sum to zero (debits≠credits). Must always be 0; the worker
+	// publishes this to the imbalance gauge (RFC §6d.iii).
+	GlobalImbalanceCount(ctx context.Context) (int64, error)
+	// Most recent guest call for a table, to enforce the 1-per-2-min throttle regardless of status.
+	LastGuestCallForTable(ctx context.Context, tableID pgtype.UUID) (Call, error)
+	// Subscription / plan / invoice queries (RFC §3f.iii-v, §6e). Plans are server-owned (seeded by
+	// migration, read-only here). One subscription per business. Servd runs its OWN renewal scheduler,
+	// so the worker selects due subscriptions by (status, current_period_end).
+	// ===== plans (read-only catalogue) =====
+	ListActivePlans(ctx context.Context) ([]Plan, error)
+	// Active rules for a branch scope: rules scoped to this branch OR to all branches (branch_id NULL).
+	ListActiveTaxRules(ctx context.Context, arg ListActiveTaxRulesParams) ([]TaxRule, error)
+	ListAdminUsers(ctx context.Context) ([]AdminUser, error)
+	// The payout worker's selector: approved payouts awaiting execution.
+	ListApprovedPayouts(ctx context.Context, lim int32) ([]Payout, error)
 	ListAreas(ctx context.Context, branchID uuid.UUID) ([]Area, error)
+	// ===== availability (the 86-board) =====
+	// Current availability overlay for a branch scope (branch-specific + all-branch states).
+	ListAvailabilityForBranch(ctx context.Context, arg ListAvailabilityForBranchParams) ([]AvailabilityState, error)
 	ListBranches(ctx context.Context, businessID uuid.UUID) ([]Branch, error)
+	ListBusinessCallReasons(ctx context.Context, businessID pgtype.UUID) ([]CallReason, error)
+	// Waiter/owner board: waiting + accepted + recently done, newest activity first. The service filters
+	// by area for a waiter and by the "mine" lens using accepted_by.
+	ListCallsForBranch(ctx context.Context, arg ListCallsForBranchParams) ([]Call, error)
+	// ===== categories =====
+	ListCategories(ctx context.Context, menuGroupID uuid.UUID) ([]Category, error)
 	ListConfigByKey(ctx context.Context, key string) ([]ConfigEntry, error)
+	ListCurrencies(ctx context.Context) ([]Currency, error)
 	ListDevices(ctx context.Context, branchID uuid.UUID) ([]Device, error)
+	// The renewal scheduler's selector: trialing/active/past_due whose period/trial has elapsed.
+	ListDueSubscriptions(ctx context.Context, arg ListDueSubscriptionsParams) ([]Subscription, error)
+	ListExchangeRates(ctx context.Context) ([]ExchangeRate, error)
+	ListGeoStates(ctx context.Context) ([]GeoState, error)
+	ListInvoicesForBusiness(ctx context.Context, arg ListInvoicesForBusinessParams) ([]Invoice, error)
+	ListInvoicesForSubscription(ctx context.Context, arg ListInvoicesForSubscriptionParams) ([]Invoice, error)
+	// ===== items =====
+	ListItems(ctx context.Context, menuGroupID uuid.UUID) ([]Item, error)
+	// Items for the guest: not hidden, in a visible category, within the live group.
+	ListItemsForGuest(ctx context.Context, menuGroupID uuid.UUID) ([]Item, error)
+	ListLinesForJournal(ctx context.Context, journalID uuid.UUID) ([]LedgerLine, error)
+	// Candidate live groups for a branch (all-branch groups + this branch's groups), ordered.
+	ListLiveMenuGroupsForBranch(ctx context.Context, arg ListLiveMenuGroupsForBranchParams) ([]MenuGroup, error)
+	ListMenuGroupIDsForTable(ctx context.Context, tableID uuid.UUID) ([]uuid.UUID, error)
+	// Menu domain queries (RFC §3c). The guest read composes a live menu group's categories/items with
+	// their variation/side sets and the availability overlay. Owner authoring is CRUD on the same rows.
+	// ===== menu groups =====
+	ListMenuGroups(ctx context.Context, businessID uuid.UUID) ([]MenuGroup, error)
+	ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]OrderLine, error)
+	ListOrdersForBranch(ctx context.Context, arg ListOrdersForBranchParams) ([]Order, error)
+	ListOrdersForSession(ctx context.Context, sessionID pgtype.UUID) ([]Order, error)
+	ListPasses(ctx context.Context, callID uuid.UUID) ([]CallPass, error)
+	ListPaymentsForBranchBusiness(ctx context.Context, arg ListPaymentsForBranchBusinessParams) ([]Payment, error)
+	ListPaymentsForOrder(ctx context.Context, orderID pgtype.UUID) ([]Payment, error)
+	ListPayoutAccounts(ctx context.Context, businessID uuid.UUID) ([]PayoutAccount, error)
+	ListPayouts(ctx context.Context, arg ListPayoutsParams) ([]Payout, error)
+	// Reference data queries (RFC §3j), served by the config module. Call reasons resolve the active
+	// set as: a business's own rows if it has any, else the platform defaults (business_id IS NULL).
+	ListPlatformCallReasons(ctx context.Context) ([]CallReason, error)
+	// Verify-before-retry: processing payouts whose provider state must be re-checked.
+	ListProcessingPayouts(ctx context.Context, lim int32) ([]Payout, error)
+	ListReadyTicketsForBranch(ctx context.Context, branchID uuid.UUID) ([]Ticket, error)
+	ListRestaurantTypes(ctx context.Context) ([]RestaurantType, error)
 	ListRoles(ctx context.Context, businessID uuid.UUID) ([]Role, error)
+	// Owner schedule view: shifts whose scheduled window overlaps [from,to] in a branch.
+	ListScheduledShifts(ctx context.Context, arg ListScheduledShiftsParams) ([]Shift, error)
 	ListSessions(ctx context.Context, userID uuid.UUID) ([]Session, error)
+	// ===== side sets + sides =====
+	ListSideSets(ctx context.Context, menuGroupID uuid.UUID) ([]SideSet, error)
+	ListSides(ctx context.Context, sideSetID uuid.UUID) ([]Side, error)
+	ListSidesForGroup(ctx context.Context, menuGroupID uuid.UUID) ([]Side, error)
+	// ===== tables (for QR + menu-group assignment) =====
+	ListTables(ctx context.Context, branchID uuid.UUID) ([]Table, error)
+	ListTablesForBusiness(ctx context.Context, businessID uuid.UUID) ([]Table, error)
+	// Tax rule queries (RFC §3f.vi). Active rules are read at order time and frozen onto the order.
+	ListTaxRules(ctx context.Context, businessID uuid.UUID) ([]TaxRule, error)
+	ListTicketLineStates(ctx context.Context, ticketID uuid.UUID) ([]TicketLineState, error)
+	ListTicketsForBranch(ctx context.Context, branchID uuid.UUID) ([]Ticket, error)
 	ListUsers(ctx context.Context, businessID uuid.UUID) ([]User, error)
+	// ===== variation sets + variations =====
+	ListVariationSets(ctx context.Context, menuGroupID uuid.UUID) ([]VariationSet, error)
+	ListVariations(ctx context.Context, variationSetID uuid.UUID) ([]Variation, error)
+	ListVariationsForGroup(ctx context.Context, menuGroupID uuid.UUID) ([]Variation, error)
+	ListVisibleCategories(ctx context.Context, menuGroupID uuid.UUID) ([]Category, error)
+	ListWaitingCallsForBranch(ctx context.Context, branchID uuid.UUID) ([]Call, error)
 	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error
 	MarkOutboxPublished(ctx context.Context, id int64) error
+	MarkPaymentFailed(ctx context.Context, id uuid.UUID) (Payment, error)
+	MarkPaymentSuccessful(ctx context.Context, arg MarkPaymentSuccessfulParams) (Payment, error)
+	MarkPayoutCompleted(ctx context.Context, arg MarkPayoutCompletedParams) (Payout, error)
+	MarkPayoutFailed(ctx context.Context, arg MarkPayoutFailedParams) (Payout, error)
+	MarkPayoutProcessing(ctx context.Context, arg MarkPayoutProcessingParams) (Payout, error)
+	// Called on a failed renewal charge: increment dunning counter, flip to past_due.
+	MarkSubscriptionPastDue(ctx context.Context, id uuid.UUID) (Subscription, error)
+	MoveSessionOrders(ctx context.Context, arg MoveSessionOrdersParams) error
+	// The user's next upcoming scheduled shift (for the "next shift" hint on the Me screen).
+	NextScheduledShiftForUser(ctx context.Context, userID uuid.UUID) (Shift, error)
+	// Ordering + ticket + table-session queries (RFC §3d). The service enforces the state machines;
+	// these are the typed data access. Money is minor units + currency; tax_lines is frozen jsonb.
+	// ===== table sessions =====
+	OpenTableSession(ctx context.Context, arg OpenTableSessionParams) (TableSession, error)
+	// Return an accepted|waiting call to the pool (back to waiting, clear who holds it).
+	PassCall(ctx context.Context, arg PassCallParams) (Call, error)
+	PauseSubscription(ctx context.Context, arg PauseSubscriptionParams) (Subscription, error)
+	// Admin console reactivate — clears the suspension metadata.
 	ReactivateBusiness(ctx context.Context, id uuid.UUID) error
+	RecordPass(ctx context.Context, arg RecordPassParams) error
+	// ===== scans (analytics) =====
+	RecordTableScan(ctx context.Context, arg RecordTableScanParams) error
+	RejectPayout(ctx context.Context, arg RejectPayoutParams) (Payout, error)
+	// Called by the renewal scheduler after a successful charge: advance the period, clear dunning.
+	RenewSubscription(ctx context.Context, arg RenewSubscriptionParams) (Subscription, error)
+	// Report aggregation queries (RFC §10i, ui-detail §4.6). Read-only roll-ups over orders, payments,
+	// and calls, windowed by business (+optional branch) and a [from,to) time range. Money stays in
+	// minor units; no floats. Finance figures that must tie to the money invariant read the ledger
+	// (BusinessBalancesByKind) — these order/payment roll-ups are operational views, not the books.
+	// Orders placed in the window: count, gross (sum of totals), tax, service charge, discount, and how
+	// many are paid vs voided. branch is optional (NULL = all branches).
+	ReportOrderSummary(ctx context.Context, arg ReportOrderSummaryParams) (ReportOrderSummaryRow, error)
+	// Payment mix (card/transfer/cash) over the window — successful payments only.
+	ReportPaymentsByMethod(ctx context.Context, arg ReportPaymentsByMethodParams) ([]ReportPaymentsByMethodRow, error)
+	// Daily paid-order totals for the sales chart.
+	ReportSalesByDay(ctx context.Context, arg ReportSalesByDayParams) ([]ReportSalesByDayRow, error)
+	// Waiter-call service metrics (RFC §10i waiter-calls: volume, response/arrival, within-2min). A
+	// call's response time is accepted_at - created_at (seconds); within-2min is the 120s SLA.
+	ReportWaiterCalls(ctx context.Context, arg ReportWaiterCallsParams) (ReportWaiterCallsRow, error)
+	// Admin money-ops re-queue (RFC §7d.iii): a FAILED payout had its ledger hold reversed, so the
+	// funds are available again; flipping it back to 'approved' lets the worker re-execute it (re-hold
+	// + re-transfer). Only a failed payout is re-queable; the status guard makes it idempotent.
+	RequeueFailedPayout(ctx context.Context, arg RequeueFailedPayoutParams) (Payout, error)
 	ResolveTableToken(ctx context.Context, token string) (TableToken, error)
+	ResumeShift(ctx context.Context, arg ResumeShiftParams) (Shift, error)
+	ResumeSubscription(ctx context.Context, arg ResumeSubscriptionParams) (Subscription, error)
 	RevokeOtherSessions(ctx context.Context, arg RevokeOtherSessionsParams) error
 	RevokeSession(ctx context.Context, arg RevokeSessionParams) error
 	RotateSession(ctx context.Context, arg RotateSessionParams) (Session, error)
 	SaveIdempotency(ctx context.Context, arg SaveIdempotencyParams) (IdempotencyKey, error)
+	// Shift queries (RFC §3e.ii). Schedule-ahead CRUD (owner) + live on/break/resume/end (waiter). The
+	// one-live-shift-per-user invariant is a partial unique index; the service maps its violation to a
+	// clean conflict code.
+	ScheduleShift(ctx context.Context, arg ScheduleShiftParams) (Shift, error)
+	ScheduleSubscriptionCancel(ctx context.Context, arg ScheduleSubscriptionCancelParams) (Subscription, error)
+	SetAdminActive(ctx context.Context, arg SetAdminActiveParams) error
+	SetAdminRole(ctx context.Context, arg SetAdminRoleParams) error
+	SetBranchStatus(ctx context.Context, arg SetBranchStatusParams) error
 	SetDeviceLocked(ctx context.Context, arg SetDeviceLockedParams) error
+	SetInvoiceStatus(ctx context.Context, arg SetInvoiceStatusParams) (Invoice, error)
+	SetItemStatus(ctx context.Context, arg SetItemStatusParams) error
+	SetOrderPaymentState(ctx context.Context, arg SetOrderPaymentStateParams) error
+	SetOrderStatus(ctx context.Context, arg SetOrderStatusParams) (Order, error)
+	SetPaymentProviderRef(ctx context.Context, arg SetPaymentProviderRefParams) error
+	SetPaymentRefundStatus(ctx context.Context, arg SetPaymentRefundStatusParams) error
+	SetPayoutAccountDefault(ctx context.Context, arg SetPayoutAccountDefaultParams) (PayoutAccount, error)
+	SetPayoutProviderRef(ctx context.Context, arg SetPayoutProviderRefParams) error
 	SetPinHash(ctx context.Context, arg SetPinHashParams) error
-	SuspendBusiness(ctx context.Context, id uuid.UUID) error
+	SetSessionOwner(ctx context.Context, arg SetSessionOwnerParams) error
+	SetSubscriptionCardAuth(ctx context.Context, arg SetSubscriptionCardAuthParams) (Subscription, error)
+	SetSubscriptionPlan(ctx context.Context, arg SetSubscriptionPlanParams) (Subscription, error)
+	SetSubscriptionStatus(ctx context.Context, arg SetSubscriptionStatusParams) (Subscription, error)
+	SetTableStatus(ctx context.Context, arg SetTableStatusParams) error
+	SetTaxRuleActive(ctx context.Context, arg SetTaxRuleActiveParams) error
+	SetTicketLineDone(ctx context.Context, arg SetTicketLineDoneParams) error
+	SetTicketStatus(ctx context.Context, arg SetTicketStatusParams) (Ticket, error)
+	// Sign in with no pre-assignment: create an already-on shift.
+	StartAdhocShift(ctx context.Context, arg StartAdhocShiftParams) (Shift, error)
+	// Sign in: a scheduled shift goes on (keeps its id), carrying its planned areas as tonight's areas.
+	StartShift(ctx context.Context, arg StartShiftParams) (Shift, error)
+	// Admin console suspend (RFC §7d.i). Records who/why/when; businesses.status stays source of truth.
+	SuspendBusiness(ctx context.Context, arg SuspendBusinessParams) error
+	TouchAdminSeen(ctx context.Context, id uuid.UUID) error
 	UnlockPin(ctx context.Context, userID uuid.UUID) error
+	UpdateBranch(ctx context.Context, arg UpdateBranchParams) (Branch, error)
+	UpdateBusinessProfile(ctx context.Context, arg UpdateBusinessProfileParams) (Business, error)
+	UpdateCallReason(ctx context.Context, arg UpdateCallReasonParams) (CallReason, error)
+	UpdateCategory(ctx context.Context, arg UpdateCategoryParams) (Category, error)
+	UpdateItem(ctx context.Context, arg UpdateItemParams) (Item, error)
+	UpdateMenuGroup(ctx context.Context, arg UpdateMenuGroupParams) (MenuGroup, error)
 	UpdateRolePermissions(ctx context.Context, arg UpdateRolePermissionsParams) (Role, error)
+	UpdateScheduledShift(ctx context.Context, arg UpdateScheduledShiftParams) (Shift, error)
+	// Table + QR queries for the owner tables module (RFC §10h, ui-detail §4.5). Table create/list/get/
+	// status already exist (menu.sql); these add update/delete, QR token management, menu-group
+	// assignment, and scan analytics. Tenant-scoped on business_id throughout.
+	// ===== tables (owner management) =====
+	UpdateTable(ctx context.Context, arg UpdateTableParams) (Table, error)
+	UpdateTaxRule(ctx context.Context, arg UpdateTaxRuleParams) (TaxRule, error)
+	UpsertAvailability(ctx context.Context, arg UpsertAvailabilityParams) (AvailabilityState, error)
+	// Boot-time: ensure the env-provided super_admin exists and is active. Idempotent on email; never
+	// downgrades an existing row's role (an operator may have been promoted in-console since).
+	UpsertBootstrapAdmin(ctx context.Context, arg UpsertBootstrapAdminParams) (AdminUser, error)
 	UpsertBusinessSettings(ctx context.Context, arg UpsertBusinessSettingsParams) (BusinessSetting, error)
 	UpsertConfigEntry(ctx context.Context, arg UpsertConfigEntryParams) (ConfigEntry, error)
 	UpsertCredentials(ctx context.Context, arg UpsertCredentialsParams) (Credential, error)

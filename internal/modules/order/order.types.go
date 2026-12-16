@@ -1,0 +1,318 @@
+package order
+
+import (
+	"encoding/json"
+	"time"
+
+	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/modules/tax"
+	"servd/backend/internal/platform/money"
+
+	"github.com/google/uuid"
+)
+
+// ============================ status machines ============================
+
+// Order lifecycle (RFC §3d.i). A guest order starts incoming, auto-advances to preparing 30s
+// after it's placed (the window the register can still edit/void cleanly), is marked ready by the
+// kitchen, then served. voided is terminal and reachable from any non-terminal state.
+const (
+	StatusIncoming  = "incoming"
+	StatusPreparing = "preparing"
+	StatusReady     = "ready"
+	StatusServed    = "served"
+	StatusVoided    = "voided"
+)
+
+// Ticket lifecycle (RFC §3d.v). The kitchen screen drives it; "late" is derived at read time from
+// placed_at + prep_target, never stored.
+const (
+	TicketNew       = "new"
+	TicketPreparing = "preparing"
+	TicketReady     = "ready"
+)
+
+// Payment (RFC §3d.i). Phase 2 builds the pay-after path end to end; the pay-before seam is a clean
+// switch flipped in Phase 4 when a provider is wired.
+const (
+	PayUnpaid  = "unpaid"
+	PayPaid    = "paid"
+	PayRefund  = "refunded"
+	PayPartial = "partial"
+
+	ModePayAfter  = "after"  // bill settled when the guest leaves (dine-in default)
+	ModePayBefore = "before" // prepaid (Phase 4)
+)
+
+// ============================ wire requests ============================
+
+// PlaceOrderReq is the guest order body (POST /orders, RFC §10). The guest never sends prices —
+// the server resolves every line against the live menu and prices it. The table token identifies
+// the scope; it is taken from the path, not the body.
+type PlaceOrderReq struct {
+	Lines []PlaceLineReq `json:"lines"`
+	Note  *string        `json:"note"`
+}
+
+// PlaceLineReq is one requested line. IDs only — labels and prices are snapshotted server-side.
+type PlaceLineReq struct {
+	ItemID      string   `json:"itemId"`
+	VariationID *string  `json:"variationId"`
+	SideIDs     []string `json:"sideIds"`
+	Qty         int32    `json:"qty"`
+	Note        *string  `json:"note"`
+}
+
+// BumpPrepReq extends the prep target ("+5 min") from the kitchen (RFC §3d.v).
+type BumpPrepReq struct {
+	AddMinutes int32 `json:"addMinutes"`
+}
+
+// OpenSessionReq opens a table session for batch settling (RFC §3e).
+type OpenSessionReq struct {
+	TableID     string `json:"tableId"`
+	SeatedCount *int32 `json:"seatedCount"`
+}
+
+// ============================ wire responses ============================
+
+// OrderView is the full order as staff see it (money included).
+type OrderView struct {
+	ID             string          `json:"id"`
+	Ref            string          `json:"ref"`
+	BranchID       string          `json:"branchId"`
+	TableID        *string         `json:"tableId"`
+	SessionID      *string         `json:"sessionId"`
+	Status         string          `json:"status"`
+	PaymentState   string          `json:"paymentState"`
+	PaymentMode    string          `json:"paymentMode"`
+	Subtotal       money.Money     `json:"subtotal"`
+	Discount       money.Money     `json:"discount"`
+	ServiceCharge  money.Money     `json:"serviceCharge"`
+	TaxTotal       money.Money     `json:"taxTotal"`
+	Total          money.Money     `json:"total"`
+	TaxLines       []tax.TaxLine   `json:"taxLines"`
+	PrepTargetMins int32           `json:"prepTargetMinutes"`
+	Note           *string         `json:"note"`
+	Lines          []OrderLineView `json:"lines"`
+	PlacedAt       string          `json:"placedAt"`
+	StartedAt      *string         `json:"startedAt"`
+	ReadyAt        *string         `json:"readyAt"`
+	ServedAt       *string         `json:"servedAt"`
+	VoidedAt       *string         `json:"voidedAt"`
+}
+
+// OrderLineView is a snapshotted order line (labels + prices frozen at order time).
+type OrderLineView struct {
+	ID             string      `json:"id"`
+	ItemID         string      `json:"itemId"`
+	ItemName       string      `json:"itemName"`
+	VariationLabel *string     `json:"variationLabel"`
+	SideLabels     []string    `json:"sideLabels"`
+	Qty            int32       `json:"qty"`
+	UnitPrice      money.Money `json:"unitPrice"`
+	LineTotal      money.Money `json:"lineTotal"`
+	Note           *string     `json:"note"`
+}
+
+// OrderTrackView is the guest-facing tracker (GET /orders/:ref/track, RFC §10). Money stays — the
+// guest paid for it — but staff-only fields (session, mode) are dropped. Timers are rendered by the
+// client from placedAt + prepTargetMinutes; the server is the clock.
+type OrderTrackView struct {
+	Ref            string          `json:"ref"`
+	Status         string          `json:"status"`
+	Subtotal       money.Money     `json:"subtotal"`
+	TaxTotal       money.Money     `json:"taxTotal"`
+	Total          money.Money     `json:"total"`
+	PrepTargetMins int32           `json:"prepTargetMinutes"`
+	Lines          []OrderLineView `json:"lines"`
+	PlacedAt       string          `json:"placedAt"`
+	ReadyAt        *string         `json:"readyAt"`
+}
+
+// TicketView is the kitchen display (GET kitchen tickets, RFC §3d.v). MONEY-FREE by design — the
+// kitchen never sees prices. "late" is derived from the order's placedAt + prepTarget.
+type TicketView struct {
+	ID        string           `json:"id"`
+	OrderID   string           `json:"orderId"`
+	OrderRef  string           `json:"orderRef"`
+	TableID   *string          `json:"tableId"`
+	Status    string           `json:"status"`
+	Late      bool             `json:"late"`
+	Note      *string          `json:"note"`
+	Lines     []TicketLineView `json:"lines"`
+	PlacedAt  string           `json:"placedAt"`
+	TargetAt  string           `json:"targetAt"` // placedAt + prepTargetMinutes, server-computed
+	StartedAt *string          `json:"startedAt"`
+	ReadyAt   *string          `json:"readyAt"`
+}
+
+// TicketLineView is a kitchen line: what to make, how many, and whether it's ticked done. No money.
+type TicketLineView struct {
+	OrderLineID    string   `json:"orderLineId"`
+	ItemName       string   `json:"itemName"`
+	VariationLabel *string  `json:"variationLabel"`
+	SideLabels     []string `json:"sideLabels"`
+	Qty            int32    `json:"qty"`
+	Note           *string  `json:"note"`
+	Done           bool     `json:"done"`
+}
+
+// SessionView is a table session (RFC §3e).
+type SessionView struct {
+	ID          string  `json:"id"`
+	BranchID    string  `json:"branchId"`
+	TableID     string  `json:"tableId"`
+	SeatedCount *int32  `json:"seatedCount"`
+	OpenedAt    string  `json:"openedAt"`
+	ClosedAt    *string `json:"closedAt"`
+}
+
+// ============================ mappers (row → wire) ============================
+
+func iso(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+func isoPtr(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := t.UTC().Format(time.RFC3339)
+	return &s
+}
+
+// toOrderView maps an order row + its lines + decoded tax lines to the staff view.
+func toOrderView(o db.Order, lines []db.OrderLine) OrderView {
+	cur := money.Currency(o.Currency)
+	v := OrderView{
+		ID:             o.ID.String(),
+		Ref:            o.Ref,
+		BranchID:       o.BranchID.String(),
+		Status:         o.Status,
+		PaymentState:   o.PaymentState,
+		PaymentMode:    o.PaymentMode,
+		Subtotal:       money.New(o.SubtotalMinor, cur),
+		Discount:       money.New(o.DiscountMinor, cur),
+		ServiceCharge:  money.New(o.ServiceChargeMinor, cur),
+		TaxTotal:       money.New(o.TaxTotalMinor, cur),
+		Total:          money.New(o.TotalMinor, cur),
+		TaxLines:       decodeTaxLines(o.TaxLines),
+		PrepTargetMins: o.PrepTargetMinutes,
+		Note:           o.Note,
+		Lines:          make([]OrderLineView, 0, len(lines)),
+		PlacedAt:       iso(o.PlacedAt),
+		StartedAt:      isoPtr(o.StartedAt),
+		ReadyAt:        isoPtr(o.ReadyAt),
+		ServedAt:       isoPtr(o.ServedAt),
+		VoidedAt:       isoPtr(o.VoidedAt),
+	}
+	if o.TableID.Valid {
+		s := uuid.UUID(o.TableID.Bytes).String()
+		v.TableID = &s
+	}
+	if o.SessionID.Valid {
+		s := uuid.UUID(o.SessionID.Bytes).String()
+		v.SessionID = &s
+	}
+	for _, l := range lines {
+		v.Lines = append(v.Lines, toLineView(l, cur))
+	}
+	return v
+}
+
+func toLineView(l db.OrderLine, cur money.Currency) OrderLineView {
+	return OrderLineView{
+		ID:             l.ID.String(),
+		ItemID:         l.ItemID.String(),
+		ItemName:       l.ItemNameSnapshot,
+		VariationLabel: l.VariationLabelSnapshot,
+		SideLabels:     nonNilStrings(l.SideLabelsSnapshot),
+		Qty:            l.Qty,
+		UnitPrice:      money.New(l.UnitPriceMinor, cur),
+		LineTotal:      money.New(l.LineTotalMinor, cur),
+		Note:           l.Note,
+	}
+}
+
+func toTrackView(o db.Order, lines []db.OrderLine) OrderTrackView {
+	cur := money.Currency(o.Currency)
+	v := OrderTrackView{
+		Ref:            o.Ref,
+		Status:         o.Status,
+		Subtotal:       money.New(o.SubtotalMinor, cur),
+		TaxTotal:       money.New(o.TaxTotalMinor, cur),
+		Total:          money.New(o.TotalMinor, cur),
+		PrepTargetMins: o.PrepTargetMinutes,
+		Lines:          make([]OrderLineView, 0, len(lines)),
+		PlacedAt:       iso(o.PlacedAt),
+		ReadyAt:        isoPtr(o.ReadyAt),
+	}
+	for _, l := range lines {
+		v.Lines = append(v.Lines, toLineView(l, cur))
+	}
+	return v
+}
+
+// toTicketView maps a ticket + its order (for ref/placed/target) + line states to the kitchen view.
+func toTicketView(t db.Ticket, o db.Order, lines []db.OrderLine, states map[uuid.UUID]bool) TicketView {
+	target := o.PlacedAt.Add(time.Duration(o.PrepTargetMinutes) * time.Minute)
+	v := TicketView{
+		ID:        t.ID.String(),
+		OrderID:   t.OrderID.String(),
+		OrderRef:  o.Ref,
+		Status:    t.Status,
+		Late:      t.Status != TicketReady && time.Now().After(target),
+		Note:      t.Note,
+		Lines:     make([]TicketLineView, 0, len(lines)),
+		PlacedAt:  iso(o.PlacedAt),
+		TargetAt:  iso(target),
+		StartedAt: isoPtr(t.StartedAt),
+		ReadyAt:   isoPtr(t.ReadyAt),
+	}
+	if o.TableID.Valid {
+		s := uuid.UUID(o.TableID.Bytes).String()
+		v.TableID = &s
+	}
+	for _, l := range lines {
+		v.Lines = append(v.Lines, TicketLineView{
+			OrderLineID:    l.ID.String(),
+			ItemName:       l.ItemNameSnapshot,
+			VariationLabel: l.VariationLabelSnapshot,
+			SideLabels:     nonNilStrings(l.SideLabelsSnapshot),
+			Qty:            l.Qty,
+			Note:           l.Note,
+			Done:           states[l.ID],
+		})
+	}
+	return v
+}
+
+func toSessionView(s db.TableSession) SessionView {
+	return SessionView{
+		ID:          s.ID.String(),
+		BranchID:    s.BranchID.String(),
+		TableID:     s.TableID.String(),
+		SeatedCount: s.SeatedCount,
+		OpenedAt:    iso(s.OpenedAt),
+		ClosedAt:    isoPtr(s.ClosedAt),
+	}
+}
+
+// decodeTaxLines parses the frozen jsonb tax_lines back to typed lines for the wire. A bad/empty
+// column yields an empty slice — never a nil that marshals to null.
+func decodeTaxLines(raw string) []tax.TaxLine {
+	out := []tax.TaxLine{}
+	if raw == "" || raw == "null" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(raw), &out)
+	if out == nil {
+		out = []tax.TaxLine{}
+	}
+	return out
+}
+
+func nonNilStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}

@@ -1,0 +1,40 @@
+package report
+
+import (
+	"net/http"
+
+	"servd/backend/internal/platform/codes"
+	"servd/backend/internal/platform/messages"
+)
+
+// Report module codes (RFC §10i, ui-detail §4.6). SV-RPT-… namespace. Read-only roll-ups; the only
+// error branches are a bad range and persistence.
+var (
+	CodeSummary     = codes.New("SV-RPT-OK-0001", "report.summary", codes.SevOK, http.StatusOK)
+	CodeSales       = codes.New("SV-RPT-OK-0002", "report.sales", codes.SevOK, http.StatusOK)
+	CodePayments    = codes.New("SV-RPT-OK-0003", "report.payments", codes.SevOK, http.StatusOK)
+	CodeWaiterCalls = codes.New("SV-RPT-OK-0004", "report.waiter_calls", codes.SevOK, http.StatusOK)
+
+	CodeBadRange = codes.New("SV-RPT-ERR-0001", "report.bad_range", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodePersist  = codes.New("SV-RPT-ERR-0040", "report.persist", codes.SevServerFault, http.StatusInternalServerError)
+)
+
+func init() {
+	for k, v := range map[string]string{
+		"report.summary":      "OK",
+		"report.sales":        "OK",
+		"report.payments":     "OK",
+		"report.waiter_calls": "OK",
+		"report.bad_range":    "The date range isn't valid.",
+		"report.persist":      "Something went wrong building the report.",
+	} {
+		messages.Register(messages.DefaultLocale, k, v)
+	}
+}
+
+func requiredMessageKeys() []string {
+	return []string{
+		"report.summary", "report.sales", "report.payments", "report.waiter_calls",
+		"report.bad_range", "report.persist",
+	}
+}

@@ -82,28 +82,50 @@ func New(t *testing.T) *Harness {
 	return h
 }
 
-// Truncate wipes all domain data but keeps the schema + the global config seed. Fast reset
-// between tests. Order-independent via CASCADE. Re-seeds the provider rows the registry needs.
+// Truncate wipes all domain data but keeps the schema + reseeds the reference data migrations own.
+// Fast reset between tests. Order-independent via CASCADE. Note: truncating `businesses` CASCADE
+// also empties every table with an FK to it — which includes reference tables like `call_reasons`
+// and `tax_rules` whose platform-default rows have a NULL business_id. So after the wipe we restore
+// BOTH the provider config seed (migration 0001) AND the platform call-reason defaults (0003), so a
+// test sees the same baseline a fresh migrate would produce.
 func (h *Harness) Truncate(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
 	_, err := h.Pool.Exec(ctx, `
 		TRUNCATE businesses, branches, areas, roles, users, credentials, sessions,
-		         devices, table_tokens, business_settings,
+		         devices, table_tokens, table_scans, business_settings,
+		         tables, menu_groups, menu_group_tables, categories, variation_sets, variations,
+		         side_sets, sides, items, availability_states, tax_rules, call_reasons,
+		         table_sessions, orders, order_lines, tickets, ticket_line_states,
+		         calls, call_passes, shifts,
+		         ledger_lines, ledger_journals, ledger_accounts, payments, payout_accounts, payouts,
+		         subscriptions, invoices, admin_users,
 		         outbox_events, idempotency_keys, config_entries
 		RESTART IDENTITY CASCADE`)
 	if err != nil {
 		t.Fatalf("testinfra truncate: %v", err)
 	}
-	// Re-seed the provider selection the registry reads (mirrors migration 0001).
-	_, err = h.Pool.Exec(ctx, `
+	// Re-seed the provider selection the registry reads (mirrors migration 0001). ON CONFLICT DO
+	// NOTHING keeps the reseed idempotent: when a whole-suite run shares servd_test, a global config
+	// row another package's test left behind must not break the next package's reset (uq_config uses
+	// NULLS NOT DISTINCT, so the NULL scope_id rows do collide).
+	if _, err := h.Pool.Exec(ctx, `
 		INSERT INTO config_entries (scope, scope_id, key, value) VALUES
 		 ('global', NULL, 'provider.payment', '"mock"'::jsonb),
 		 ('global', NULL, 'provider.otp',     '"mock"'::jsonb),
 		 ('global', NULL, 'provider.email',   '"resend"'::jsonb),
-		 ('global', NULL, 'provider.vision',  '"mock"'::jsonb)`)
-	if err != nil {
-		t.Fatalf("testinfra reseed: %v", err)
+		 ('global', NULL, 'provider.vision',  '"mock"'::jsonb)
+		ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatalf("testinfra reseed config: %v", err)
+	}
+	// Re-seed the platform-default call reasons (mirrors migration 0003 §3j.i).
+	if _, err := h.Pool.Exec(ctx, `
+		INSERT INTO call_reasons (business_id, label, active, sort_order, is_system) VALUES
+		 (NULL, 'Order more',     true, 1, true),
+		 (NULL, 'Ask a question', true, 2, true),
+		 (NULL, 'Extra plates',   true, 3, true),
+		 (NULL, 'Something else', true, 4, true)`); err != nil {
+		t.Fatalf("testinfra reseed call reasons: %v", err)
 	}
 	// Flush the test Redis db so cache + rate-limit keys don't bleed between tests.
 	_ = h.Redis.Raw().FlushDB(ctx).Err()

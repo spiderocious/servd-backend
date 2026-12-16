@@ -304,6 +304,31 @@ func (q *Queries) GetCredentials(ctx context.Context, userID uuid.UUID) (Credent
 	return i, err
 }
 
+const getDevice = `-- name: GetDevice :one
+SELECT id, business_id, branch_id, kind, label, locked, last_seen_at, created_at FROM devices WHERE id = $1 AND business_id = $2
+`
+
+type GetDeviceParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+func (q *Queries) GetDevice(ctx context.Context, arg GetDeviceParams) (Device, error) {
+	row := q.db.QueryRow(ctx, getDevice, arg.ID, arg.BusinessID)
+	var i Device
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.BranchID,
+		&i.Kind,
+		&i.Label,
+		&i.Locked,
+		&i.LastSeenAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getRole = `-- name: GetRole :one
 SELECT id, business_id, name, kind, permissions, branch_only, created_at FROM roles WHERE id = $1 AND business_id = $2
 `

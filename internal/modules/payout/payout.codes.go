@@ -1,0 +1,83 @@
+package payout
+
+import (
+	"net/http"
+
+	"servd/backend/internal/platform/codes"
+	"servd/backend/internal/platform/messages"
+)
+
+// Payout module codes (RFC §6h). SV-PO-… namespace. Each branch of account management, name-enquiry,
+// request/approve/reject, execution, and the bank list carries a distinct identity, separate from
+// its HTTP status.
+var (
+	// success
+	CodeAccountAdded   = codes.New("SV-PO-OK-0001", "payout.account_added", codes.SevOK, http.StatusCreated)
+	CodeAccountList    = codes.New("SV-PO-OK-0002", "payout.account_list", codes.SevOK, http.StatusOK)
+	CodeAccountDefault = codes.New("SV-PO-OK-0003", "payout.account_default_set", codes.SevOK, http.StatusOK)
+	CodeNameResolved   = codes.New("SV-PO-OK-0004", "payout.name_resolved", codes.SevOK, http.StatusOK)
+	CodePayoutRequested = codes.New("SV-PO-OK-0005", "payout.requested", codes.SevOK, http.StatusCreated)
+	CodePayoutApproved  = codes.New("SV-PO-OK-0006", "payout.approved", codes.SevOK, http.StatusOK)
+	CodePayoutRejected  = codes.New("SV-PO-OK-0007", "payout.rejected", codes.SevOK, http.StatusOK)
+	CodePayoutList      = codes.New("SV-PO-OK-0008", "payout.list", codes.SevOK, http.StatusOK)
+	CodePayoutDetail    = codes.New("SV-PO-OK-0009", "payout.detail", codes.SevOK, http.StatusOK)
+	CodeBankList        = codes.New("SV-PO-OK-0010", "payout.bank_list", codes.SevOK, http.StatusOK)
+	CodeBalance         = codes.New("SV-PO-OK-0011", "payout.balance", codes.SevOK, http.StatusOK)
+
+	// validation
+	CodeValidation = codes.New("SV-PO-ERR-0001", "payout.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeBadAmount  = codes.New("SV-PO-ERR-0002", "payout.bad_amount", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+
+	// not found
+	CodeAccountNotFound = codes.New("SV-PO-ERR-0010", "payout.account_not_found", codes.SevNotFound, http.StatusNotFound)
+	CodePayoutNotFound  = codes.New("SV-PO-ERR-0011", "payout.not_found", codes.SevNotFound, http.StatusNotFound)
+
+	// business-rule conflicts
+	CodeUnverifiedAccount = codes.New("SV-PO-ERR-0020", "payout.account_unverified", codes.SevConflict, http.StatusConflict)
+	CodeInsufficientFunds = codes.New("SV-PO-ERR-0021", "payout.insufficient_funds", codes.SevConflict, http.StatusConflict)
+	CodeNotApprovable     = codes.New("SV-PO-ERR-0022", "payout.not_approvable", codes.SevConflict, http.StatusConflict)
+	CodeNameMismatch      = codes.New("SV-PO-ERR-0023", "payout.name_unresolved", codes.SevConflict, http.StatusConflict)
+
+	// provider / persistence
+	CodeProviderDown = codes.New("SV-PO-ERR-0030", "payout.provider_error", codes.SevServerFault, http.StatusBadGateway)
+	CodePersist      = codes.New("SV-PO-ERR-0040", "payout.persist", codes.SevServerFault, http.StatusInternalServerError)
+)
+
+func init() {
+	for k, v := range map[string]string{
+		"payout.account_added":       "Payout account added.",
+		"payout.account_list":        "OK",
+		"payout.account_default_set": "Default payout account updated.",
+		"payout.name_resolved":       "OK",
+		"payout.requested":           "Payout requested. It needs manager approval before it's sent.",
+		"payout.approved":            "Payout approved and queued for transfer.",
+		"payout.rejected":            "Payout rejected.",
+		"payout.list":                "OK",
+		"payout.detail":              "OK",
+		"payout.bank_list":           "OK",
+		"payout.balance":             "OK",
+		"payout.validation":          "Some fields need attention.",
+		"payout.bad_amount":          "The amount isn't valid.",
+		"payout.account_not_found":   "We couldn't find that payout account.",
+		"payout.not_found":           "We couldn't find that payout.",
+		"payout.account_unverified":  "Verify the account before paying out to it.",
+		"payout.insufficient_funds":  "You don't have enough available balance for that payout.",
+		"payout.not_approvable":      "That payout can't be approved — it isn't awaiting approval.",
+		"payout.name_unresolved":     "We couldn't verify that account. Check the bank and number.",
+		"payout.provider_error":      "The transfer provider is unavailable. Please try again.",
+		"payout.persist":             "Something went wrong with the payout.",
+	} {
+		messages.Register(messages.DefaultLocale, k, v)
+	}
+}
+
+func requiredMessageKeys() []string {
+	return []string{
+		"payout.account_added", "payout.account_list", "payout.account_default_set",
+		"payout.name_resolved", "payout.requested", "payout.approved", "payout.rejected",
+		"payout.list", "payout.detail", "payout.bank_list", "payout.balance",
+		"payout.validation", "payout.bad_amount", "payout.account_not_found", "payout.not_found",
+		"payout.account_unverified", "payout.insufficient_funds", "payout.not_approvable",
+		"payout.name_unresolved", "payout.provider_error", "payout.persist",
+	}
+}

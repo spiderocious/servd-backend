@@ -44,6 +44,11 @@ type PaymentProvider interface {
 	ChargeAuthorization(ctx context.Context, req AuthChargeReq) (ChargeResult, error) // recurring
 	Refund(ctx context.Context, req RefundReq) (RefundResult, error)
 	VerifyWebhook(ctx context.Context, raw []byte, headers map[string]string) (WebhookEvent, error)
+	// Payouts (RFC §6h). ResolveAccount is the name-enquiry shown before a manager approves;
+	// Transfer executes the payout; VerifyTransfer re-checks state for verify-before-retry.
+	ResolveAccount(ctx context.Context, q AccountQuery) (AccountName, error)
+	Transfer(ctx context.Context, req TransferReq) (TransferResult, error)
+	VerifyTransfer(ctx context.Context, providerRef string) (TransferResult, error)
 	Name() string
 }
 
@@ -78,6 +83,36 @@ type WebhookEvent struct {
 	ProviderID string
 	Amount    money.Money
 	Verified  bool
+}
+
+// AccountQuery is a name-enquiry request (RFC §6h): resolve bank+account → account holder name.
+type AccountQuery struct {
+	BankCode      string
+	AccountNumber string
+}
+type AccountName struct {
+	AccountName string
+	Resolved    bool
+}
+type TransferReq struct {
+	Reference     string // our idempotency key, echoed back by the provider
+	Amount        money.Money
+	BankCode      string
+	AccountNumber string
+	AccountName   string
+	Narration     string
+}
+type TransferResult struct {
+	ProviderRef string
+	Status      string // "processing" | "completed" | "failed"
+	ReceiptURL  string
+	FailReason  string
+}
+
+// Bank is one entry of the name-enquiry bank list (RFC: /ref/banks).
+type Bank struct {
+	Code string
+	Name string
 }
 
 // MenuVision extracts dishes from a photo of a paper menu (AI-Snap, RFC §9a.xiv).

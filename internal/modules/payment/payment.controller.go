@@ -1,0 +1,139 @@
+package payment
+
+import (
+	"io"
+	"net/http"
+
+	"servd/backend/internal/platform/codes"
+	"servd/backend/internal/platform/httpx"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+)
+
+type controller struct {
+	svc       controllerService
+	ru        *httpx.ResponseUtil
+	principal PrincipalFunc
+}
+
+// PrincipalFunc pulls (businessID, branchScope, userID) off the gin context.
+type PrincipalFunc func(c *gin.Context) (businessID, branchScope, userID string, ok bool)
+
+func newController(svc controllerService, ru *httpx.ResponseUtil, pf PrincipalFunc) *controller {
+	return &controller{svc: svc, ru: ru, principal: pf}
+}
+
+func (ct *controller) biz(c *gin.Context) (uuid.UUID, bool) {
+	bizS, _, _, authed := ct.principal(c)
+	if !authed {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return uuid.UUID{}, false
+	}
+	b, err := uuid.Parse(bizS)
+	if err != nil {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return uuid.UUID{}, false
+	}
+	return b, true
+}
+
+func (ct *controller) idParam(c *gin.Context, name string) (uuid.UUID, bool) {
+	id, err := uuid.Parse(c.Param(name))
+	if err != nil {
+		ct.ru.FailCode(c, codes.ReqValidation)
+		return uuid.UUID{}, false
+	}
+	return id, true
+}
+
+func (ct *controller) bindJSON(c *gin.Context, dst any) bool {
+	if err := c.ShouldBindJSON(dst); err != nil {
+		ct.ru.FailCode(c, codes.ReqMalformed)
+		return false
+	}
+	return true
+}
+
+func (ct *controller) initiate(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	var req InitiateChargeReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.InitiateCharge(c.Request.Context(), biz, req))
+}
+
+func (ct *controller) cash(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	var req RecordCashReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.RecordCash(c.Request.Context(), biz, req))
+}
+
+func (ct *controller) refund(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	var req RefundReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.Refund(c.Request.Context(), biz, req))
+}
+
+func (ct *controller) get(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	id, ok := ct.idParam(c, "id")
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.GetPayment(c.Request.Context(), biz, id))
+}
+
+func (ct *controller) listForOrder(c *gin.Context) {
+	if _, ok := ct.biz(c); !ok {
+		return
+	}
+	orderID, ok := ct.idParam(c, "orderId")
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ListForOrder(c.Request.Context(), orderID))
+}
+
+// webhook reads the RAW body (signature is over the raw bytes, RFC §6f.ii) and returns 200 fast.
+// Public + unauthenticated by design — never behind the payments kill-switch.
+func (ct *controller) webhook(provider string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		raw, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20)) // 1 MiB cap
+		if err != nil {
+			ct.ru.FailCode(c, codes.ReqMalformed)
+			return
+		}
+		headers := map[string]string{}
+		for k := range c.Request.Header {
+			headers[k] = c.Request.Header.Get(k)
+		}
+		res := ct.svc.HandleWebhook(c.Request.Context(), provider, raw, headers)
+		if !res.IsOk() {
+			// a bad signature is the one case we reject; everything else acks 200 so the provider
+			// stops retrying a payload we've recorded.
+			ct.ru.Fail(c, *res.Failure())
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
+}

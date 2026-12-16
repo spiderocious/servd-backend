@@ -1,0 +1,678 @@
+package order
+
+import (
+	"context"
+	"crypto/rand"
+	"fmt"
+	"strings"
+	"time"
+
+	"log/slog"
+
+	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/platform/codes"
+	"servd/backend/internal/platform/httpx"
+	"servd/backend/internal/platform/money"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+// autoAdvanceAfter is the window a just-placed order stays 'incoming' before the worker flips it to
+// 'preparing' (RFC §3d.iv). During it the register can still edit/void cleanly. The server is the
+// clock — the timer the guest sees is rendered from placed_at, never a device clock.
+const autoAdvanceAfter = 30 * time.Second
+
+// defaultPrepTargetMinutes is the kitchen's default promise when no per-item prep time is known.
+const defaultPrepTargetMinutes = 20
+
+type service struct {
+	repo     Repository
+	pricer   Pricer
+	taxer    Taxer
+	tokens   TokenResolver
+	currency money.Currency
+	log      *slog.Logger
+}
+
+// NewService composes the order service. currency is the platform default (NGN today); each order
+// freezes the business's own currency, but the fallback keeps every Money well-formed.
+func NewService(repo Repository, pricer Pricer, taxer Taxer, tokens TokenResolver, currency string, log *slog.Logger) *service {
+	c := money.Currency(currency)
+	if currency == "" {
+		c = money.NGN
+	}
+	return &service{repo: repo, pricer: pricer, taxer: taxer, tokens: tokens, currency: c, log: log}
+}
+
+func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
+func failFields[T any](c codes.Code, f map[string]string) httpx.ServiceResult[T] {
+	return httpx.Err[T](httpx.NewFailure(c).WithFields(f))
+}
+func persist[T any](what string, err error) httpx.ServiceResult[T] {
+	return httpx.Err[T](httpx.NewFailure(CodePersist).WithDiagnostic(what + ": " + err.Error()))
+}
+
+// ============================ PLACE ORDER (guest) ============================
+
+// PlaceOrder is POST /orders/:tableToken (RFC §10, §3d.ii). It is the heart of the module:
+//  1. resolve the table token → business/branch/table scope (bad token → 403, never 404);
+//  2. price EVERY line server-side against the live menu (the guest never sends a price) — a
+//     sold-out or off-menu line fails the whole order with the exact code;
+//  3. compute + freeze tax lines for the subtotal in this branch + order context;
+//  4. in ONE transaction: insert the order + its snapshotted lines + a kitchen ticket + a per-line
+//     tick row, then enqueue order.created on the same tx so SSE fires iff the order commits.
+//
+// Pay-after is the built path (dine-in default); pay_before is a clean seam for Phase 4.
+func (s *service) PlaceOrder(ctx context.Context, token string, req PlaceOrderReq) httpx.ServiceResult[OrderView] {
+	scope, ok := s.tokens.Resolve(ctx, strings.TrimSpace(token))
+	if !ok {
+		return fail[OrderView](CodeBadToken)
+	}
+	if len(req.Lines) == 0 {
+		return fail[OrderView](CodeEmptyOrder)
+	}
+
+	branch := scope.BranchID
+	// Price + snapshot every line. We accumulate the rows to insert so the whole order is one tx.
+	type pendingLine struct {
+		params db.CreateOrderLineParams
+	}
+	pending := make([]pendingLine, 0, len(req.Lines))
+	var subtotal int64
+
+	for i, l := range req.Lines {
+		if l.Qty < 1 {
+			return failFields[OrderView](CodeBadQty, map[string]string{fmt.Sprintf("lines.%d.qty", i): "must be at least 1"})
+		}
+		itemID, err := uuid.Parse(strings.TrimSpace(l.ItemID))
+		if err != nil {
+			return failFields[OrderView](CodeValidation, map[string]string{fmt.Sprintf("lines.%d.itemId", i): "invalid"})
+		}
+		var variationID *uuid.UUID
+		if l.VariationID != nil && strings.TrimSpace(*l.VariationID) != "" {
+			v, err := uuid.Parse(strings.TrimSpace(*l.VariationID))
+			if err != nil {
+				return failFields[OrderView](CodeValidation, map[string]string{fmt.Sprintf("lines.%d.variationId", i): "invalid"})
+			}
+			variationID = &v
+		}
+		sideIDs := make([]uuid.UUID, 0, len(l.SideIDs))
+		sideIDStrs := make([]string, 0, len(l.SideIDs))
+		for j, sid := range l.SideIDs {
+			sv, err := uuid.Parse(strings.TrimSpace(sid))
+			if err != nil {
+				return failFields[OrderView](CodeValidation, map[string]string{fmt.Sprintf("lines.%d.sideIds.%d", i, j): "invalid"})
+			}
+			sideIDs = append(sideIDs, sv)
+			sideIDStrs = append(sideIDStrs, sv.String())
+		}
+
+		priced, err := s.pricer.Price(ctx, scope.BusinessID, &branch, itemID, variationID, sideIDs)
+		if err != nil {
+			return persist[OrderView]("price line", err)
+		}
+		if !priced.Available {
+			switch priced.Reason {
+			case "variation":
+				return fail[OrderView](CodeVariationBad)
+			case "side":
+				return fail[OrderView](CodeSideBad)
+			case "item":
+				// distinguish "not on this menu" from "sold out": empty name ⇒ unknown item.
+				if priced.ItemName == "" {
+					return fail[OrderView](CodeItemNotOnMenu)
+				}
+				return fail[OrderView](CodeItemUnavailable)
+			default:
+				return fail[OrderView](CodeItemUnavailable)
+			}
+		}
+
+		lineTotal := priced.UnitPriceMinor * int64(l.Qty)
+		subtotal += lineTotal
+		pending = append(pending, pendingLine{params: db.CreateOrderLineParams{
+			ItemID:                 itemID,
+			ItemNameSnapshot:       priced.ItemName,
+			VariationID:            optUUID(variationID),
+			VariationLabelSnapshot: priced.VariationLabel,
+			SideIds:                sideIDStrs,
+			SideLabelsSnapshot:     nonNilStrings(priced.SideLabels),
+			Qty:                    l.Qty,
+			UnitPriceMinor:         priced.UnitPriceMinor,
+			LineTotalMinor:         lineTotal,
+			Note:                   l.Note,
+		}})
+	}
+
+	// Freeze tax for the subtotal. A dine-in table session is the default context.
+	taxRes, err := s.taxer.Compute(ctx, scope.BusinessID, &branch, subtotal, string(s.currency), "dine_in")
+	if err != nil {
+		return persist[OrderView]("compute tax", err)
+	}
+	total := subtotal + taxRes.TaxTotalMinor
+
+	// Attach to the table's open session if there is one (batch settle later).
+	var sessionID pgtype.UUID
+	if sess, found, err := s.repo.GetOpenSessionForTable(ctx, scope.TableID); err == nil && found {
+		sessionID = pgtype.UUID{Bytes: sess.ID, Valid: true}
+	}
+
+	ref := newOrderRef()
+	var out OrderView
+	txErr := s.repo.Tx(ctx, func(r Repository) error {
+		order, err := r.CreateOrder(ctx, db.CreateOrderParams{
+			Ref:                ref,
+			BusinessID:         scope.BusinessID,
+			BranchID:           branch,
+			TableID:            pgtype.UUID{Bytes: scope.TableID, Valid: true},
+			SessionID:          sessionID,
+			Status:             StatusIncoming,
+			Currency:           string(s.currency),
+			SubtotalMinor:      subtotal,
+			DiscountMinor:      0,
+			ServiceChargeMinor: 0,
+			TaxTotalMinor:      taxRes.TaxTotalMinor,
+			TotalMinor:         total,
+			TaxLines:           taxRes.RawLines,
+			PaymentState:       PayUnpaid,
+			PaymentMode:        ModePayAfter,
+			PrepTargetMinutes:  defaultPrepTargetMinutes,
+			Note:               req.Note,
+		})
+		if err != nil {
+			return err
+		}
+
+		lines := make([]db.OrderLine, 0, len(pending))
+		for _, p := range pending {
+			p.params.OrderID = order.ID
+			ln, err := r.CreateOrderLine(ctx, p.params)
+			if err != nil {
+				return err
+			}
+			lines = append(lines, ln)
+		}
+
+		// One kitchen ticket per order (RFC §3d.v), with a per-line tick row.
+		ticket, err := r.CreateTicket(ctx, order.ID, scope.BusinessID, branch, nil)
+		if err != nil {
+			return err
+		}
+		for _, ln := range lines {
+			if err := r.CreateTicketLineState(ctx, ticket.ID, ln.ID); err != nil {
+				return err
+			}
+		}
+
+		// SSE: light up register + kitchen + guest tracker. Enqueued on the same tx.
+		bizID, brID := scope.BusinessID, branch
+		if err := r.Enqueue(ctx, EventOrderCreated, &bizID, &brID, orderCreatedPayload{
+			OrderID: order.ID.String(), Ref: order.Ref, BranchID: branch.String(),
+			TableID: scope.TableID.String(), Status: order.Status,
+			TotalMinor: order.TotalMinor, Currency: order.Currency, LineCount: len(lines),
+		}); err != nil {
+			return err
+		}
+		out = toOrderView(order, lines)
+		return nil
+	})
+	if txErr != nil {
+		return persist[OrderView]("place order", txErr)
+	}
+	return httpx.Ok(out, CodeOrderPlaced)
+}
+
+// ============================ TRACK / READ ============================
+
+// TrackOrder is GET /orders/:ref/track (RFC §10) — the guest tracker. Public by ref (the ref is the
+// unguessable handle the guest holds); staff-only fields are dropped by the view.
+func (s *service) TrackOrder(ctx context.Context, ref string) httpx.ServiceResult[OrderTrackView] {
+	o, found, err := s.repo.GetOrderByRef(ctx, strings.TrimSpace(ref))
+	if err != nil {
+		return persist[OrderTrackView]("get order by ref", err)
+	}
+	if !found {
+		return fail[OrderTrackView](CodeOrderNotFound)
+	}
+	lines, err := s.repo.ListOrderLines(ctx, o.ID)
+	if err != nil {
+		return persist[OrderTrackView]("list lines", err)
+	}
+	return httpx.Ok(toTrackView(o, lines), CodeOrderTrack)
+}
+
+// GetOrder is GET /orders/:id (staff, tenant-scoped). Cross-tenant ⇒ 404 via the scoped query —
+// but the module's rule is cross-tenant is a not-found to the caller, which is what the scoped
+// GetOrder yields (RFC §6 tenant scoping).
+func (s *service) GetOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView] {
+	o, found, err := s.repo.GetOrder(ctx, businessID, orderID)
+	if err != nil {
+		return persist[OrderView]("get order", err)
+	}
+	if !found {
+		return fail[OrderView](CodeOrderNotFound)
+	}
+	lines, err := s.repo.ListOrderLines(ctx, o.ID)
+	if err != nil {
+		return persist[OrderView]("list lines", err)
+	}
+	return httpx.Ok(toOrderView(o, lines), CodeOrderDetail)
+}
+
+// ListOrders is the register board (GET /branches/:id/orders?status=). Empty status ⇒ all live.
+func (s *service) ListOrders(ctx context.Context, branchID uuid.UUID, status string) httpx.ServiceResult[[]OrderView] {
+	var st *string
+	if s := strings.TrimSpace(status); s != "" {
+		st = &s
+	}
+	rows, err := s.repo.ListOrdersForBranch(ctx, branchID, st, 200)
+	if err != nil {
+		return persist[[]OrderView]("list orders", err)
+	}
+	out := make([]OrderView, 0, len(rows))
+	for _, o := range rows {
+		lines, err := s.repo.ListOrderLines(ctx, o.ID)
+		if err != nil {
+			return persist[[]OrderView]("list lines", err)
+		}
+		out = append(out, toOrderView(o, lines))
+	}
+	return httpx.Ok(out, CodeOrderList)
+}
+
+// ============================ LIFECYCLE ============================
+
+// ServeOrder marks a ready order served (RFC §3d.iv). Only ready→served is legal; a voided or
+// already-served order is a conflict with the exact code.
+func (s *service) ServeOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView] {
+	o, found, err := s.repo.GetOrder(ctx, businessID, orderID)
+	if err != nil {
+		return persist[OrderView]("get order", err)
+	}
+	if !found {
+		return fail[OrderView](CodeOrderNotFound)
+	}
+	switch o.Status {
+	case StatusServed:
+		return fail[OrderView](CodeAlreadyServed)
+	case StatusVoided:
+		return fail[OrderView](CodeAlreadyVoided)
+	case StatusReady:
+		// ok
+	default:
+		return fail[OrderView](CodeServeNotReady)
+	}
+	now := time.Now().UTC()
+	updated, err := s.repo.SetOrderStatus(ctx, db.SetOrderStatusParams{
+		Status: StatusServed, ServedAt: &now, ID: o.ID, BusinessID: businessID,
+	})
+	if err != nil {
+		return persist[OrderView]("serve order", err)
+	}
+	s.emitStatus(ctx, updated, "")
+	return s.orderViewOf(ctx, updated, CodeOrderServed)
+}
+
+// VoidOrder voids a non-terminal order (RFC §3d.iv). Legal from incoming/preparing/ready; a served
+// or already-voided order is a conflict.
+func (s *service) VoidOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView] {
+	o, found, err := s.repo.GetOrder(ctx, businessID, orderID)
+	if err != nil {
+		return persist[OrderView]("get order", err)
+	}
+	if !found {
+		return fail[OrderView](CodeOrderNotFound)
+	}
+	switch o.Status {
+	case StatusServed:
+		return fail[OrderView](CodeAlreadyServed)
+	case StatusVoided:
+		return fail[OrderView](CodeAlreadyVoided)
+	}
+	now := time.Now().UTC()
+	updated, err := s.repo.SetOrderStatus(ctx, db.SetOrderStatusParams{
+		Status: StatusVoided, VoidedAt: &now, ID: o.ID, BusinessID: businessID,
+	})
+	if err != nil {
+		return persist[OrderView]("void order", err)
+	}
+	s.emitStatus(ctx, updated, "")
+	return s.orderViewOf(ctx, updated, CodeOrderVoided)
+}
+
+// BumpPrep extends the prep target from the kitchen ("+5 min", RFC §3d.v). addMinutes defaults to 5.
+func (s *service) BumpPrep(ctx context.Context, businessID, orderID uuid.UUID, addMinutes int32) httpx.ServiceResult[OrderView] {
+	if addMinutes <= 0 {
+		addMinutes = 5
+	}
+	o, found, err := s.repo.GetOrder(ctx, businessID, orderID)
+	if err != nil {
+		return persist[OrderView]("get order", err)
+	}
+	if !found {
+		return fail[OrderView](CodeOrderNotFound)
+	}
+	if o.Status == StatusServed || o.Status == StatusVoided {
+		return fail[OrderView](CodeBadTransition)
+	}
+	updated, err := s.repo.BumpPrepTarget(ctx, businessID, orderID, addMinutes)
+	if err != nil {
+		return persist[OrderView]("bump prep", err)
+	}
+	s.emitStatus(ctx, updated, "")
+	return s.orderViewOf(ctx, updated, CodePrepBumped)
+}
+
+// AutoAdvanceDue is the worker tick (RFC §3d.iv): flip every order still incoming past the 30s
+// window to preparing, emitting order.status_changed{reason:"auto"} for each. The worker's own tx
+// per order keeps a slow SSE emit from blocking the rest. Returns the count advanced.
+func (s *service) AutoAdvanceDue(ctx context.Context) (int, error) {
+	cands, err := s.repo.AutoAdvanceCandidates(ctx, autoAdvanceAfter)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	now := time.Now().UTC()
+	for _, c := range cands {
+		err := s.repo.Tx(ctx, func(r Repository) error {
+			updated, err := r.SetOrderStatus(ctx, db.SetOrderStatusParams{
+				Status: StatusPreparing, StartedAt: &now, ID: c.ID, BusinessID: c.BusinessID,
+			})
+			if err != nil {
+				return err
+			}
+			bizID, brID := c.BusinessID, c.BranchID
+			return r.Enqueue(ctx, EventOrderStatusChanged, &bizID, &brID, orderStatusPayload{
+				OrderID: updated.ID.String(), Ref: updated.Ref, BranchID: brID.String(),
+				Status: updated.Status, Reason: "auto",
+			})
+		})
+		if err != nil {
+			if s.log != nil {
+				s.log.Error("order.auto_advance failed", "order", c.ID.String(), "err", err.Error())
+			}
+			continue
+		}
+		n++
+	}
+	return n, nil
+}
+
+// LookupForPayment returns the payment-relevant facts about an order (RFC §6b). The payment module
+// calls this through a narrow seam to price a charge + guard an already-paid order.
+func (s *service) LookupForPayment(ctx context.Context, businessID, orderID uuid.UUID) (PaymentLookup, bool, error) {
+	o, found, err := s.repo.GetOrder(ctx, businessID, orderID)
+	if err != nil || !found {
+		return PaymentLookup{}, found, err
+	}
+	return PaymentLookup{
+		ID: o.ID, BusinessID: o.BusinessID, BranchID: o.BranchID,
+		TotalMinor: o.TotalMinor, Currency: o.Currency, PaymentState: o.PaymentState,
+	}, true, nil
+}
+
+// ============================ KITCHEN TICKETS ============================
+
+// ListTickets is the kitchen display (GET /branches/:id/tickets): active tickets only (not ready).
+func (s *service) ListTickets(ctx context.Context, branchID uuid.UUID) httpx.ServiceResult[[]TicketView] {
+	rows, err := s.repo.ListTicketsForBranch(ctx, branchID)
+	if err != nil {
+		return persist[[]TicketView]("list tickets", err)
+	}
+	out := make([]TicketView, 0, len(rows))
+	for _, t := range rows {
+		v, err := s.ticketView(ctx, t)
+		if err != nil {
+			return persist[[]TicketView]("compose ticket", err)
+		}
+		out = append(out, v)
+	}
+	return httpx.Ok(out, CodeTicketList)
+}
+
+func (s *service) GetTicket(ctx context.Context, businessID, ticketID uuid.UUID) httpx.ServiceResult[TicketView] {
+	t, found, err := s.repo.GetTicket(ctx, businessID, ticketID)
+	if err != nil {
+		return persist[TicketView]("get ticket", err)
+	}
+	if !found {
+		return fail[TicketView](CodeTicketNotFound)
+	}
+	v, err := s.ticketView(ctx, t)
+	if err != nil {
+		return persist[TicketView]("compose ticket", err)
+	}
+	return httpx.Ok(v, CodeTicketDetail)
+}
+
+// StartTicket moves new→preparing and advances its order incoming/—→preparing too (the kitchen
+// pulling a ticket is the human signal the 30s timer anticipates).
+func (s *service) StartTicket(ctx context.Context, businessID, ticketID uuid.UUID) httpx.ServiceResult[TicketView] {
+	return s.transitionTicket(ctx, businessID, ticketID, TicketPreparing, CodeTicketStarted)
+}
+
+// ReadyTicket moves a ticket →ready and its order →ready (the dish is up).
+func (s *service) ReadyTicket(ctx context.Context, businessID, ticketID uuid.UUID) httpx.ServiceResult[TicketView] {
+	return s.transitionTicket(ctx, businessID, ticketID, TicketReady, CodeTicketReady)
+}
+
+func (s *service) transitionTicket(ctx context.Context, businessID, ticketID uuid.UUID, target string, okCode codes.Code) httpx.ServiceResult[TicketView] {
+	t, found, err := s.repo.GetTicket(ctx, businessID, ticketID)
+	if err != nil {
+		return persist[TicketView]("get ticket", err)
+	}
+	if !found {
+		return fail[TicketView](CodeTicketNotFound)
+	}
+	// legal: new→preparing→ready, monotone. A backwards move is a conflict.
+	if !ticketCanAdvance(t.Status, target) {
+		return fail[TicketView](CodeBadTransition)
+	}
+	var out TicketView
+	txErr := s.repo.Tx(ctx, func(r Repository) error {
+		updated, err := r.SetTicketStatus(ctx, businessID, ticketID, target, target == TicketPreparing, target == TicketReady)
+		if err != nil {
+			return err
+		}
+		// cascade order status
+		orderStatus := StatusPreparing
+		var readyAt *time.Time
+		if target == TicketReady {
+			orderStatus = StatusReady
+			now := time.Now().UTC()
+			readyAt = &now
+		}
+		o, found, err := r.GetOrder(ctx, businessID, updated.OrderID)
+		if err != nil {
+			return err
+		}
+		if found && o.Status != StatusVoided && o.Status != StatusServed {
+			now := time.Now().UTC()
+			startedAt := &now
+			if orderStatus == StatusReady {
+				startedAt = nil // COALESCE keeps the original start
+			}
+			o, err = r.SetOrderStatus(ctx, db.SetOrderStatusParams{
+				Status: orderStatus, StartedAt: startedAt, ReadyAt: readyAt, ID: o.ID, BusinessID: businessID,
+			})
+			if err != nil {
+				return err
+			}
+			bizID, brID := businessID, o.BranchID
+			if err := r.Enqueue(ctx, EventOrderStatusChanged, &bizID, &brID, orderStatusPayload{
+				OrderID: o.ID.String(), Ref: o.Ref, BranchID: brID.String(), Status: o.Status,
+			}); err != nil {
+				return err
+			}
+		}
+		bizID, brID := businessID, updated.BranchID
+		if err := r.Enqueue(ctx, EventTicketUpdated, &bizID, &brID, ticketPayload{
+			TicketID: updated.ID.String(), OrderID: updated.OrderID.String(), OrderRef: o.Ref,
+			BranchID: brID.String(), Status: updated.Status,
+		}); err != nil {
+			return err
+		}
+		v, err := s.ticketViewTx(ctx, r, updated)
+		if err != nil {
+			return err
+		}
+		out = v
+		return nil
+	})
+	if txErr != nil {
+		return persist[TicketView]("transition ticket", txErr)
+	}
+	return httpx.Ok(out, okCode)
+}
+
+// SetLineDone ticks/unticks one kitchen line (RFC §3d.v). Emits ticket.updated so the badge counts
+// refresh. It does not by itself mark the ticket ready — the kitchen taps Ready for that.
+func (s *service) SetLineDone(ctx context.Context, businessID, ticketID, orderLineID uuid.UUID, done bool) httpx.ServiceResult[TicketView] {
+	t, found, err := s.repo.GetTicket(ctx, businessID, ticketID)
+	if err != nil {
+		return persist[TicketView]("get ticket", err)
+	}
+	if !found {
+		return fail[TicketView](CodeTicketNotFound)
+	}
+	var out TicketView
+	txErr := s.repo.Tx(ctx, func(r Repository) error {
+		if err := r.SetTicketLineDone(ctx, ticketID, orderLineID, done); err != nil {
+			return err
+		}
+		bizID, brID := businessID, t.BranchID
+		if err := r.Enqueue(ctx, EventTicketUpdated, &bizID, &brID, ticketPayload{
+			TicketID: t.ID.String(), OrderID: t.OrderID.String(), BranchID: brID.String(), Status: t.Status,
+		}); err != nil {
+			return err
+		}
+		v, err := s.ticketViewTx(ctx, r, t)
+		if err != nil {
+			return err
+		}
+		out = v
+		return nil
+	})
+	if txErr != nil {
+		return persist[TicketView]("set line done", txErr)
+	}
+	return httpx.Ok(out, CodeLineDone)
+}
+
+// ============================ TABLE SESSIONS ============================
+
+func (s *service) OpenSession(ctx context.Context, businessID, branchID uuid.UUID, req OpenSessionReq) httpx.ServiceResult[SessionView] {
+	tableID, err := uuid.Parse(strings.TrimSpace(req.TableID))
+	if err != nil {
+		return failFields[SessionView](CodeValidation, map[string]string{"tableId": "invalid"})
+	}
+	// reuse an already-open session for the table rather than stacking a second one.
+	if existing, found, err := s.repo.GetOpenSessionForTable(ctx, tableID); err == nil && found {
+		return httpx.Ok(toSessionView(existing), CodeSessionOpened)
+	}
+	sess, err := s.repo.OpenTableSession(ctx, businessID, branchID, tableID, req.SeatedCount)
+	if err != nil {
+		return persist[SessionView]("open session", err)
+	}
+	return httpx.Ok(toSessionView(sess), CodeSessionOpened)
+}
+
+func (s *service) GetSession(ctx context.Context, businessID, sessionID uuid.UUID) httpx.ServiceResult[SessionView] {
+	sess, found, err := s.repo.GetTableSession(ctx, businessID, sessionID)
+	if err != nil {
+		return persist[SessionView]("get session", err)
+	}
+	if !found {
+		return fail[SessionView](CodeSessionNotFound)
+	}
+	return httpx.Ok(toSessionView(sess), CodeSessionDetail)
+}
+
+func (s *service) CloseSession(ctx context.Context, businessID, sessionID uuid.UUID) httpx.ServiceResult[SessionView] {
+	sess, found, err := s.repo.GetTableSession(ctx, businessID, sessionID)
+	if err != nil {
+		return persist[SessionView]("get session", err)
+	}
+	if !found {
+		return fail[SessionView](CodeSessionNotFound)
+	}
+	if sess.ClosedAt != nil {
+		return fail[SessionView](CodeSessionClosedErr)
+	}
+	closed, err := s.repo.CloseTableSession(ctx, businessID, sessionID)
+	if err != nil {
+		return persist[SessionView]("close session", err)
+	}
+	return httpx.Ok(toSessionView(closed), CodeSessionClosed)
+}
+
+// ============================ helpers ============================
+
+func (s *service) orderViewOf(ctx context.Context, o db.Order, okCode codes.Code) httpx.ServiceResult[OrderView] {
+	lines, err := s.repo.ListOrderLines(ctx, o.ID)
+	if err != nil {
+		return persist[OrderView]("list lines", err)
+	}
+	return httpx.Ok(toOrderView(o, lines), okCode)
+}
+
+func (s *service) emitStatus(ctx context.Context, o db.Order, reason string) {
+	// best-effort SSE on a lifecycle change outside a place/transition tx. Enqueue needs a tx, so
+	// wrap a tiny one; a failure here must not fail the caller's already-committed status change.
+	err := s.repo.Tx(ctx, func(r Repository) error {
+		bizID, brID := o.BusinessID, o.BranchID
+		return r.Enqueue(ctx, EventOrderStatusChanged, &bizID, &brID, orderStatusPayload{
+			OrderID: o.ID.String(), Ref: o.Ref, BranchID: brID.String(), Status: o.Status, Reason: reason,
+		})
+	})
+	if err != nil && s.log != nil {
+		s.log.Error("order.emit_status failed", "order", o.ID.String(), "err", err.Error())
+	}
+}
+
+func (s *service) ticketView(ctx context.Context, t db.Ticket) (TicketView, error) {
+	return s.ticketViewTx(ctx, s.repo, t)
+}
+
+func (s *service) ticketViewTx(ctx context.Context, r Repository, t db.Ticket) (TicketView, error) {
+	o, found, err := r.GetOrder(ctx, t.BusinessID, t.OrderID)
+	if err != nil {
+		return TicketView{}, err
+	}
+	if !found {
+		return TicketView{}, fmt.Errorf("ticket %s references missing order", t.ID)
+	}
+	lines, err := r.ListOrderLines(ctx, t.OrderID)
+	if err != nil {
+		return TicketView{}, err
+	}
+	states, err := r.ListTicketLineStates(ctx, t.ID)
+	if err != nil {
+		return TicketView{}, err
+	}
+	stateMap := make(map[uuid.UUID]bool, len(states))
+	for _, st := range states {
+		stateMap[st.OrderLineID] = st.Done
+	}
+	return toTicketView(t, o, lines, stateMap), nil
+}
+
+// ticketCanAdvance enforces the monotone new→preparing→ready machine.
+func ticketCanAdvance(from, to string) bool {
+	rank := map[string]int{TicketNew: 0, TicketPreparing: 1, TicketReady: 2}
+	return rank[to] > rank[from]
+}
+
+// newOrderRef mints a short, human-readable, unguessable order ref (RFC §3d.i). Collisions are
+// astronomically unlikely at a single restaurant's volume; the DB's unique index is the backstop.
+func newOrderRef() string {
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // no 0/O/1/I
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	out := make([]byte, 6)
+	for i := range b {
+		out[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return "SV-" + string(out)
+}

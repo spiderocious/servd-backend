@@ -1,0 +1,118 @@
+package order
+
+import (
+	"context"
+	"log/slog"
+
+	"servd/backend/internal/platform/httpx"
+	"servd/backend/internal/platform/messages"
+
+	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Deps are injected by the composition root. The order module depends on narrow seams, never on
+// identity/menu/tax directly: Pricer (price+snapshot a line), Taxer (freeze tax), Tokens (guest
+// scope). The permission middlewares gate staff routes; the guest limiter protects the public
+// order + track paths from a hostile QR scanner.
+type Deps struct {
+	Pool      *pgxpool.Pool
+	RU        *httpx.ResponseUtil
+	Currency  string
+	Log       *slog.Logger
+	Pricer    Pricer
+	Taxer     Taxer
+	Tokens    TokenResolver
+	Principal PrincipalFunc
+	Auth      gin.HandlerFunc
+
+	// permission gates (RFC §3d.v RBAC)
+	RequireTakeOrders   gin.HandlerFunc // take-orders  — read/list orders + sessions, kitchen
+	RequireMarkServed   gin.HandlerFunc // mark-served  — serve an order
+	RequireCancel       gin.HandlerFunc // cancel-orders — void an order
+	RequireManageTables gin.HandlerFunc // manage-tables — open/close table sessions
+
+	GuestLimiter gin.HandlerFunc // per-IP rate limit for the public guest order + track
+}
+
+// Module is the assembled order feature. Its Service is the worker's auto-advance seam.
+type Module struct {
+	Service    Service
+	controller *controller
+	repo       Repository
+
+	auth                gin.HandlerFunc
+	requireTakeOrders   gin.HandlerFunc
+	requireMarkServed   gin.HandlerFunc
+	requireCancel       gin.HandlerFunc
+	requireManageTables gin.HandlerFunc
+	guestLimiter        gin.HandlerFunc
+}
+
+func New(d Deps) *Module {
+	repo := NewRepo(d.Pool)
+	svc := NewService(repo, d.Pricer, d.Taxer, d.Tokens, d.Currency, d.Log)
+	return &Module{
+		Service:             svc,
+		controller:          newController(svc, d.RU, d.Principal),
+		repo:                repo,
+		auth:                d.Auth,
+		requireTakeOrders:   d.RequireTakeOrders,
+		requireMarkServed:   d.RequireMarkServed,
+		requireCancel:       d.RequireCancel,
+		requireManageTables: d.RequireManageTables,
+		guestLimiter:        d.GuestLimiter,
+	}
+}
+
+func (m *Module) Init(ctx context.Context) error {
+	return messages.MustHave(requiredMessageKeys()...)
+}
+
+// Register mounts the order + ticket + table-session routes (RFC §10).
+func (m *Module) Register(r *gin.RouterGroup) {
+	// ---- guest (public, rate-limited) ----
+	guest := r.Group("/orders")
+	if m.guestLimiter != nil {
+		guest.Use(m.guestLimiter)
+	}
+	guest.POST("/:tableToken", m.controller.place)   // place an order for a table token
+	guest.GET("/ref/:ref/track", m.controller.track) // guest tracker by order ref
+
+	// ---- staff: orders ----
+	staff := r.Group("/staff/orders")
+	staff.Use(m.auth)
+	{
+		staff.GET("/:id", m.requireTakeOrders, m.controller.getOrder)
+		staff.POST("/:id/serve", m.requireMarkServed, m.controller.serve)
+		staff.POST("/:id/void", m.requireCancel, m.controller.void)
+		staff.POST("/:id/bump-prep", m.requireTakeOrders, m.controller.bumpPrep)
+	}
+
+	// ---- staff: per-branch boards ----
+	branch := r.Group("/staff/branches/:branchId")
+	branch.Use(m.auth)
+	{
+		branch.GET("/orders", m.requireTakeOrders, m.controller.listOrders)   // register board
+		branch.GET("/tickets", m.requireTakeOrders, m.controller.listTickets) // kitchen display
+		branch.POST("/sessions", m.requireManageTables, m.controller.openSession)
+	}
+
+	// ---- staff: kitchen tickets ----
+	tickets := r.Group("/staff/tickets")
+	tickets.Use(m.auth, m.requireTakeOrders)
+	{
+		tickets.GET("/:ticketId", m.controller.getTicket)
+		tickets.POST("/:ticketId/start", m.controller.startTicket)
+		tickets.POST("/:ticketId/ready", m.controller.readyTicket)
+		tickets.POST("/:ticketId/lines/:lineId/done", m.controller.lineDone)
+	}
+
+	// ---- staff: table sessions ----
+	sessions := r.Group("/staff/sessions")
+	sessions.Use(m.auth, m.requireManageTables)
+	{
+		sessions.GET("/:sessionId", m.controller.getSession)
+		sessions.POST("/:sessionId/close", m.controller.closeSession)
+	}
+}

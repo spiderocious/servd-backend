@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"log/slog"
 	"net/http"
 
 	"servd/backend/internal/platform/codes"
@@ -27,6 +28,7 @@ type Envelope struct {
 // Changing the wire shape is a one-file change.
 type ResponseUtil struct {
 	locale string
+	log    *slog.Logger // optional; when set, failure Diagnostics are logged (never sent to clients)
 }
 
 func NewResponseUtil(locale string) *ResponseUtil {
@@ -34,6 +36,13 @@ func NewResponseUtil(locale string) *ResponseUtil {
 		locale = messages.DefaultLocale
 	}
 	return &ResponseUtil{locale: locale}
+}
+
+// WithLogger attaches a base logger so failures that carry an internal Diagnostic get logged with
+// their trace_id and SV-code. The diagnostic is operator-only — it is NEVER put in the envelope.
+func (ru *ResponseUtil) WithLogger(log *slog.Logger) *ResponseUtil {
+	ru.log = log
+	return ru
 }
 
 // OK renders a success envelope with the given success code and data.
@@ -56,6 +65,12 @@ func (ru *ResponseUtil) Fail(c *gin.Context, f Failure) {
 	status := f.Code.HTTPStatus
 	if status == 0 {
 		status = http.StatusInternalServerError
+	}
+	// Log the internal diagnostic (operator-only) so a server-fault never vanishes silently. The
+	// diagnostic is deliberately omitted from the envelope below — clients only ever see the code.
+	if ru.log != nil && f.Diagnostic != "" {
+		logging.FromContext(c.Request.Context(), ru.log).Error("request failed",
+			"code", f.Code.Identity, "severity", string(f.Code.Severity), "diagnostic", f.Diagnostic)
 	}
 	c.JSON(status, Envelope{
 		OK:       false,

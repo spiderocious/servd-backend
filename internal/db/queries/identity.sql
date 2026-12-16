@@ -98,6 +98,9 @@ RETURNING *;
 -- name: ListDevices :many
 SELECT * FROM devices WHERE branch_id = $1 ORDER BY kind, label;
 
+-- name: GetDevice :one
+SELECT * FROM devices WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
+
 -- name: SetDeviceLocked :exec
 UPDATE devices SET locked = $2, last_seen_at = now() WHERE id = $1;
 

@@ -1,0 +1,541 @@
+package menu
+
+import (
+	"context"
+	"strings"
+
+	"servd/backend/internal/platform/codes"
+	"servd/backend/internal/platform/httpx"
+	"servd/backend/internal/platform/money"
+
+	"github.com/google/uuid"
+)
+
+// GuestScope is the subset of identity's table-token resolution the menu module needs. The
+// composition root adapts identity.Service.ResolveTableToken to this seam (one-way dependency).
+type GuestScope struct {
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+	TableID    uuid.UUID
+}
+
+// TokenResolver resolves a guest's table token to its scope. ok=false means a bad/inactive token.
+type TokenResolver interface {
+	Resolve(ctx context.Context, token string) (GuestScope, bool)
+}
+
+// BusinessInfo gives the menu module the display name + currency for the guest header. Adapted from
+// the business module's Service seam.
+type BusinessInfo interface {
+	NameAndCurrency(ctx context.Context, businessID uuid.UUID) (name string, currency string, ok bool)
+}
+
+// service composes the guest menu, drives owner authoring, and is the pricing seam for orders.
+type service struct {
+	repo     Repository
+	tokens   TokenResolver
+	biz      BusinessInfo
+	currency money.Currency
+}
+
+func NewService(repo Repository, tokens TokenResolver, biz BusinessInfo, currency string) *service {
+	c := money.Currency(currency)
+	if currency == "" {
+		c = money.NGN
+	}
+	return &service{repo: repo, tokens: tokens, biz: biz, currency: c}
+}
+
+func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
+func failFields[T any](c codes.Code, f map[string]string) httpx.ServiceResult[T] {
+	return httpx.Err[T](httpx.NewFailure(c).WithFields(f))
+}
+func persist[T any](what string, err error) httpx.ServiceResult[T] {
+	return httpx.Err[T](httpx.NewFailure(CodePersist).WithDiagnostic(what + ": " + err.Error()))
+}
+
+// availabilityKey indexes the overlay by (kind, targetID).
+type availKey struct {
+	kind string
+	id   uuid.UUID
+}
+
+// ============================ GUEST READ ============================
+
+// GuestMenuByToken is GET /menu/:tableToken (RFC §10, §3c): resolve the token → scope, pick the
+// live menu group for the branch (table-assigned if any), then compose categories/items with the
+// variation/side sets and apply the availability overlay (sold-out marks). The currency comes from
+// the business so every price is a well-formed Money.
+func (s *service) GuestMenuByToken(ctx context.Context, token string) httpx.ServiceResult[GuestMenuView] {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return fail[GuestMenuView](CodeBadToken)
+	}
+	scope, ok := s.tokens.Resolve(ctx, token)
+	if !ok {
+		return fail[GuestMenuView](CodeBadToken)
+	}
+	cur := s.currency
+	bizName := ""
+	if s.biz != nil {
+		if n, c, ok := s.biz.NameAndCurrency(ctx, scope.BusinessID); ok {
+			bizName = n
+			if c != "" {
+				cur = money.Currency(c)
+			}
+		}
+	}
+
+	group, ok, err := s.pickLiveGroup(ctx, scope)
+	if err != nil {
+		return persist[GuestMenuView]("pick live group", err)
+	}
+	if !ok {
+		return fail[GuestMenuView](CodeNoLiveMenu)
+	}
+
+	// availability overlay for this branch scope
+	overlay, err := s.overlay(ctx, scope.BusinessID, &scope.BranchID)
+	if err != nil {
+		return persist[GuestMenuView]("availability", err)
+	}
+
+	cats, err := s.repo.ListVisibleCategories(ctx, group.ID)
+	if err != nil {
+		return persist[GuestMenuView]("categories", err)
+	}
+	items, err := s.repo.ListItemsForGuest(ctx, group.ID)
+	if err != nil {
+		return persist[GuestMenuView]("items", err)
+	}
+	variations, err := s.repo.ListVariationsForGroup(ctx, group.ID)
+	if err != nil {
+		return persist[GuestMenuView]("variations", err)
+	}
+	sides, err := s.repo.ListSidesForGroup(ctx, group.ID)
+	if err != nil {
+		return persist[GuestMenuView]("sides", err)
+	}
+
+	// index variations by set, sides by set
+	varsBySet := map[uuid.UUID][]VariationRow{}
+	for _, v := range variations {
+		varsBySet[v.VariationSetID] = append(varsBySet[v.VariationSetID], v)
+	}
+	sidesBySet := map[uuid.UUID][]SideRow{}
+	for _, sd := range sides {
+		sidesBySet[sd.SideSetID] = append(sidesBySet[sd.SideSetID], sd)
+	}
+	itemsByCat := map[uuid.UUID][]ItemRow{}
+	for _, it := range items {
+		itemsByCat[it.CategoryID] = append(itemsByCat[it.CategoryID], it)
+	}
+
+	view := GuestMenuView{
+		Business:  GuestBusiness{ID: scope.BusinessID.String(), Name: bizName},
+		MenuGroup: GuestGroup{ID: group.ID.String(), Name: group.Name, Color: group.Color},
+		Currency:  string(cur),
+	}
+	for _, c := range cats {
+		gc := GuestCategory{ID: c.ID.String(), Name: c.Name}
+		for _, it := range itemsByCat[c.ID] {
+			gc.Items = append(gc.Items, s.toGuestItem(it, cur, overlay, varsBySet, sidesBySet))
+		}
+		// show a category even if empty? No — guests shouldn't see empty tabs.
+		if len(gc.Items) > 0 {
+			view.Categories = append(view.Categories, gc)
+		}
+	}
+	return httpx.Ok(view, CodeGuestMenu)
+}
+
+// pickLiveGroup chooses the guest's active menu group: if the table has assigned groups, the first
+// live one among them; otherwise the first live group for the branch (lowest z_order).
+func (s *service) pickLiveGroup(ctx context.Context, scope GuestScope) (MenuGroupRow, bool, error) {
+	live, err := s.repo.LiveGroupsForBranch(ctx, scope.BusinessID, &scope.BranchID)
+	if err != nil {
+		return MenuGroupRow{}, false, err
+	}
+	if len(live) == 0 {
+		return MenuGroupRow{}, false, nil
+	}
+	assigned, err := s.repo.GroupIDsForTable(ctx, scope.TableID)
+	if err != nil {
+		return MenuGroupRow{}, false, err
+	}
+	if len(assigned) > 0 {
+		assignedSet := map[uuid.UUID]bool{}
+		for _, id := range assigned {
+			assignedSet[id] = true
+		}
+		for _, g := range live { // live is z_order-ordered
+			if assignedSet[g.ID] {
+				return g, true, nil
+			}
+		}
+	}
+	// no table assignment (or none of them live) → first live group
+	return live[0], true, nil
+}
+
+// overlay builds a lookup of the current availability state per target.
+func (s *service) overlay(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID) (map[availKey]string, error) {
+	rows, err := s.repo.ListAvailability(ctx, businessID, branchID)
+	if err != nil {
+		return nil, err
+	}
+	m := map[availKey]string{}
+	for _, a := range rows {
+		m[availKey{a.TargetKind, a.TargetID}] = a.State
+	}
+	return m, nil
+}
+
+func soldOut(state string) bool { return state == "sold_out" || state == "unavailable" }
+
+func (s *service) toGuestItem(it ItemRow, cur money.Currency, overlay map[availKey]string, varsBySet map[uuid.UUID][]VariationRow, sidesBySet map[uuid.UUID][]SideRow) GuestItem {
+	gi := GuestItem{
+		ID: it.ID.String(), Name: it.Name, Tag: it.Tag, Description: it.Description,
+		PhotoURL: it.PhotoUrl, PrepMinutes: it.PrepMinutes, Popular: it.Popular,
+	}
+	// item-level sold-out: the definition status OR the 86-board overlay
+	if it.Status == "sold_out" || soldOut(overlay[availKey{"item", it.ID}]) {
+		gi.SoldOut = true
+	}
+	// variations
+	if it.VariationSetID.Valid {
+		setID := uuid.UUID(it.VariationSetID.Bytes)
+		var minPrice *int64
+		for _, v := range varsBySet[setID] {
+			gv := GuestVariation{ID: v.ID.String(), Label: v.Label, SoldOut: soldOut(overlay[availKey{"variation", v.ID}])}
+			if v.PriceMinor != nil {
+				m := money.New(*v.PriceMinor, cur)
+				gv.Price = &m
+				if minPrice == nil || *v.PriceMinor < *minPrice {
+					mp := *v.PriceMinor
+					minPrice = &mp
+				}
+			}
+			gi.Variations = append(gi.Variations, gv)
+		}
+		if minPrice != nil {
+			fp := money.New(*minPrice, cur)
+			gi.FromPrice = &fp
+		}
+	} else if it.BasePriceMinor != nil {
+		bp := money.New(*it.BasePriceMinor, cur)
+		gi.BasePrice = &bp
+	}
+	// sides (add-ons)
+	if it.SideSetID.Valid {
+		setID := uuid.UUID(it.SideSetID.Bytes)
+		for _, sd := range sidesBySet[setID] {
+			gi.Sides = append(gi.Sides, GuestSide{
+				ID: sd.ID.String(), Label: sd.Label, Price: money.New(sd.PriceMinor, cur),
+				SoldOut: soldOut(overlay[availKey{"side", sd.ID}]),
+			})
+		}
+	}
+	return gi
+}
+
+// ============================ PRICING SEAM (for orders) ============================
+
+func (s *service) PriceLine(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, req PriceLineReq) (PricedLine, error) {
+	item, found, err := s.repo.GetItem(ctx, businessID, req.ItemID)
+	if err != nil {
+		return PricedLine{}, err
+	}
+	if !found {
+		return PricedLine{Available: false, Reason: "item"}, nil
+	}
+	overlay, err := s.overlay(ctx, businessID, branchID)
+	if err != nil {
+		return PricedLine{}, err
+	}
+	out := PricedLine{ItemName: item.Name, Available: true}
+
+	// item availability
+	if item.Status == "sold_out" || item.Status == "hidden" || soldOut(overlay[availKey{"item", item.ID}]) {
+		out.Available = false
+		out.Reason = "item"
+	}
+
+	var unit int64
+	if req.VariationID != nil {
+		v, ok, err := s.repo.GetVariation(ctx, *req.VariationID)
+		if err != nil {
+			return PricedLine{}, err
+		}
+		if !ok || v.PriceMinor == nil {
+			out.Available = false
+			out.Reason = "variation"
+		} else {
+			unit = *v.PriceMinor
+			lbl := v.Label
+			out.VariationLabel = &lbl
+			if soldOut(overlay[availKey{"variation", v.ID}]) {
+				out.Available = false
+				out.Reason = "variation"
+			}
+		}
+	} else if item.BasePriceMinor != nil {
+		unit = *item.BasePriceMinor
+	}
+
+	for _, sid := range req.SideIDs {
+		sd, ok, err := s.repo.GetSide(ctx, sid)
+		if err != nil {
+			return PricedLine{}, err
+		}
+		if !ok {
+			continue
+		}
+		if soldOut(overlay[availKey{"side", sd.ID}]) {
+			out.Available = false
+			out.Reason = "side"
+			continue
+		}
+		unit += sd.PriceMinor
+		out.SideLabels = append(out.SideLabels, sd.Label)
+	}
+	out.UnitPriceMinor = unit
+	return out, nil
+}
+
+// ============================ OWNER AUTHORING ============================
+
+func (s *service) ListGroups(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]GroupView] {
+	rows, err := s.repo.ListGroups(ctx, businessID)
+	if err != nil {
+		return persist[[]GroupView]("list groups", err)
+	}
+	out := make([]GroupView, 0, len(rows))
+	for _, g := range rows {
+		out = append(out, toGroupView(g))
+	}
+	return httpx.Ok(out, CodeGroups)
+}
+
+func (s *service) CreateGroup(ctx context.Context, businessID uuid.UUID, in GroupInput) httpx.ServiceResult[GroupView] {
+	if strings.TrimSpace(in.Name) == "" {
+		return failFields[GroupView](CodeValidation, map[string]string{"name": "required"})
+	}
+	var branchID *uuid.UUID
+	if in.BranchID != nil && strings.TrimSpace(*in.BranchID) != "" {
+		if id, ok := parseID(*in.BranchID); ok {
+			branchID = &id
+		}
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	row, err := s.repo.CreateGroup(ctx, businessID, branchID, in)
+	if err != nil {
+		return persist[GroupView]("create group", err)
+	}
+	return httpx.Ok(toGroupView(row), CodeGroupSaved)
+}
+
+func (s *service) UpdateGroup(ctx context.Context, businessID, groupID uuid.UUID, in GroupInput) httpx.ServiceResult[GroupView] {
+	cur, found, err := s.repo.GetGroup(ctx, businessID, groupID)
+	if err != nil {
+		return persist[GroupView]("get group", err)
+	}
+	if !found {
+		return fail[GroupView](CodeGroupNotFound)
+	}
+	if strings.TrimSpace(in.Name) == "" {
+		in.Name = cur.Name
+	}
+	live := cur.Live
+	if in.Live != nil {
+		live = *in.Live
+	}
+	row, err := s.repo.UpdateGroup(ctx, businessID, groupID, in, live)
+	if err != nil {
+		return persist[GroupView]("update group", err)
+	}
+	return httpx.Ok(toGroupView(row), CodeGroupUpdated)
+}
+
+func (s *service) DeleteGroup(ctx context.Context, businessID, groupID uuid.UUID) httpx.ServiceResult[struct{}] {
+	if _, found, err := s.repo.GetGroup(ctx, businessID, groupID); err != nil {
+		return persist[struct{}]("get group", err)
+	} else if !found {
+		return fail[struct{}](CodeGroupNotFound)
+	}
+	if err := s.repo.DeleteGroup(ctx, businessID, groupID); err != nil {
+		return persist[struct{}]("delete group", err)
+	}
+	return httpx.Ok(struct{}{}, CodeGroupRemoved)
+}
+
+func (s *service) requireGroup(ctx context.Context, businessID, groupID uuid.UUID) (MenuGroupRow, *httpx.Failure) {
+	g, found, err := s.repo.GetGroup(ctx, businessID, groupID)
+	if err != nil {
+		f := httpx.NewFailure(CodePersist).WithDiagnostic("get group: " + err.Error())
+		return MenuGroupRow{}, &f
+	}
+	if !found {
+		f := httpx.NewFailure(CodeGroupNotFound)
+		return MenuGroupRow{}, &f
+	}
+	return g, nil
+}
+
+func (s *service) CreateCategory(ctx context.Context, businessID, groupID uuid.UUID, in CategoryInput) httpx.ServiceResult[CategoryView] {
+	if f := s.mustGroup(ctx, businessID, groupID); f != nil {
+		return httpx.Err[CategoryView](*f)
+	}
+	if strings.TrimSpace(in.Name) == "" {
+		return failFields[CategoryView](CodeValidation, map[string]string{"name": "required"})
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	row, err := s.repo.CreateCategory(ctx, businessID, groupID, in)
+	if err != nil {
+		return persist[CategoryView]("create category", err)
+	}
+	return httpx.Ok(toCategoryView(row), CodeCategorySaved)
+}
+
+func (s *service) ListItems(ctx context.Context, businessID, groupID uuid.UUID) httpx.ServiceResult[[]ItemView] {
+	if f := s.mustGroup(ctx, businessID, groupID); f != nil {
+		return httpx.Err[[]ItemView](*f)
+	}
+	rows, err := s.repo.ListItems(ctx, groupID)
+	if err != nil {
+		return persist[[]ItemView]("list items", err)
+	}
+	out := make([]ItemView, 0, len(rows))
+	for _, it := range rows {
+		out = append(out, toItemView(it, s.currency))
+	}
+	return httpx.Ok(out, CodeItems)
+}
+
+func (s *service) CreateItem(ctx context.Context, businessID, groupID uuid.UUID, in ItemInput) httpx.ServiceResult[ItemView] {
+	if f := s.mustGroup(ctx, businessID, groupID); f != nil {
+		return httpx.Err[ItemView](*f)
+	}
+	if f := validateItem(in); f != nil {
+		return failFields[ItemView](CodeValidation, f)
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Status == "" {
+		in.Status = "available"
+	}
+	row, err := s.repo.CreateItem(ctx, businessID, groupID, in)
+	if err != nil {
+		return persist[ItemView]("create item", err)
+	}
+	return httpx.Ok(toItemView(row, s.currency), CodeItemSaved)
+}
+
+func (s *service) UpdateItem(ctx context.Context, businessID, itemID uuid.UUID, in ItemInput) httpx.ServiceResult[ItemView] {
+	if _, found, err := s.repo.GetItem(ctx, businessID, itemID); err != nil {
+		return persist[ItemView]("get item", err)
+	} else if !found {
+		return fail[ItemView](CodeItemNotFound)
+	}
+	if f := validateItem(in); f != nil {
+		return failFields[ItemView](CodeValidation, f)
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Status == "" {
+		in.Status = "available"
+	}
+	row, err := s.repo.UpdateItem(ctx, businessID, itemID, in)
+	if err != nil {
+		return persist[ItemView]("update item", err)
+	}
+	return httpx.Ok(toItemView(row, s.currency), CodeItemUpdated)
+}
+
+func (s *service) DeleteItem(ctx context.Context, businessID, itemID uuid.UUID) httpx.ServiceResult[struct{}] {
+	if _, found, err := s.repo.GetItem(ctx, businessID, itemID); err != nil {
+		return persist[struct{}]("get item", err)
+	} else if !found {
+		return fail[struct{}](CodeItemNotFound)
+	}
+	if err := s.repo.DeleteItem(ctx, businessID, itemID); err != nil {
+		return persist[struct{}]("delete item", err)
+	}
+	return httpx.Ok(struct{}{}, CodeItemRemoved)
+}
+
+// ============================ KITCHEN 86-BOARD ============================
+
+func (s *service) KitchenBoard(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID) httpx.ServiceResult[[]KitchenBoardItem] {
+	overlay, err := s.repo.ListAvailability(ctx, businessID, branchID)
+	if err != nil {
+		return persist[[]KitchenBoardItem]("availability", err)
+	}
+	// board shows the overlay rows for items; a full join to all items would need a group — the
+	// board is scoped to what's been 86'd plus items in live groups. Here we return the overlay
+	// (what the kitchen toggled); the client renders it against its cached menu.
+	out := make([]KitchenBoardItem, 0, len(overlay))
+	for _, a := range overlay {
+		if a.TargetKind != "item" {
+			continue
+		}
+		out = append(out, KitchenBoardItem{ItemID: a.TargetID.String(), State: a.State, Until: a.Until})
+	}
+	return httpx.Ok(out, CodeKitchenBoard)
+}
+
+func (s *service) SetAvailability(ctx context.Context, businessID uuid.UUID, in AvailabilityInput, setBy *uuid.UUID) httpx.ServiceResult[struct{}] {
+	switch in.TargetKind {
+	case "item", "variation", "side":
+	default:
+		return failFields[struct{}](CodeValidation, map[string]string{"targetKind": "must be item, variation or side"})
+	}
+	switch in.State {
+	case "available", "sold_out", "unavailable":
+	default:
+		return failFields[struct{}](CodeValidation, map[string]string{"state": "must be available, sold_out or unavailable"})
+	}
+	if _, ok := parseID(in.TargetID); !ok {
+		return failFields[struct{}](CodeValidation, map[string]string{"targetId": "required"})
+	}
+	var branchID *uuid.UUID
+	if in.BranchID != nil && strings.TrimSpace(*in.BranchID) != "" {
+		if id, ok := parseID(*in.BranchID); ok {
+			branchID = &id
+		}
+	}
+	if _, err := s.repo.UpsertAvailability(ctx, businessID, branchID, in, setBy); err != nil {
+		return persist[struct{}]("set availability", err)
+	}
+	return httpx.Ok(struct{}{}, CodeAvailabilitySet)
+}
+
+// --- helpers ---
+
+func (s *service) mustGroup(ctx context.Context, businessID, groupID uuid.UUID) *httpx.Failure {
+	_, f := s.requireGroup(ctx, businessID, groupID)
+	return f
+}
+
+func validateItem(in ItemInput) map[string]string {
+	f := map[string]string{}
+	if strings.TrimSpace(in.Name) == "" {
+		f["name"] = "required"
+	}
+	if _, ok := parseID(in.CategoryID); !ok {
+		f["categoryId"] = "a valid categoryId is required"
+	}
+	switch in.Status {
+	case "", "available", "sold_out", "hidden":
+	default:
+		f["status"] = "must be available, sold_out or hidden"
+	}
+	// an item needs either a base price or a variation set
+	if in.BasePriceMinor == nil && (in.VariationSetID == nil || strings.TrimSpace(*in.VariationSetID) == "") {
+		f["price"] = "provide a base price or a variation set"
+	}
+	if len(f) == 0 {
+		return nil
+	}
+	return f
+}
+
+var _ Service = (*service)(nil)

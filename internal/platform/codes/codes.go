@@ -93,6 +93,12 @@ var (
 	RateLimited = New("SV-REQ-ERR-0429", "request.rate_limited", SevRateLimited, http.StatusTooManyRequests)
 	// ServerFault — an unexpected server-side failure (last resort).
 	ServerFault = New("SV-REQ-ERR-0500", "request.server_fault", SevServerFault, http.StatusInternalServerError)
+	// Unauthorized — no/invalid credentials on a protected route (401).
+	Unauthorized = New("SV-AUTH-ERR-0001", "request.unauthorized", SevAuth, http.StatusUnauthorized)
+	// Forbidden — authenticated but lacks the permission, OR cross-tenant access (403, never 404; RFC §5e.iv).
+	Forbidden = New("SV-AUTHZ-ERR-0001", "request.forbidden", SevForbidden, http.StatusForbidden)
+	// FeatureLocked — the action needs a plan feature the business doesn't have (RFC §5e.iii).
+	FeatureLocked = New("SV-PLAN-ERR-0001", "request.feature_locked", SevForbidden, http.StatusForbidden)
 	// OKGeneric — a generic success when a module has no more specific OK code.
 	OKGeneric = New("SV-REQ-OK-0001", "request.ok", SevOK, http.StatusOK)
 )
