@@ -16,12 +16,12 @@ var (
 	table = map[string]map[string]string{ // locale -> key -> text
 		DefaultLocale: {
 			// platform / request
-			"request.ok":           "OK",
-			"request.malformed":    "We couldn't read that request.",
-			"request.validation":   "Some fields need another look.",
-			"request.not_found":    "Not found.",
-			"request.rate_limited": "Too many requests. Please wait a moment and try again.",
-			"request.server_fault": "Something went wrong on our end.",
+			"request.ok":                   "OK",
+			"request.malformed":            "We couldn't read that request.",
+			"request.validation":           "Some fields need another look.",
+			"request.not_found":            "Not found.",
+			"request.rate_limited":         "Too many requests. Please wait a moment and try again.",
+			"request.server_fault":         "Something went wrong on our end.",
 			"request.idempotency_mismatch": "This request was already made with different details.",
 			"request.idempotency_missing":  "This action requires an Idempotency-Key header.",
 			"request.unauthorized":         "Please sign in to continue.",
@@ -29,10 +29,11 @@ var (
 			"request.feature_locked":       "Your plan doesn't include this feature.",
 			"request.business_suspended":   "This business is suspended. Contact support.",
 			// demo-request module
-			"demo.booked":     "Your demo request is in — we'll send a confirmation shortly.",
-			"demo.duplicate":  "We've already got this request — no need to send it again.",
-			"demo.slot_taken": "That time has just been taken. Pick another one and try again.",
-			"demo.validation": "Please check the details you entered.",
+			"demo.booked":       "Your demo request is in — we'll send a confirmation shortly.",
+			"demo.duplicate":    "We've already got this request — no need to send it again.",
+			"demo.slot_taken":   "That time has just been taken. Pick another one and try again.",
+			"demo.validation":   "Please check the details you entered.",
+			"demo.availability": "Here are the times still open on that day.",
 		},
 	}
 )

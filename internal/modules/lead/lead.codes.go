@@ -24,11 +24,13 @@ var (
 	CodeValidation = codes.New("SV-DEMO-ERR-0002", "demo.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 	// CodePersist — the request could not be stored (datastore fault).
 	CodePersist = codes.New("SV-DEMO-ERR-0003", "request.server_fault", codes.SevServerFault, http.StatusInternalServerError)
+	// CodeAvailability — the available-slots list for a date was returned successfully.
+	CodeAvailability = codes.New("SV-DEMO-OK-0003", "demo.availability", codes.SevOK, http.StatusOK)
 )
 
 // requiredMessageKeys are asserted present at boot (RFC §4b.ii).
 func requiredMessageKeys() []string {
-	return []string{"demo.booked", "demo.duplicate", "demo.slot_taken", "demo.validation"}
+	return []string{"demo.booked", "demo.duplicate", "demo.slot_taken", "demo.validation", "demo.availability"}
 }
 
 var _ = messages.DefaultLocale

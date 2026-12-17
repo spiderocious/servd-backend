@@ -9,7 +9,6 @@ TO DO: {{.TodoTitle}}
 
 THEIR DETAILS
 Name: {{.Name}}
-Restaurant name: {{.Restaurant}}
 Work email: {{.Email}}
 Phone number: {{if .Phone}}{{.Phone}}{{else}}Not given{{end}}
 {{- if .WhatsAppURL}}
@@ -20,7 +19,6 @@ THEIR RESTAURANT
 What kind of place is it? {{.TypeLabel}}
 How many tables? {{.TablesLabel}}
 Locations: {{.LocationsLabel}}
-Plan they're looking at: {{.PlanLabel}}
 
 THEIR DEMO
 Day: {{.FullDate}}

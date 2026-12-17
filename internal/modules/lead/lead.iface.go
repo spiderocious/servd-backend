@@ -18,6 +18,9 @@ type BookingNotifier interface {
 // the concrete service or the repo.
 type Service interface {
 	Create(ctx context.Context, in CreateDemoRequestInput) httpx.ServiceResult[DemoRequestView]
+	// Availability lists the still-bookable hourly slots for a date (dynamic, so the popup shows
+	// only unbooked times). Best-effort: the 409 on Create remains the authority.
+	Availability(ctx context.Context, date string) httpx.ServiceResult[AvailabilityView]
 }
 
 // Repository is the data-access seam (Mongo only — no business logic, RFC §2d.ii).
@@ -28,6 +31,11 @@ type Repository interface {
 	// Insert stores a new booking. Returns ErrRequestExists on a requestId collision or
 	// ErrSlotTaken on a meeting-slot collision (spec §Double bookings).
 	Insert(ctx context.Context, doc demoDoc) error
-	// EnsureIndexes creates the module's indexes idempotently (additive, non-destructive).
+	// BookedTimesForDate returns the set of booked meeting times ("HH:MM") for a given date
+	// (YYYY-MM-DD), used by the availability endpoint. The set is keyed by time; an empty map
+	// means nothing is booked that day.
+	BookedTimesForDate(ctx context.Context, date string) (map[string]bool, error)
+	// EnsureIndexes creates the module's indexes idempotently (additive, non-destructive), and
+	// rebuilds the slot index when its spec changed (v1 mode+slot → v2 slot-only).
 	EnsureIndexes(ctx context.Context) error
 }

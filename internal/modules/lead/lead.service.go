@@ -67,7 +67,21 @@ func withDispatch(d func(func())) ServiceOption { return func(s *service) { s.di
 var (
 	emailRe = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 	dateRe  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+	// phoneRe is E.164: "+", a non-zero country code, then digits — no spaces. The site strips
+	// the leading 0 and any spaces before sending.
+	phoneRe = regexp.MustCompile(`^\+[1-9]\d{7,14}$`)
 )
+
+// blockedHolidays are the public holidays the booking calendar blocks, matched by month+day in
+// ANY year (the site greys out the same days). Add to this set to block more.
+var blockedHolidays = map[string]bool{
+	"12-25": true, // Christmas Day
+	"12-26": true, // Boxing Day
+	"01-01": true, // New Year's Day
+}
+
+// bookingWindowDays is how far ahead a demo may be booked (from tomorrow).
+const bookingWindowDays = 180
 
 func (s *service) Create(ctx context.Context, in CreateDemoRequestInput) httpx.ServiceResult[DemoRequestView] {
 	// ---- validate every field (spec §Validation) ----
@@ -85,6 +99,8 @@ func (s *service) Create(ctx context.Context, in CreateDemoRequestInput) httpx.S
 	name := strings.TrimSpace(in.Contact.Name)
 	if name == "" {
 		f["contact.name"] = "required"
+	} else if len(name) < 2 {
+		f["contact.name"] = "too short"
 	} else if len(name) > 100 {
 		f["contact.name"] = "too long"
 	}
@@ -94,30 +110,34 @@ func (s *service) Create(ctx context.Context, in CreateDemoRequestInput) httpx.S
 	} else if len(email) > 254 || !emailRe.MatchString(email) {
 		f["contact.email"] = "invalid"
 	}
-	if in.Contact.Phone != nil && len(strings.TrimSpace(*in.Contact.Phone)) > 30 {
-		f["contact.phone"] = "too long"
+	// phone: required (E.164) for phone_call/whatsapp, must be null/empty otherwise.
+	phone := ""
+	if in.Contact.Phone != nil {
+		phone = strings.TrimSpace(*in.Contact.Phone)
+	}
+	if phoneModes[in.Meeting.Mode] {
+		if phone == "" {
+			f["contact.phone"] = "required"
+		} else if !phoneRe.MatchString(phone) {
+			f["contact.phone"] = "invalid"
+		}
+	} else if phone != "" {
+		// A non-phone mode must not carry a phone number (the popup clears it).
+		f["contact.phone"] = "not allowed for this meeting type"
 	}
 
 	// restaurant
-	rname := strings.TrimSpace(in.Restaurant.Name)
-	if rname == "" {
-		f["restaurant.name"] = "required"
-	} else if len(rname) > 120 {
-		f["restaurant.name"] = "too long"
-	}
 	if !restaurantTypes[in.Restaurant.Type] {
 		f["restaurant.type"] = "invalid"
 	}
-	if in.Restaurant.Tables != nil && !tablesBuckets[*in.Restaurant.Tables] {
+	if in.Restaurant.Tables < 1 || in.Restaurant.Tables > 9999 {
 		f["restaurant.tables"] = "invalid"
 	}
-	if !locationBuckets[in.Restaurant.Locations] {
-		f["restaurant.locations"] = "invalid"
-	}
-
-	// plan (nullable)
-	if in.Plan != nil && !planValues[*in.Plan] {
-		f["plan"] = "invalid"
+	locations := strings.TrimSpace(in.Restaurant.Locations)
+	if locations == "" {
+		f["restaurant.locations"] = "required"
+	} else if len(locations) > 200 {
+		f["restaurant.locations"] = "too long"
 	}
 
 	// meeting
@@ -157,11 +177,10 @@ func (s *service) Create(ctx context.Context, in CreateDemoRequestInput) httpx.S
 		Source:    sourceValue,
 		Contact:   contactDoc{Name: name, Email: email, Phone: trimPtr(in.Contact.Phone)},
 		Restaurant: restaurantDoc{
-			Name: rname, Type: in.Restaurant.Type, Tables: in.Restaurant.Tables, Locations: in.Restaurant.Locations,
+			Type: in.Restaurant.Type, Tables: in.Restaurant.Tables, Locations: locations,
 		},
-		Plan:      in.Plan,
 		Meeting:   meetingDoc{Mode: in.Meeting.Mode, Date: in.Meeting.Date, Time: in.Meeting.Time, Timezone: in.Meeting.Timezone, StartsAt: in.Meeting.StartsAt},
-		SlotKey:   in.Meeting.Mode + "|" + in.Meeting.StartsAt, // one booking per mode+slot
+		SlotKey:   in.Meeting.StartsAt, // one booking per time slot, regardless of meeting mode (v2)
 		Status:    "booked",
 		TraceID:   logging.TraceFrom(ctx),
 		CreatedAt: s.now().UTC(),
@@ -187,6 +206,36 @@ func (s *service) Create(ctx context.Context, in CreateDemoRequestInput) httpx.S
 	}
 }
 
+// Availability returns the still-bookable hourly slots for a date (GET
+// /demo-requests/availability). It applies the SAME date rules as Create (weekday, window,
+// holidays) — an invalid date yields an empty slot list so the calendar shows no times. For a
+// valid date it reads the booked start-times from the repo and subtracts them from the full slot
+// set. Best-effort only: the unique slot index + 409 on submit remain the authority, so a slot
+// listed here may be taken by the time the visitor books (the popup handles the 409).
+func (s *service) Availability(ctx context.Context, date string) httpx.ServiceResult[AvailabilityView] {
+	date = strings.TrimSpace(date)
+	if !dateRe.MatchString(date) {
+		return httpx.Err[AvailabilityView](httpx.NewFailure(CodeValidation).WithFields(map[string]string{"date": "invalid"}))
+	}
+	// An out-of-window / weekend / holiday date is not an error for this endpoint — it simply has
+	// no bookable slots. The calendar greys the day out on its own rules; this keeps the two in step.
+	if msg := s.validateDate(date); msg != "" {
+		return httpx.Ok(AvailabilityView{Date: date, Slots: []string{}}, CodeAvailability)
+	}
+
+	taken, err := s.repo.BookedTimesForDate(ctx, date)
+	if err != nil {
+		return httpx.Err[AvailabilityView](httpx.NewFailure(CodePersist).WithDiagnostic(err.Error()))
+	}
+	free := make([]string, 0, len(meetingTimesOrdered))
+	for _, t := range meetingTimesOrdered {
+		if !taken[t] {
+			free = append(free, t)
+		}
+	}
+	return httpx.Ok(AvailabilityView{Date: date, Slots: free}, CodeAvailability)
+}
+
 // notifyBooked sends the booking emails off the request path. It uses a fresh, bounded context
 // (the HTTP request's context is cancelled the moment we return the 201), preserves the trace_id
 // for log correlation, and recovers from any panic so a mail bug can never crash the process.
@@ -210,12 +259,21 @@ func (s *service) notifyBooked(doc demoDoc) {
 	})
 }
 
-// validateDate enforces: Lagos time, tomorrow..60 days ahead, never a Sunday (spec).
-func (s *service) validateDate(date string) string {
-	loc, err := time.LoadLocation(meetingTZ)
-	if err != nil {
-		loc = time.FixedZone("WAT", 1*60*60) // +01:00 fallback if tzdata is unavailable
+// lagosLoc returns the Africa/Lagos location, falling back to a fixed +01:00 zone if tzdata is
+// unavailable in the container (Lagos is UTC+1 all year, so the fallback is exact).
+func lagosLoc() *time.Location {
+	if loc, err := time.LoadLocation(meetingTZ); err == nil {
+		return loc
 	}
+	return time.FixedZone("WAT", 1*60*60)
+}
+
+// validateDate enforces the v2 date rules: Lagos time, tomorrow..180 days ahead, weekdays only
+// (no Saturday or Sunday), and not a blocked public holiday. Returns "" when the date is bookable,
+// otherwise a short reason used as the field error. Shared with the availability endpoint so the
+// two can never drift.
+func (s *service) validateDate(date string) string {
+	loc := lagosLoc()
 	d, err := time.ParseInLocation("2006-01-02", date, loc)
 	if err != nil {
 		return "invalid"
@@ -225,11 +283,14 @@ func (s *service) validateDate(date string) string {
 	if !d.After(today) {
 		return "must be tomorrow or later"
 	}
-	if d.After(today.AddDate(0, 0, 60)) {
-		return "must be within 60 days"
+	if d.After(today.AddDate(0, 0, bookingWindowDays)) {
+		return "must be within 180 days"
 	}
-	if d.Weekday() == time.Sunday {
-		return "cannot be a Sunday"
+	if wd := d.Weekday(); wd == time.Saturday || wd == time.Sunday {
+		return "must be a weekday"
+	}
+	if blockedHolidays[d.Format("01-02")] {
+		return "is a public holiday"
 	}
 	return ""
 }

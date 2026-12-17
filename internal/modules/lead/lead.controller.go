@@ -29,3 +29,10 @@ func (ct *controller) create(c *gin.Context) {
 	res := ct.svc.Create(c.Request.Context(), in)
 	httpx.Result(ct.ru, c, res)
 }
+
+// availability handles GET /demo-requests/availability?date=YYYY-MM-DD, returning the hourly
+// slots still open on that date so the popup shows only unbooked times.
+func (ct *controller) availability(c *gin.Context) {
+	res := ct.svc.Availability(c.Request.Context(), c.Query("date"))
+	httpx.Result(ct.ru, c, res)
+}

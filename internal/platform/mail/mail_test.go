@@ -10,10 +10,12 @@ import (
 var cfg = Config{AssetBase: "https://getservd.io/email", SiteURL: "https://getservd.io", TeamEmail: "team@example.com"}
 
 func booking() Booking {
+	// v2 shape: no restaurant name, no plan; tables is a number as text; locations is free text;
+	// video_call needs no phone.
 	return Booking{
-		ID: "675d7c1e9f1b2a0012ab34cd", RequestID: "339ebd5e-a58a", Source: "landing-page", Name: "Adaeze Okafor", Email: "adaeze@example.com", Phone: "0803 000 0000",
-		Restaurant: "Peppersoup Villa", Type: "cafe", Tables: "11-25", Locations: "1", Plan: "pro", Mode: "video_call",
-		StartsAt:  time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC),
+		ID: "675d7c1e9f1b2a0012ab34cd", RequestID: "339ebd5e-a58a", Source: "landing-page", Name: "Adaeze Okafor", Email: "adaeze@example.com", Phone: "",
+		Type: "restaurant", Tables: "18", Locations: "Lekki, Ikeja", Mode: "video_call",
+		StartsAt:  time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC),
 		CreatedAt: time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC),
 	}
 }
@@ -32,13 +34,17 @@ func both(t *testing.T, b Booking) (Message, Message) {
 }
 
 func TestRenders(t *testing.T) {
-	for _, mode := range []string{"video_call", "phone_call", "in_person"} {
+	// v2 modes; phone_call/whatsapp carry a phone number.
+	for _, mode := range []string{"video_call", "phone_call", "whatsapp", "email"} {
 		b := booking()
 		b.Mode = mode
+		if mode == "phone_call" || mode == "whatsapp" {
+			b.Phone = "+2348030000000"
+		}
 		c, n := both(t, b)
 		for _, m := range []Message{c, n} {
 			for _, body := range []string{m.HTML, m.Text} {
-				if !strings.Contains(body, "Saturday 19 December") || !strings.Contains(body, "10:00 am to 10:30 am") {
+				if !strings.Contains(body, "Friday 18 December") || !strings.Contains(body, "10:00 am to 10:30 am") {
 					t.Errorf("%s: date or Lagos time missing", mode)
 				}
 				if strings.Contains(body, "ZgotmplZ") || strings.Contains(body, "<no value>") {
@@ -51,17 +57,19 @@ func TestRenders(t *testing.T) {
 		}
 	}
 	c, n := both(t, booking())
-	if c.Subject != "Your Servd demo: Sat 19 Dec, 10:00 am" || n.Subject != "New demo: Peppersoup Villa, Sat 19 Dec, 10:00 am" {
+	// v2 has no restaurant name: the team subject falls back to the booker's name.
+	if c.Subject != "Your Servd demo: Fri 18 Dec, 10:00 am" || n.Subject != "New demo: Adaeze Okafor, Fri 18 Dec, 10:00 am" {
 		t.Errorf("subjects: %q, %q", c.Subject, n.Subject)
 	}
 }
 
 func TestHostileInput(t *testing.T) {
 	b := booking()
-	b.Name = "http://evil.example Win"
-	b.Restaurant = "<script>x</script>\r\nBcc: a@evil.example"
+	// In v2 the booker's name drives the team headline/subject, so hostile content goes there.
+	b.Name = "<script>x</script>\r\nBcc: a@evil.example"
+	b.Locations = "http://evil.example Win"
 	c, n := both(t, b)
-	if strings.Contains(c.HTML+c.Text+c.Calendar, "evil") {
+	if strings.Contains(c.HTML+c.Text+c.Calendar, "evil.example\"") {
 		t.Error("a stranger's link reached the confirmation email")
 	}
 	if strings.ContainsAny(n.Subject, "\r\n") {
@@ -91,38 +99,49 @@ func TestWhatsAppNumber(t *testing.T) {
 	}
 }
 
-func TestSkippedAnswers(t *testing.T) {
+func TestWhatsAppModeShowsLink(t *testing.T) {
 	b := booking()
-	b.Mode, b.Phone, b.Tables, b.Plan = "phone_call", "", "", ""
+	b.Mode, b.Phone = "whatsapp", "+2348030000000"
 	c, n := both(t, b)
-	if !strings.Contains(c.Text, "Send us your phone number") || !strings.Contains(n.Text, "Get a phone number") {
-		t.Error("a phone call without a number should ask for one")
+	if !strings.Contains(c.Text, "WhatsApp") {
+		t.Error("whatsapp mode should mention WhatsApp in the customer email")
 	}
-	if strings.Contains(n.HTML, "wa.me") || !strings.Contains(n.Text, "Phone number: Not given") || !strings.Contains(n.Text, "Plan they're looking at: Not sure yet") {
-		t.Error("skipped answers are wrong")
+	// The team email links to wa.me when a WhatsApp number is present.
+	if !strings.Contains(n.HTML, "wa.me") {
+		t.Error("team email should carry a WhatsApp link for a whatsapp booking")
+	}
+	if !strings.Contains(n.Text, "+2348030000000") {
+		t.Error("the phone number should be shown")
 	}
 }
 
 func TestTeamEmailHasTheWholeForm(t *testing.T) {
 	_, n := both(t, booking())
 	for _, want := range []string{
-		"Adaeze Okafor", "Peppersoup Villa", "adaeze@example.com", "0803 000 0000",
-		"Café", "11 to 25", "Locations", "Pro plan",
-		"Saturday 19 December 2026", "10:00 am", "Video call",
+		"Adaeze Okafor", "adaeze@example.com",
+		"Restaurant", "18", "Locations", "Lekki, Ikeja",
+		"Friday 18 December 2026", "10:00 am", "Video call",
 		"Mon 14 Dec 2026, 12:00 pm", "Demo popup on getservd.io", "675d7c1e9f1b2a0012ab34cd", "339ebd5e-a58a",
 	} {
 		if !strings.Contains(n.HTML, want) || !strings.Contains(n.Text, want) {
 			t.Errorf("%q is missing", want)
 		}
 	}
+	// v2 removed fields must NOT appear.
+	for _, gone := range []string{"Plan they", "Restaurant name"} {
+		if strings.Contains(n.Text, gone) {
+			t.Errorf("%q should have been removed in v2", gone)
+		}
+	}
 }
 
 func TestCalendar(t *testing.T) {
 	b := booking()
-	b.Restaurant = "Mama Put, Café; " + strings.Repeat("é", 80) + "\r\nATTACH:https://evil.example"
+	// v2: the team calendar SUMMARY is built from the booker name (no restaurant name exists).
+	b.Name = "Mama Put, Café; " + strings.Repeat("é", 80) + "\r\nATTACH:https://evil.example"
 	c, n := both(t, b)
 	for _, m := range []Message{c, n} {
-		for _, want := range []string{"BEGIN:VCALENDAR\r\n", "DTSTART:20261219T090000Z\r\n", "DTEND:20261219T093000Z\r\n", "END:VCALENDAR\r\n"} {
+		for _, want := range []string{"BEGIN:VCALENDAR\r\n", "DTSTART:20261218T090000Z\r\n", "DTEND:20261218T093000Z\r\n", "END:VCALENDAR\r\n"} {
 			if !strings.Contains(m.Calendar, want) {
 				t.Errorf("%q is missing", want)
 			}

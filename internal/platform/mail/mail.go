@@ -21,7 +21,12 @@ var (
 	textTemplates = texttpl.Must(texttpl.ParseFS(files, "templates/*.txt"))
 )
 
-// Booking holds the fields of a saved demo request. Use "" for answers the visitor skipped.
+// Booking holds the fields of a saved demo request (v2). Use "" for a skipped phone.
+//
+// v2 dropped the restaurant name and the plan. Tables is now a plain number as text ("18"),
+// Locations is free text ("Lekki, Ikeja"), and Mode is one of phone_call / whatsapp / video_call
+// / email. The Restaurant and Plan fields are retained only so older callers still compile; v2
+// leaves them "" and the templates no longer show them.
 type Booking struct {
 	ID         string
 	RequestID  string
@@ -29,12 +34,12 @@ type Booking struct {
 	Name       string
 	Email      string
 	Phone      string
-	Restaurant string
-	Type       string // "cafe", "hotel", ...
-	Tables     string // "26-50" or ""
-	Locations  string // "2-3"
-	Plan       string // "starter", "pro", "business" or ""
-	Mode       string // "video_call", "phone_call" or "in_person"
+	Restaurant string // v1 only; "" in v2
+	Type       string // "restaurant", "cafe", "hotel", ...
+	Tables     string // a number as text, e.g. "18", or ""
+	Locations  string // free text, e.g. "Lekki, Ikeja"
+	Plan       string // v1 only; "" in v2
+	Mode       string // "phone_call", "whatsapp", "video_call", "email"
 	StartsAt   time.Time
 	CreatedAt  time.Time
 }
@@ -142,8 +147,8 @@ func newView(b Booking, c Config) view {
 		BookedAt:  b.CreatedAt.In(lagos).Format("Mon 2 Jan 2006, 3:04 pm"),
 
 		TypeLabel:      label(types, b.Type, "Not given"),
-		TablesLabel:    label(tables, b.Tables, "Not given"),
-		LocationsLabel: label(locations, b.Locations, "Not given"),
+		TablesLabel:    orNotGiven(oneLine(b.Tables)),
+		LocationsLabel: orNotGiven(oneLine(b.Locations)),
 		PlanLabel:      label(plans, b.Plan, "Not sure yet"),
 	}
 	v.FirstName = v.Name
@@ -152,6 +157,11 @@ func newView(b Booking, c Config) view {
 	}
 	v.SafeFirstName = safe(v.FirstName, "there")
 	v.SafeRestaurant = safe(v.Restaurant, "your restaurant")
+	// v2 has no restaurant name: the team email headline and subject fall back to the booker's
+	// name so they're never blank.
+	if v.Restaurant == "" {
+		v.Restaurant = v.Name
+	}
 
 	v.MailtoURL = "mailto:" + url.PathEscape(v.Email) + "?subject=" + url.PathEscape("Your Servd demo on "+v.LongDate)
 	if v.Phone != "" {
@@ -164,18 +174,17 @@ func newView(b Booking, c Config) view {
 	switch b.Mode {
 	case "phone_call":
 		v.ModeLabel, v.ModeIcon = "Phone call", "icon-phone"
-		if v.Phone != "" {
-			v.NextTitle, v.NextBody = "We'll call you", "Keep your phone close at "+v.Time+". We'll call the number you gave us."
-			v.TodoTitle, v.TodoBody = "Call "+v.FirstName+" at "+v.Time, "The number is "+v.Phone+"."
-		} else {
-			v.NextTitle, v.NextBody = "Send us your phone number", "Reply to this email with the best number for you, and we'll call at "+v.Time+"."
-			v.TodoTitle, v.TodoBody = "Get a phone number", v.FirstName+" chose a phone call but didn't leave a number. We've asked for it by email."
-		}
-	case "in_person":
-		v.ModeLabel, v.ModeIcon = "In person, Lagos", "icon-pin"
-		v.NextTitle, v.NextBody = "We'll agree where to meet", "We'll email you before the day to agree a place in Lagos that suits you."
-		v.TodoTitle, v.TodoBody = "Agree where to meet", "Email "+v.FirstName+" before the day to settle the place in Lagos."
-	default:
+		v.NextTitle, v.NextBody = "We'll call you", "Keep your phone close at "+v.Time+". We'll call "+v.Phone+"."
+		v.TodoTitle, v.TodoBody = "Call "+v.FirstName+" at "+v.Time, "The number is "+v.Phone+"."
+	case "whatsapp":
+		v.ModeLabel, v.ModeIcon = "WhatsApp", "icon-phone"
+		v.NextTitle, v.NextBody = "We'll message you on WhatsApp", "Look out for a WhatsApp message on "+v.Phone+" at "+v.Time+"."
+		v.TodoTitle, v.TodoBody = "Message "+v.FirstName+" on WhatsApp at "+v.Time, "The number is "+v.Phone+"."
+	case "email":
+		v.ModeLabel, v.ModeIcon = "Email", "icon-video"
+		v.NextTitle, v.NextBody = "We'll write to you", "We'll send everything to this email address at "+v.Time+"."
+		v.TodoTitle, v.TodoBody = "Email "+v.FirstName, "Write to "+v.Email+" at "+v.Time+"."
+	default: // video_call
 		v.ModeLabel, v.ModeIcon = "Video call", "icon-video"
 		v.NextTitle, v.NextBody = "We'll send your video link", "It will come to this email address before the call."
 		v.TodoTitle, v.TodoBody = "Send the video link", "Email it to "+v.FirstName+" before the call."
@@ -183,15 +192,22 @@ func newView(b Booking, c Config) view {
 	return v
 }
 
+// orNotGiven returns s, or "Not given" when s is empty.
+func orNotGiven(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "Not given"
+	}
+	return s
+}
+
 var (
 	types = map[string]string{
-		"fine_dining": "Fine dining", "bar_or_lounge": "Bar or lounge", "hotel": "Hotel",
-		"cafe": "Café", "food_court": "Food court", "other": "Other",
+		"restaurant": "Restaurant", "fine_dining": "Fine dining", "bar_or_lounge": "Bar or lounge",
+		"hotel": "Hotel", "cafe": "Café", "food_court": "Food court", "other": "Other",
 	}
-	tables    = map[string]string{"1-10": "1 to 10", "11-25": "11 to 25", "26-50": "26 to 50", "51+": "More than 50"}
-	locations = map[string]string{"1": "1", "2-3": "2 to 3", "4-10": "4 to 10", "11+": "More than 10"}
-	sources   = map[string]string{"landing-page": "Demo popup on getservd.io"}
-	plans     = map[string]string{"starter": "Starter plan", "pro": "Pro plan", "business": "Business plan"}
+	sources = map[string]string{"landing-page": "Demo popup on getservd.io"}
+	// plans is retained for v1 rows still rendering; v2 bookings leave Plan empty.
+	plans = map[string]string{"starter": "Starter plan", "pro": "Pro plan", "business": "Business plan"}
 )
 
 // label falls back to the raw value, so a new option still shows up before it is added here.

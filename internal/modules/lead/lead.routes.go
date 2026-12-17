@@ -58,6 +58,11 @@ func (m *Module) Init(ctx context.Context) error {
 // (e.g. the rate limiter for this public endpoint) is passed in by the composition root and
 // applied only to this route — the RFC's per-route policy, not a blanket chain (§2d.v).
 func (m *Module) Register(r *gin.RouterGroup, mw ...gin.HandlerFunc) {
-	handlers := append(append([]gin.HandlerFunc{}, mw...), m.controller.create)
-	r.POST("/demo-requests", handlers...)
+	create := append(append([]gin.HandlerFunc{}, mw...), m.controller.create)
+	r.POST("/demo-requests", create...)
+
+	// Dynamic availability for the calendar: GET is public and read-only, behind the same
+	// per-IP limiter as the POST so it can't be hammered. Returns the still-open slots for a date.
+	avail := append(append([]gin.HandlerFunc{}, mw...), m.controller.availability)
+	r.GET("/demo-requests/availability", avail...)
 }
