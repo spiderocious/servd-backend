@@ -92,6 +92,10 @@ func (r *pgRepo) Suspend(ctx context.Context, id uuid.UUID, reason string, by uu
 	})
 }
 
+func (r *pgRepo) RevokeBusinessSessions(ctx context.Context, businessID uuid.UUID) error {
+	return r.q.RevokeBusinessSessions(ctx, businessID)
+}
+
 func (r *pgRepo) Reactivate(ctx context.Context, id uuid.UUID) error {
 	return r.q.ReactivateBusiness(ctx, id)
 }

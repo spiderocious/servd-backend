@@ -28,6 +28,11 @@ type Querier interface {
 	AdminPlatformCounts(ctx context.Context) (AdminPlatformCountsRow, error)
 	ApprovePayout(ctx context.Context, arg ApprovePayoutParams) (Payout, error)
 	AssignTableMenuGroup(ctx context.Context, arg AssignTableMenuGroupParams) error
+	// Signed balance of a business's account of a kind, computed in the CALLER's transaction (so a
+	// solvency check and the debit it guards see the same snapshot). Credit-grown accounts (available)
+	// come back ≤0 under the debit-positive convention; the caller negates to get spendable funds.
+	// Pair with LockBusinessLedger in the same tx to serialise concurrent holds for one business.
+	AvailableBalanceMinor(ctx context.Context, arg AvailableBalanceMinorParams) (int64, error)
 	BreakShift(ctx context.Context, arg BreakShiftParams) (Shift, error)
 	BumpPinFail(ctx context.Context, userID uuid.UUID) (BumpPinFailRow, error)
 	BumpPrepTarget(ctx context.Context, arg BumpPrepTargetParams) (Order, error)
@@ -119,6 +124,12 @@ type Querier interface {
 	// Idempotently get-or-create a business account of a kind (the post path calls this for each line's
 	// account). ON CONFLICT returns the existing row.
 	EnsureAccount(ctx context.Context, arg EnsureAccountParams) (LedgerAccount, error)
+	// Guarded approved→failed transition used by the execution solvency check (BUG-06): when the hold
+	// would overdraw `available`, the payout is failed WITHOUT posting a ledger hold, inside the same
+	// tx as the solvency read (under the business advisory lock). The status guard makes it a no-op on
+	// any non-approved payout, so it can never clobber a payout a sibling worker already moved to
+	// 'processing' (and that DID post a hold).
+	FailApprovedPayout(ctx context.Context, arg FailApprovedPayoutParams) (Payout, error)
 	FetchPendingOutbox(ctx context.Context, limit int32) ([]OutboxEvent, error)
 	FindUserByEmailAnyBusiness(ctx context.Context, lower string) (User, error)
 	GetAccountByKind(ctx context.Context, arg GetAccountByKindParams) (LedgerAccount, error)
@@ -135,6 +146,10 @@ type Querier interface {
 	GetBusiness(ctx context.Context, id uuid.UUID) (Business, error)
 	GetBusinessBySlug(ctx context.Context, slug string) (Business, error)
 	GetBusinessSettings(ctx context.Context, businessID uuid.UUID) (BusinessSetting, error)
+	// Cheap status probe for the money-route suspension gate (BUG-08). Not on the general hot path —
+	// only the low-RPS money/payout routes read it (optionally cached), so a suspended tenant can't
+	// settle cash or withdraw within the ≤15m access-token window after suspension.
+	GetBusinessStatus(ctx context.Context, id uuid.UUID) (string, error)
 	GetCall(ctx context.Context, arg GetCallParams) (Call, error)
 	// Guest read by id (no tenant key — the id is the unguessable handle the guest holds).
 	GetCallPublic(ctx context.Context, id uuid.UUID) (Call, error)
@@ -153,9 +168,17 @@ type Querier interface {
 	GetOpenSessionForTable(ctx context.Context, tableID uuid.UUID) (TableSession, error)
 	GetOrder(ctx context.Context, arg GetOrderParams) (Order, error)
 	GetOrderByRef(ctx context.Context, ref string) (Order, error)
+	// Row-locked order fetch for the settle path (BUG-01): the cash-settle tx takes FOR UPDATE on the
+	// order row, then re-checks payment_state under the lock, so two concurrent settles of one order
+	// serialise — the second sees payment_state='paid' and is rejected instead of double-crediting.
+	GetOrderForUpdate(ctx context.Context, arg GetOrderForUpdateParams) (Order, error)
 	GetPayment(ctx context.Context, arg GetPaymentParams) (Payment, error)
 	GetPaymentByProviderRef(ctx context.Context, arg GetPaymentByProviderRefParams) (Payment, error)
 	GetPaymentByRef(ctx context.Context, ref string) (Payment, error)
+	// Row-locked payment fetch for the refund path (BUG-03): the refund tx locks the payment row, then
+	// sums prior refunds under the lock, so two concurrent equal-amount refunds serialise and the
+	// cumulative-refund ceiling is enforced race-free.
+	GetPaymentForUpdate(ctx context.Context, arg GetPaymentForUpdateParams) (Payment, error)
 	GetPayout(ctx context.Context, arg GetPayoutParams) (Payout, error)
 	GetPayoutAccount(ctx context.Context, arg GetPayoutAccountParams) (PayoutAccount, error)
 	GetPayoutByKey(ctx context.Context, arg GetPayoutByKeyParams) (Payout, error)
@@ -223,6 +246,9 @@ type Querier interface {
 	// ===== menu groups =====
 	ListMenuGroups(ctx context.Context, businessID uuid.UUID) ([]MenuGroup, error)
 	ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]OrderLine, error)
+	// Tenant-scoped on BOTH business_id and branch_id (rule §6): a foreign branch UUID from another
+	// business yields zero rows, never that business's orders (BUG-02). business_id comes from the
+	// authenticated principal, branch_id from the URL.
 	ListOrdersForBranch(ctx context.Context, arg ListOrdersForBranchParams) ([]Order, error)
 	ListOrdersForSession(ctx context.Context, sessionID pgtype.UUID) ([]Order, error)
 	ListPasses(ctx context.Context, callID uuid.UUID) ([]CallPass, error)
@@ -235,7 +261,8 @@ type Querier interface {
 	ListPlatformCallReasons(ctx context.Context) ([]CallReason, error)
 	// Verify-before-retry: processing payouts whose provider state must be re-checked.
 	ListProcessingPayouts(ctx context.Context, lim int32) ([]Payout, error)
-	ListReadyTicketsForBranch(ctx context.Context, branchID uuid.UUID) ([]Ticket, error)
+	// Tenant-scoped on business_id + branch_id (rule §6), matching ListTicketsForBranch (BUG-02).
+	ListReadyTicketsForBranch(ctx context.Context, arg ListReadyTicketsForBranchParams) ([]Ticket, error)
 	ListRestaurantTypes(ctx context.Context) ([]RestaurantType, error)
 	ListRoles(ctx context.Context, businessID uuid.UUID) ([]Role, error)
 	// Owner schedule view: shifts whose scheduled window overlaps [from,to] in a branch.
@@ -251,7 +278,8 @@ type Querier interface {
 	// Tax rule queries (RFC §3f.vi). Active rules are read at order time and frozen onto the order.
 	ListTaxRules(ctx context.Context, businessID uuid.UUID) ([]TaxRule, error)
 	ListTicketLineStates(ctx context.Context, ticketID uuid.UUID) ([]TicketLineState, error)
-	ListTicketsForBranch(ctx context.Context, branchID uuid.UUID) ([]Ticket, error)
+	// Tenant-scoped on business_id + branch_id (rule §6); a foreign branch UUID returns nothing (BUG-02).
+	ListTicketsForBranch(ctx context.Context, arg ListTicketsForBranchParams) ([]Ticket, error)
 	ListUsers(ctx context.Context, businessID uuid.UUID) ([]User, error)
 	// ===== variation sets + variations =====
 	ListVariationSets(ctx context.Context, menuGroupID uuid.UUID) ([]VariationSet, error)
@@ -259,6 +287,11 @@ type Querier interface {
 	ListVariationsForGroup(ctx context.Context, menuGroupID uuid.UUID) ([]Variation, error)
 	ListVisibleCategories(ctx context.Context, menuGroupID uuid.UUID) ([]Category, error)
 	ListWaitingCallsForBranch(ctx context.Context, branchID uuid.UUID) ([]Call, error)
+	// Transaction-scoped advisory lock keyed on a business id. Taken at the top of a payout hold tx so
+	// two concurrent holds for the SAME business serialise: the second waits for the first to commit,
+	// then reads the post-debit available balance — closing the TOCTOU that let two approved payouts
+	// each pass a stale solvency check and overdraw `available` negative (BUG-06). Released at tx end.
+	LockBusinessLedger(ctx context.Context, businessID string) error
 	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error
 	MarkOutboxPublished(ctx context.Context, id int64) error
 	MarkPaymentFailed(ctx context.Context, id uuid.UUID) (Payment, error)
@@ -307,6 +340,11 @@ type Querier interface {
 	ResolveTableToken(ctx context.Context, token string) (TableToken, error)
 	ResumeShift(ctx context.Context, arg ResumeShiftParams) (Shift, error)
 	ResumeSubscription(ctx context.Context, arg ResumeSubscriptionParams) (Subscription, error)
+	// Revoke EVERY live session for a business (BUG-08): on admin suspend, this stops the suspended
+	// tenant renewing access via refresh for the next 30 days. Access tokens already minted still
+	// validate until they expire (≤15m, no revocation in v1) — the money-route suspension gate covers
+	// that window.
+	RevokeBusinessSessions(ctx context.Context, businessID uuid.UUID) error
 	RevokeOtherSessions(ctx context.Context, arg RevokeOtherSessionsParams) error
 	RevokeSession(ctx context.Context, arg RevokeSessionParams) error
 	RotateSession(ctx context.Context, arg RotateSessionParams) (Session, error)
@@ -341,6 +379,11 @@ type Querier interface {
 	StartAdhocShift(ctx context.Context, arg StartAdhocShiftParams) (Shift, error)
 	// Sign in: a scheduled shift goes on (keeps its id), carrying its planned areas as tonight's areas.
 	StartShift(ctx context.Context, arg StartShiftParams) (Shift, error)
+	// Total already-refunded minor units for a payment: the sum of DEBIT lines on the business's
+	// `available` account across that payment's refund journals. Used by the refund path to reject a
+	// cumulative over-refund (BUG-03) instead of relying on an amount-folded idempotency key. Runs in
+	// the refund tx, after the payment row is locked, so it sees all prior committed refunds.
+	SumRefundedMinorForPayment(ctx context.Context, paymentID pgtype.UUID) (int64, error)
 	// Admin console suspend (RFC §7d.i). Records who/why/when; businesses.status stays source of truth.
 	SuspendBusiness(ctx context.Context, arg SuspendBusinessParams) error
 	TouchAdminSeen(ctx context.Context, id uuid.UUID) error

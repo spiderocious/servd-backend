@@ -62,7 +62,7 @@ type Repository interface {
 	GetOrder(ctx context.Context, businessID, orderID uuid.UUID) (db.Order, bool, error)
 	GetOrderByRef(ctx context.Context, ref string) (db.Order, bool, error)
 	ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]db.OrderLine, error)
-	ListOrdersForBranch(ctx context.Context, branchID uuid.UUID, status *string, limit int32) ([]db.Order, error)
+	ListOrdersForBranch(ctx context.Context, businessID, branchID uuid.UUID, status *string, limit int32) ([]db.Order, error)
 	ListOrdersForSession(ctx context.Context, sessionID uuid.UUID) ([]db.Order, error)
 	SetOrderStatus(ctx context.Context, p db.SetOrderStatusParams) (db.Order, error)
 	BumpPrepTarget(ctx context.Context, businessID, orderID uuid.UUID, minutes int32) (db.Order, error)
@@ -75,7 +75,7 @@ type Repository interface {
 	CreateTicketLineState(ctx context.Context, ticketID, orderLineID uuid.UUID) error
 	GetTicket(ctx context.Context, businessID, ticketID uuid.UUID) (db.Ticket, bool, error)
 	GetTicketByOrder(ctx context.Context, orderID uuid.UUID) (db.Ticket, bool, error)
-	ListTicketsForBranch(ctx context.Context, branchID uuid.UUID) ([]db.Ticket, error)
+	ListTicketsForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.Ticket, error)
 	SetTicketStatus(ctx context.Context, businessID, ticketID uuid.UUID, status string, started, ready bool) (db.Ticket, error)
 	ListTicketLineStates(ctx context.Context, ticketID uuid.UUID) ([]db.TicketLineState, error)
 	SetTicketLineDone(ctx context.Context, ticketID, orderLineID uuid.UUID, done bool) error
@@ -124,12 +124,12 @@ type controllerService interface {
 	PlaceOrder(ctx context.Context, token string, req PlaceOrderReq) httpx.ServiceResult[OrderView]
 	TrackOrder(ctx context.Context, ref string) httpx.ServiceResult[OrderTrackView]
 	GetOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
-	ListOrders(ctx context.Context, branchID uuid.UUID, status string) httpx.ServiceResult[[]OrderView]
+	ListOrders(ctx context.Context, businessID, branchID uuid.UUID, status string) httpx.ServiceResult[[]OrderView]
 	ServeOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
 	VoidOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
 	BumpPrep(ctx context.Context, businessID, orderID uuid.UUID, addMinutes int32) httpx.ServiceResult[OrderView]
 
-	ListTickets(ctx context.Context, branchID uuid.UUID) httpx.ServiceResult[[]TicketView]
+	ListTickets(ctx context.Context, businessID, branchID uuid.UUID) httpx.ServiceResult[[]TicketView]
 	GetTicket(ctx context.Context, businessID, ticketID uuid.UUID) httpx.ServiceResult[TicketView]
 	StartTicket(ctx context.Context, businessID, ticketID uuid.UUID) httpx.ServiceResult[TicketView]
 	ReadyTicket(ctx context.Context, businessID, ticketID uuid.UUID) httpx.ServiceResult[TicketView]

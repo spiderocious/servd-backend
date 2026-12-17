@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"servd/backend/internal/platform/codes"
@@ -25,6 +26,10 @@ type RateLimitConfig struct {
 	Max    int           // max requests per window per key
 	Window time.Duration // the window length
 	Prefix string        // redis key prefix, e.g. "rl:demo"
+	// TrustedProxyCount is how many trusted reverse-proxy hops sit in front of the app. The client
+	// IP is taken from X-Forwarded-For counting this many entries from the RIGHT; a client-prepended
+	// XFF cannot move it (F-SEC-RL). 0 = trust no header, use the socket peer.
+	TrustedProxyCount int
 }
 
 // RateLimiter is a per-key fixed-window limiter backed by Redis.
@@ -54,7 +59,7 @@ func NewRateLimiter(rdb *goredis.Client, cfg RateLimitConfig, ru *ResponseUtil, 
 // it allows the request (fail-open) and logs.
 func (rl *RateLimiter) Middleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		ip := clientIP(c)
+		ip := clientIP(c, rl.cfg.TrustedProxyCount)
 		key := rl.cfg.Prefix + ":" + ip
 
 		allowed, retryAfter, err := rl.take(c.Request.Context(), key)
@@ -102,35 +107,33 @@ func (rl *RateLimiter) take(ctx context.Context, key string) (allowed bool, retr
 	return true, 0, nil
 }
 
-// clientIP resolves the caller IP, trusting the leftmost X-Forwarded-For entry when present
-// (Brimble/edge sets it) and falling back to gin's ClientIP.
-func clientIP(c *gin.Context) string {
-	if xff := c.GetHeader("X-Forwarded-For"); xff != "" {
-		// leftmost is the original client
-		if i := indexByte(xff, ','); i >= 0 {
-			return trimSpace(xff[:i])
-		}
-		return trimSpace(xff)
+// clientIP resolves the caller IP for rate limiting, counting trustedProxies hops from the RIGHT of
+// X-Forwarded-For (F-SEC-RL). X-Forwarded-For is appended left→right as a request crosses proxies,
+// so the RIGHTMOST entries are the ones written by infrastructure we control; the entry just to the
+// left of our trusted hops is the real client. A client can only PREPEND entries on the left, which
+// this ignores — so spoofing the header no longer rotates the per-IP window key.
+//
+//	trustedProxies = 0 → trust no header, use the socket peer (direct bind / local dev).
+//	trustedProxies = n → client = XFF entry at index len-1-n; if the client sent fewer entries than
+//	                     that (a short/absent header), fall back to the socket peer.
+func clientIP(c *gin.Context, trustedProxies int) string {
+	if trustedProxies <= 0 {
+		return c.RemoteIP()
 	}
-	return c.ClientIP()
-}
-
-// tiny local helpers to avoid pulling strings for two calls on a hot path
-func indexByte(s string, b byte) int {
-	for i := 0; i < len(s); i++ {
-		if s[i] == b {
-			return i
-		}
+	xff := c.GetHeader("X-Forwarded-For")
+	if xff == "" {
+		return c.RemoteIP()
 	}
-	return -1
-}
-func trimSpace(s string) string {
-	start, end := 0, len(s)
-	for start < end && (s[start] == ' ' || s[start] == '\t') {
-		start++
+	parts := strings.Split(xff, ",")
+	idx := len(parts) - 1 - trustedProxies
+	if idx < 0 {
+		// Fewer hops than expected — the chain is shorter than configured (misconfig or a request
+		// that didn't traverse all proxies). Use the socket peer rather than a client-controlled
+		// leftmost value, so the limit can't be bypassed by sending a short header.
+		return c.RemoteIP()
 	}
-	for end > start && (s[end-1] == ' ' || s[end-1] == '\t') {
-		end--
+	if ip := strings.TrimSpace(parts[idx]); ip != "" {
+		return ip
 	}
-	return s[start:end]
+	return c.RemoteIP()
 }

@@ -27,10 +27,13 @@ type fakeRepo struct {
 	accounts map[uuid.UUID]db.PayoutAccount
 	payouts  map[uuid.UUID]db.Payout
 	events   []string
+	// availInTx is what AvailableInTx returns inside the execute hold tx (BUG-06 solvency check).
+	// Default huge so the existing single-payout tests always pass the check; a test can lower it.
+	availInTx int64
 }
 
 func newFakeRepo() *fakeRepo {
-	return &fakeRepo{accounts: map[uuid.UUID]db.PayoutAccount{}, payouts: map[uuid.UUID]db.Payout{}}
+	return &fakeRepo{accounts: map[uuid.UUID]db.PayoutAccount{}, payouts: map[uuid.UUID]db.Payout{}, availInTx: 1 << 62}
 }
 
 func (f *fakeRepo) Tx(ctx context.Context, fn func(TxRepository) error) error { return fn(&fakeTx{f: f}) }
@@ -143,6 +146,20 @@ func (f *fakeRepo) MarkFailed(ctx context.Context, id uuid.UUID, reason string) 
 type fakeTx struct{ f *fakeRepo }
 
 func (t *fakeTx) Tx() pgx.Tx { return nil }
+func (t *fakeTx) LockBusinessLedger(ctx context.Context, _ uuid.UUID) error { return nil }
+func (t *fakeTx) AvailableInTx(ctx context.Context, _ uuid.UUID, cur money.Currency) (money.Money, error) {
+	return money.New(t.f.availInTx, cur), nil
+}
+func (t *fakeTx) FailApprovedInTx(ctx context.Context, id uuid.UUID, reason string) (bool, error) {
+	p, ok := t.f.payouts[id]
+	if !ok || p.Status != StatusApproved {
+		return false, nil
+	}
+	p.Status = StatusFailed
+	p.FailureReason = &reason
+	t.f.payouts[id] = p
+	return true, nil
+}
 func (t *fakeTx) MarkProcessing(ctx context.Context, id uuid.UUID, providerRef *string) (db.Payout, bool, error) {
 	return db.Payout{}, false, nil
 }

@@ -3,6 +3,7 @@ package payment
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"log/slog"
 	"strings"
 
@@ -14,8 +15,27 @@ import (
 	"servd/backend/internal/platform/providers"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+// Settle-path sentinels carried out of the settle tx so the caller maps them to the right code
+// (not the generic persist 500). They never leak past RecordCash.
+var (
+	errAlreadyPaid = errors.New("payment: order already paid (locked re-check)")
+	errOrderGone   = errors.New("payment: order vanished before settle lock")
+
+	errRefundNotFound      = errors.New("payment: refund target not found")
+	errRefundNotRefundable = errors.New("payment: payment not in a refundable state")
+	errRefundBadAmount     = errors.New("payment: refund amount must be positive")
+	errRefundTooMuch       = errors.New("payment: refund exceeds remaining refundable amount")
+)
+
+// isUniqueViolation reports whether err is a Postgres unique-constraint violation (SQLSTATE 23505).
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
 
 type service struct {
 	repo     Repository
@@ -42,15 +62,25 @@ func persist[T any](what string, err error) httpx.ServiceResult[T] {
 // is not separated out here from the order's frozen tax (that refinement can read the order's
 // tax_total); for the ledger's integrity today we split gross → fee + net, VAT folded into net, and
 // keep the post balanced. A later pass threads the order's tax_total into a tax_held line.
+// A zero gross (a free ₦0 order) posts NO ledger journal; the caller settles it without a post.
 func captureLines(sourceAccount string, gross money.Money) []ledger.Entry {
+	if gross.Amount() <= 0 {
+		return nil
+	}
 	feeMinor := gross.Amount() * platformFeeBps / 10000
-	fee := money.New(feeMinor, gross.Currency())
 	net := money.New(gross.Amount()-feeMinor, gross.Currency())
-	return []ledger.Entry{
+	lines := []ledger.Entry{
 		ledger.Debit(sourceAccount, gross),
 		ledger.Credit(ledger.AccountAvailable, net),
-		ledger.Credit(ledger.AccountPlatformFee, fee),
 	}
+	// Omit the platform-fee line when the fee truncates to 0 (gross < ⌈10000/feeBps⌉, BUG-05): a
+	// zero-amount line fails the ledger's positive-amount assertion and 500s the settle. With no fee
+	// line, net == gross and the two-line post still balances.
+	if feeMinor > 0 {
+		lines = append(lines,
+			ledger.Credit(ledger.AccountPlatformFee, money.New(feeMinor, gross.Currency())))
+	}
+	return lines
 }
 
 // ============================ initiate (pay-before / pay-at-table card|transfer) ============================
@@ -148,6 +178,19 @@ func (s *service) RecordCash(ctx context.Context, businessID uuid.UUID, req Reco
 	ref := newPaymentRef()
 	var out db.Payment
 	txErr := s.repo.Tx(ctx, func(tr TxRepository) error {
+		// Re-check payment state UNDER a FOR UPDATE lock on the order row (BUG-01). The pre-tx Lookup
+		// above is a fast-fail only; this is the authoritative guard. Two concurrent settles of the
+		// same order serialise on this lock — the second reads 'paid' and bails with no second credit.
+		state, ok, err := tr.LockOrderForSettle(ctx, businessID, orderID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errOrderGone // vanished between Lookup and lock
+		}
+		if state == "paid" {
+			return errAlreadyPaid
+		}
 		p, err := tr.CreatePayment(ctx, db.CreatePaymentParams{
 			Ref: ref, BusinessID: businessID, OrderID: pgtype.UUID{Bytes: orderID, Valid: true},
 			Provider: "cash", Method: MethodCash, AmountMinor: info.TotalMinor, Currency: info.Currency,
@@ -157,12 +200,16 @@ func (s *service) RecordCash(ctx context.Context, businessID uuid.UUID, req Reco
 			return err
 		}
 		out = p
-		if _, err := ledger.Post(ctx, tr.Tx(), ledger.Spec{
-			BusinessID: businessID, Kind: ledger.KindCash, IdempotencyKey: "cash:" + p.ID.String(),
-			Memo: "cash payment " + ref, OrderID: &orderID, PaymentID: &p.ID,
-			Lines: captureLines(ledger.AccountCash, gross),
-		}); err != nil {
-			return err
+		// A free ₦0 order has no money to move — skip the ledger post (which would be an empty,
+		// unbalanceable journal) and just flip the order to paid (BUG-05).
+		if lines := captureLines(ledger.AccountCash, gross); len(lines) > 0 {
+			if _, err := ledger.Post(ctx, tr.Tx(), ledger.Spec{
+				BusinessID: businessID, Kind: ledger.KindCash, IdempotencyKey: "cash:" + p.ID.String(),
+				Memo: "cash payment " + ref, OrderID: &orderID, PaymentID: &p.ID,
+				Lines: lines,
+			}); err != nil {
+				return err
+			}
 		}
 		if err := tr.SetOrderPaymentState(ctx, businessID, orderID, "paid"); err != nil {
 			return err
@@ -170,6 +217,16 @@ func (s *service) RecordCash(ctx context.Context, businessID uuid.UUID, req Reco
 		return s.emitPaid(ctx, tr, info, p)
 	})
 	if txErr != nil {
+		switch {
+		case errors.Is(txErr, errAlreadyPaid):
+			return fail[PaymentView](CodeAlreadyPaid)
+		case errors.Is(txErr, errOrderGone):
+			return fail[PaymentView](CodeOrderNotFound)
+		case isUniqueViolation(txErr):
+			// the partial unique index (one successful payment per order) rejected a racing
+			// second settle that slipped past the lock check — same outcome as already-paid.
+			return fail[PaymentView](CodeAlreadyPaid)
+		}
 		return persist[PaymentView]("record cash", txErr)
 	}
 	return httpx.Ok(toPaymentView(out), CodeCashRecorded)
@@ -245,12 +302,14 @@ func (s *service) captureSuccess(ctx context.Context, pmt db.Payment, ev provide
 			oid := uuid.UUID(marked.OrderID.Bytes)
 			orderID = &oid
 		}
-		if _, err := ledger.Post(ctx, tr.Tx(), ledger.Spec{
-			BusinessID: marked.BusinessID, Kind: ledger.KindOrderCapture,
-			IdempotencyKey: "capture:" + marked.ID.String(), Memo: "capture " + marked.Ref,
-			OrderID: orderID, PaymentID: &marked.ID, Lines: captureLines(ledger.AccountReceivable, gross),
-		}); err != nil {
-			return err
+		if lines := captureLines(ledger.AccountReceivable, gross); len(lines) > 0 {
+			if _, err := ledger.Post(ctx, tr.Tx(), ledger.Spec{
+				BusinessID: marked.BusinessID, Kind: ledger.KindOrderCapture,
+				IdempotencyKey: "capture:" + marked.ID.String(), Memo: "capture " + marked.Ref,
+				OrderID: orderID, PaymentID: &marked.ID, Lines: lines,
+			}); err != nil {
+				return err
+			}
 		}
 		if orderID != nil {
 			if err := tr.SetOrderPaymentState(ctx, marked.BusinessID, *orderID, "paid"); err != nil {
@@ -267,73 +326,90 @@ func (s *service) captureSuccess(ctx context.Context, pmt db.Payment, ev provide
 
 // ============================ refund ============================
 
-// Refund posts a reversal (RFC §6g), calls the provider, and flips the payment to refunded|partial.
+// Refund posts a reversal (RFC §6g) and flips the payment to refunded|partial, then asks the
+// provider to send the money back. The ledger journal is keyed on a UNIQUE per-refund id (not on
+// the amount — BUG-03), and the CUMULATIVE refunded total is re-checked under a FOR UPDATE lock on
+// the payment, so two equal-amount partial refunds can't both post or both over-draw: the one that
+// would exceed the payment total is rejected with refund_too_much, not silently swallowed as a
+// 200 that pays the provider twice. The provider call runs AFTER the ledger commits; a provider
+// failure reverses the just-posted journal so books and provider stay in step.
 func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundReq) httpx.ServiceResult[PaymentView] {
 	paymentID, err := uuid.Parse(strings.TrimSpace(req.PaymentID))
 	if err != nil {
 		return failFields[PaymentView](CodeValidation, map[string]string{"paymentId": "invalid"})
 	}
-	pmt, found, err := s.repo.GetPayment(ctx, businessID, paymentID)
-	if err != nil {
-		return persist[PaymentView]("get payment", err)
-	}
-	if !found {
-		return fail[PaymentView](CodePaymentNotFound)
-	}
-	if pmt.Status != StatusSuccessful && pmt.Status != StatusPartial {
-		return fail[PaymentView](CodeNotRefundable)
-	}
-	amtMinor := pmt.AmountMinor
-	if req.AmountMinor != nil {
-		amtMinor = *req.AmountMinor
-	}
-	if amtMinor <= 0 {
-		return fail[PaymentView](CodeBadAmount)
-	}
-	if amtMinor > pmt.AmountMinor {
-		return fail[PaymentView](CodeRefundTooMuch)
-	}
-	cur := money.Currency(pmt.Currency)
-	amt := money.New(amtMinor, cur)
-	partial := amtMinor < pmt.AmountMinor
 
-	prov, err := s.provider.Payment(ctx)
-	if err != nil {
-		return persist[PaymentView]("select provider", err)
-	}
-	pref := ""
-	if pmt.ProviderRef != nil {
-		pref = *pmt.ProviderRef
-	}
-	if _, err := prov.Refund(ctx, providers.RefundReq{ProviderRef: pref, Amount: amt}); err != nil {
-		return fail[PaymentView](CodeProviderDown)
-	}
+	// A unique identity for THIS refund attempt — the ledger idempotency key, so each legitimate
+	// refund posts its own journal (two equal partials no longer collide on an amount-folded key).
+	refundID := uuid.New()
 
-	var out db.Payment
+	var (
+		out        db.Payment
+		amtMinor   int64
+		orderState string
+		orderIDOpt *uuid.UUID
+		pref       string
+		cur        money.Currency
+	)
 	txErr := s.repo.Tx(ctx, func(tr TxRepository) error {
-		var orderID *uuid.UUID
+		pmt, found, err := tr.LockPaymentForUpdate(ctx, businessID, paymentID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return errRefundNotFound
+		}
+		if pmt.Status != StatusSuccessful && pmt.Status != StatusPartial {
+			return errRefundNotRefundable
+		}
+		amtMinor = pmt.AmountMinor
+		if req.AmountMinor != nil {
+			amtMinor = *req.AmountMinor
+		}
+		if amtMinor <= 0 {
+			return errRefundBadAmount
+		}
+		// Cumulative ceiling (read under the lock): prior refunds + this one must not exceed the
+		// payment. This is what stops a duplicate equal-amount refund — once the first is counted,
+		// the second would exceed the total and is rejected.
+		prior, err := tr.SumRefundedMinor(ctx, pmt.ID)
+		if err != nil {
+			return err
+		}
+		if prior+amtMinor > pmt.AmountMinor {
+			return errRefundTooMuch
+		}
+		cur = money.Currency(pmt.Currency)
+		amt := money.New(amtMinor, cur)
+
 		if pmt.OrderID.Valid {
 			oid := uuid.UUID(pmt.OrderID.Bytes)
-			orderID = &oid
+			orderIDOpt = &oid
 		}
+		if pmt.ProviderRef != nil {
+			pref = *pmt.ProviderRef
+		}
+
 		if _, err := ledger.Post(ctx, tr.Tx(), ledger.Spec{
-			BusinessID: businessID, Kind: ledger.KindRefund, IdempotencyKey: "refund:" + pmt.ID.String() + ":" + amt.String(),
-			Memo: "refund " + pmt.Ref, OrderID: orderID, PaymentID: &pmt.ID,
+			BusinessID: businessID, Kind: ledger.KindRefund, IdempotencyKey: "refund:" + refundID.String(),
+			Memo: "refund " + pmt.Ref, OrderID: orderIDOpt, PaymentID: &pmt.ID,
 			Lines: []ledger.Entry{ledger.Debit(ledger.AccountAvailable, amt), ledger.Credit(ledger.AccountReceivable, amt)},
 		}); err != nil {
 			return err
 		}
-		status := StatusRefunded
-		orderState := "refunded"
-		if partial {
-			status = StatusPartial
-			orderState = "partial"
+
+		// fully refunded iff the cumulative total now equals the payment; else partial.
+		status := StatusPartial
+		orderState = "partial"
+		if prior+amtMinor >= pmt.AmountMinor {
+			status = StatusRefunded
+			orderState = "refunded"
 		}
 		if err := tr.SetRefundStatus(ctx, businessID, pmt.ID, status); err != nil {
 			return err
 		}
-		if orderID != nil {
-			if err := tr.SetOrderPaymentState(ctx, businessID, *orderID, orderState); err != nil {
+		if orderIDOpt != nil {
+			if err := tr.SetOrderPaymentState(ctx, businessID, *orderIDOpt, orderState); err != nil {
 				return err
 			}
 		}
@@ -346,9 +422,50 @@ func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundRe
 		})
 	})
 	if txErr != nil {
+		switch {
+		case errors.Is(txErr, errRefundNotFound):
+			return fail[PaymentView](CodePaymentNotFound)
+		case errors.Is(txErr, errRefundNotRefundable):
+			return fail[PaymentView](CodeNotRefundable)
+		case errors.Is(txErr, errRefundBadAmount):
+			return fail[PaymentView](CodeBadAmount)
+		case errors.Is(txErr, errRefundTooMuch):
+			return fail[PaymentView](CodeRefundTooMuch)
+		}
 		return persist[PaymentView]("refund", txErr)
 	}
+
+	// Ledger is committed. Now ask the provider to actually send the money. On failure, reverse the
+	// journal we just posted (keyed to this refund id) so books match what the provider did.
+	prov, perr := s.provider.Payment(ctx)
+	if perr != nil {
+		s.reverseRefund(ctx, businessID, refundID, cur, amtMinor)
+		return persist[PaymentView]("select provider", perr)
+	}
+	if _, rerr := prov.Refund(ctx, providers.RefundReq{ProviderRef: pref, Amount: money.New(amtMinor, cur)}); rerr != nil {
+		s.reverseRefund(ctx, businessID, refundID, cur, amtMinor)
+		return fail[PaymentView](CodeProviderDown)
+	}
 	return httpx.Ok(toPaymentView(out), CodeRefunded)
+}
+
+// reverseRefund undoes a refund journal whose provider call failed, keyed on the refund id so it is
+// idempotent. Best-effort: a reversal failure is logged (the imbalance gauge would also surface it),
+// never masked as success to the caller — the caller already returns the provider-down failure.
+func (s *service) reverseRefund(ctx context.Context, businessID, refundID uuid.UUID, cur money.Currency, amtMinor int64) {
+	amt := money.New(amtMinor, cur)
+	err := s.repo.Tx(ctx, func(tr TxRepository) error {
+		_, e := ledger.Post(ctx, tr.Tx(), ledger.Spec{
+			BusinessID: businessID, Kind: ledger.KindReversal, IdempotencyKey: "refund-rev:" + refundID.String(),
+			Memo: "refund reversal " + refundID.String(),
+			Lines: []ledger.Entry{ledger.Credit(ledger.AccountAvailable, amt), ledger.Debit(ledger.AccountReceivable, amt)},
+		})
+		return e
+	})
+	if err != nil {
+		s.log.Error("refund provider failed AND reversal failed — needs reconciliation",
+			"refund", refundID.String(), "business", businessID.String(), "err", err.Error())
+	}
 }
 
 // ============================ reads ============================

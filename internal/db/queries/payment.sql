@@ -12,6 +12,12 @@ RETURNING *;
 -- name: GetPayment :one
 SELECT * FROM payments WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
 
+-- name: GetPaymentForUpdate :one
+-- Row-locked payment fetch for the refund path (BUG-03): the refund tx locks the payment row, then
+-- sums prior refunds under the lock, so two concurrent equal-amount refunds serialise and the
+-- cumulative-refund ceiling is enforced race-free.
+SELECT * FROM payments WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id) FOR UPDATE;
+
 -- name: GetPaymentByRef :one
 SELECT * FROM payments WHERE ref = $1;
 

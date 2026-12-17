@@ -78,6 +78,29 @@ type txRepo struct {
 
 func (r *txRepo) Tx() pgx.Tx { return r.tx }
 
+func (r *txRepo) LockOrderForSettle(ctx context.Context, businessID, orderID uuid.UUID) (string, bool, error) {
+	o, err := r.q.GetOrderForUpdate(ctx, db.GetOrderForUpdateParams{ID: orderID, BusinessID: businessID})
+	if noRows(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return o.PaymentState, true, nil
+}
+
+func (r *txRepo) LockPaymentForUpdate(ctx context.Context, businessID, paymentID uuid.UUID) (db.Payment, bool, error) {
+	p, err := r.q.GetPaymentForUpdate(ctx, db.GetPaymentForUpdateParams{ID: paymentID, BusinessID: businessID})
+	if noRows(err) {
+		return db.Payment{}, false, nil
+	}
+	return p, err == nil, err
+}
+
+func (r *txRepo) SumRefundedMinor(ctx context.Context, paymentID uuid.UUID) (int64, error) {
+	return r.q.SumRefundedMinorForPayment(ctx, pgtype.UUID{Bytes: paymentID, Valid: true})
+}
+
 func (r *txRepo) CreatePayment(ctx context.Context, p db.CreatePaymentParams) (db.Payment, error) {
 	return r.q.CreatePayment(ctx, p)
 }

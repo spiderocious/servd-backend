@@ -24,14 +24,18 @@ type Deps struct {
 	Principal    PrincipalFunc
 	Auth         gin.HandlerFunc
 	RequireOwner gin.HandlerFunc
+	// RequireActive blocks a suspended business from the money-moving routes even with a still-valid
+	// access token minted before suspension (BUG-08). Optional — a nil gate is a no-op (tests).
+	RequireActive gin.HandlerFunc
 }
 
 type Module struct {
-	controller   *controller
-	Service      Service // exported: the worker executor seam (RunApproved + VerifyProcessing)
-	svc          *service
-	auth         gin.HandlerFunc
-	requireOwner gin.HandlerFunc
+	controller    *controller
+	Service       Service // exported: the worker executor seam (RunApproved + VerifyProcessing)
+	svc           *service
+	auth          gin.HandlerFunc
+	requireOwner  gin.HandlerFunc
+	requireActive gin.HandlerFunc
 }
 
 func New(d Deps) *Module {
@@ -41,11 +45,12 @@ func New(d Deps) *Module {
 	}
 	svc := NewService(NewRepo(d.Pool), d.Provider, d.Balances, banks, d.Log)
 	return &Module{
-		controller:   newController(svc, d.RU, d.Principal),
-		Service:      svc,
-		svc:          svc,
-		auth:         d.Auth,
-		requireOwner: d.RequireOwner,
+		controller:    newController(svc, d.RU, d.Principal),
+		Service:       svc,
+		svc:           svc,
+		auth:          d.Auth,
+		requireOwner:  d.RequireOwner,
+		requireActive: d.RequireActive,
 	}
 }
 
@@ -61,6 +66,9 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	// forbids a static child and a param child at the same position).
 	owner := r.Group("/owner")
 	owner.Use(m.auth, m.requireOwner)
+	if m.requireActive != nil {
+		owner.Use(m.requireActive) // BUG-08: a suspended tenant can't request/approve payouts
+	}
 	{
 		// the payouts collection
 		owner.GET("/payouts", m.controller.listPayouts)

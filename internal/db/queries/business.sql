@@ -11,6 +11,12 @@ SELECT * FROM businesses WHERE id = $1;
 -- name: GetBusinessBySlug :one
 SELECT * FROM businesses WHERE slug = $1;
 
+-- name: GetBusinessStatus :one
+-- Cheap status probe for the money-route suspension gate (BUG-08). Not on the general hot path —
+-- only the low-RPS money/payout routes read it (optionally cached), so a suspended tenant can't
+-- settle cash or withdraw within the ≤15m access-token window after suspension.
+SELECT status FROM businesses WHERE id = $1;
+
 -- name: UpdateBusinessProfile :one
 UPDATE businesses
 SET name = sqlc.arg(name), type = sqlc.narg(type), timezone = sqlc.arg(timezone), updated_at = now()

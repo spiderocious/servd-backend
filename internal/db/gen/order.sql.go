@@ -414,6 +414,51 @@ func (q *Queries) GetOrderByRef(ctx context.Context, ref string) (Order, error) 
 	return i, err
 }
 
+const getOrderForUpdate = `-- name: GetOrderForUpdate :one
+SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at FROM orders WHERE id = $1 AND business_id = $2 FOR UPDATE
+`
+
+type GetOrderForUpdateParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+// Row-locked order fetch for the settle path (BUG-01): the cash-settle tx takes FOR UPDATE on the
+// order row, then re-checks payment_state under the lock, so two concurrent settles of one order
+// serialise — the second sees payment_state='paid' and is rejected instead of double-crediting.
+func (q *Queries) GetOrderForUpdate(ctx context.Context, arg GetOrderForUpdateParams) (Order, error) {
+	row := q.db.QueryRow(ctx, getOrderForUpdate, arg.ID, arg.BusinessID)
+	var i Order
+	err := row.Scan(
+		&i.ID,
+		&i.Ref,
+		&i.BusinessID,
+		&i.BranchID,
+		&i.TableID,
+		&i.SessionID,
+		&i.Status,
+		&i.Currency,
+		&i.SubtotalMinor,
+		&i.DiscountMinor,
+		&i.ServiceChargeMinor,
+		&i.TaxTotalMinor,
+		&i.TotalMinor,
+		&i.TaxLines,
+		&i.PaymentState,
+		&i.PaymentMode,
+		&i.PrepTargetMinutes,
+		&i.Note,
+		&i.PlacedAt,
+		&i.StartedAt,
+		&i.ReadyAt,
+		&i.ServedAt,
+		&i.VoidedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getTableSession = `-- name: GetTableSession :one
 SELECT id, business_id, branch_id, table_id, opened_at, closed_at, seated_count, owner_user_id, created_at FROM table_sessions WHERE id = $1 AND business_id = $2
 `
@@ -532,19 +577,28 @@ func (q *Queries) ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]Orde
 }
 
 const listOrdersForBranch = `-- name: ListOrdersForBranch :many
-SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at FROM orders WHERE branch_id = $1
-  AND ($2::text IS NULL OR status = $2)
-ORDER BY placed_at DESC LIMIT $3
+SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at FROM orders WHERE business_id = $1 AND branch_id = $2
+  AND ($3::text IS NULL OR status = $3)
+ORDER BY placed_at DESC LIMIT $4
 `
 
 type ListOrdersForBranchParams struct {
-	BranchID uuid.UUID
-	Status   *string
-	Lim      int32
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+	Status     *string
+	Lim        int32
 }
 
+// Tenant-scoped on BOTH business_id and branch_id (rule §6): a foreign branch UUID from another
+// business yields zero rows, never that business's orders (BUG-02). business_id comes from the
+// authenticated principal, branch_id from the URL.
 func (q *Queries) ListOrdersForBranch(ctx context.Context, arg ListOrdersForBranchParams) ([]Order, error) {
-	rows, err := q.db.Query(ctx, listOrdersForBranch, arg.BranchID, arg.Status, arg.Lim)
+	rows, err := q.db.Query(ctx, listOrdersForBranch,
+		arg.BusinessID,
+		arg.BranchID,
+		arg.Status,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -640,11 +694,18 @@ func (q *Queries) ListOrdersForSession(ctx context.Context, sessionID pgtype.UUI
 }
 
 const listReadyTicketsForBranch = `-- name: ListReadyTicketsForBranch :many
-SELECT id, order_id, business_id, branch_id, station_id, status, note, new_at, started_at, ready_at, created_at, updated_at FROM tickets WHERE branch_id = $1 AND status = 'ready' ORDER BY ready_at
+SELECT id, order_id, business_id, branch_id, station_id, status, note, new_at, started_at, ready_at, created_at, updated_at FROM tickets WHERE business_id = $1 AND branch_id = $2
+  AND status = 'ready' ORDER BY ready_at
 `
 
-func (q *Queries) ListReadyTicketsForBranch(ctx context.Context, branchID uuid.UUID) ([]Ticket, error) {
-	rows, err := q.db.Query(ctx, listReadyTicketsForBranch, branchID)
+type ListReadyTicketsForBranchParams struct {
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+}
+
+// Tenant-scoped on business_id + branch_id (rule §6), matching ListTicketsForBranch (BUG-02).
+func (q *Queries) ListReadyTicketsForBranch(ctx context.Context, arg ListReadyTicketsForBranchParams) ([]Ticket, error) {
+	rows, err := q.db.Query(ctx, listReadyTicketsForBranch, arg.BusinessID, arg.BranchID)
 	if err != nil {
 		return nil, err
 	}
@@ -706,11 +767,18 @@ func (q *Queries) ListTicketLineStates(ctx context.Context, ticketID uuid.UUID) 
 }
 
 const listTicketsForBranch = `-- name: ListTicketsForBranch :many
-SELECT id, order_id, business_id, branch_id, station_id, status, note, new_at, started_at, ready_at, created_at, updated_at FROM tickets WHERE branch_id = $1 AND status <> 'ready' ORDER BY new_at
+SELECT id, order_id, business_id, branch_id, station_id, status, note, new_at, started_at, ready_at, created_at, updated_at FROM tickets WHERE business_id = $1 AND branch_id = $2
+  AND status <> 'ready' ORDER BY new_at
 `
 
-func (q *Queries) ListTicketsForBranch(ctx context.Context, branchID uuid.UUID) ([]Ticket, error) {
-	rows, err := q.db.Query(ctx, listTicketsForBranch, branchID)
+type ListTicketsForBranchParams struct {
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+}
+
+// Tenant-scoped on business_id + branch_id (rule §6); a foreign branch UUID returns nothing (BUG-02).
+func (q *Queries) ListTicketsForBranch(ctx context.Context, arg ListTicketsForBranchParams) ([]Ticket, error) {
+	rows, err := q.db.Query(ctx, listTicketsForBranch, arg.BusinessID, arg.BranchID)
 	if err != nil {
 		return nil, err
 	}

@@ -290,10 +290,7 @@ func (s *service) Login(ctx context.Context, in LoginInput) httpx.ServiceResult[
 	if err != nil {
 		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("perms: " + err.Error()))
 	}
-	aud := auth.AudStaff
-	if isOwner(user, perms) {
-		aud = auth.AudOwner
-	}
+	aud := s.audienceFor(ctx, user)
 	pair, failure := s.mintSession(ctx, user, user.BusinessID, perms, "", aud, nil)
 	if failure != nil {
 		return httpx.Err[TokenView](*failure)
@@ -339,10 +336,7 @@ func (s *service) Refresh(ctx context.Context, in RefreshInput) httpx.ServiceRes
 		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("rotate: " + err.Error()))
 	}
 
-	aud := auth.AudStaff
-	if isOwner(user, perms) {
-		aud = auth.AudOwner
-	}
+	aud := s.audienceFor(ctx, user)
 	access, accessExp, err := s.mintAccess(user, user.BusinessID, perms, "", aud, sess.ID.String())
 	if err != nil {
 		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("mint: " + err.Error()))
@@ -596,10 +590,22 @@ func (s *service) mintAccess(user UserRow, businessID uuid.UUID, perms []string,
 	return s.issuer.Mint(claims)
 }
 
-// isOwner reports whether a user is the business owner (holds the full permission set via an
-// owner-kind role). Used to stamp the token audience.
-func isOwner(user UserRow, perms []string) bool {
-	return len(perms) >= len(auth.AllPerms)
+// audienceFor stamps the token audience from the user's ROLE KIND, never from how many permissions
+// the role happens to hold (BUG-07). Only a user attached to an owner-kind role is minted aud=owner;
+// a staff member granted all 14 permissions stays aud=staff and never passes RequireOwner() gates.
+// A lookup error or a user with no/foreign role defaults to the least-privileged staff audience.
+func (s *service) audienceFor(ctx context.Context, user UserRow) string {
+	if !user.RoleID.Valid {
+		return auth.AudStaff
+	}
+	role, found, err := s.repo.GetRole(ctx, user.BusinessID, uuid.UUID(user.RoleID.Bytes))
+	if err != nil || !found {
+		return auth.AudStaff
+	}
+	if role.Kind == "owner" {
+		return auth.AudOwner
+	}
+	return auth.AudStaff
 }
 
 // sanitizePerms drops any permission string not in the catalogue (defends against a client

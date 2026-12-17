@@ -51,16 +51,41 @@ func TestRateLimiterFailOpen(t *testing.T) {
 	}
 }
 
-// TestRateLimiterWindowBoundary verifies the allow/deny boundary against a real in-memory-ish
-// Redis if one is reachable; it is skipped when no Redis is available, so the suite stays
-// hermetic in CI (where fail-open is covered above).
-func TestClientIPPrefersXFF(t *testing.T) {
+// TestClientIPCountsTrustedProxiesFromRight verifies the hardened IP resolution (F-SEC-RL): with
+// one trusted proxy hop, the client is the X-Forwarded-For entry JUST LEFT of the rightmost, and a
+// client-prepended spoof entry does NOT shift it. 0 trusted proxies ignores the header entirely.
+func TestClientIPCountsTrustedProxiesFromRight(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	req, _ := http.NewRequest(http.MethodPost, "/", nil)
-	req.Header.Set("X-Forwarded-For", "198.51.100.23, 10.0.0.1")
-	c.Request = req
-	if got := clientIP(c); got != "198.51.100.23" {
-		t.Fatalf("clientIP: want leftmost XFF 198.51.100.23, got %q", got)
+
+	newCtx := func(xff string) *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req, _ := http.NewRequest(http.MethodPost, "/", nil)
+		req.RemoteAddr = "203.0.113.9:4444" // the socket peer (the trusted proxy, in prod)
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		c.Request = req
+		return c
+	}
+
+	// One trusted proxy: real client is the entry left of the rightmost (the proxy-written hop).
+	if got := clientIP(newCtx("198.51.100.23, 10.0.0.1"), 1); got != "198.51.100.23" {
+		t.Fatalf("one trusted proxy: want client 198.51.100.23, got %q", got)
+	}
+
+	// A spoofed leftmost entry must NOT become the key: with one trusted proxy the client is still
+	// the second-from-right. "evil" prepended by the client is ignored.
+	if got := clientIP(newCtx("evil, 198.51.100.23, 10.0.0.1"), 1); got != "198.51.100.23" {
+		t.Fatalf("spoofed XFF: want real client 198.51.100.23, got %q (spoof bypassed the limiter)", got)
+	}
+
+	// Too few hops for the configured trust → fall back to the socket peer, not a client value.
+	if got := clientIP(newCtx("just-one"), 1); got != "203.0.113.9" {
+		t.Fatalf("short header: want socket peer 203.0.113.9, got %q", got)
+	}
+
+	// Zero trusted proxies → ignore the header, use the socket peer.
+	if got := clientIP(newCtx("198.51.100.23, 10.0.0.1"), 0); got != "203.0.113.9" {
+		t.Fatalf("no trusted proxy: want socket peer 203.0.113.9, got %q", got)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"log/slog"
 
@@ -22,6 +23,10 @@ import (
 // 'preparing' (RFC §3d.iv). During it the register can still edit/void cleanly. The server is the
 // clock — the timer the guest sees is rendered from placed_at, never a device clock.
 const autoAdvanceAfter = 30 * time.Second
+
+// maxLineQty caps a single order line's quantity (N-02): a kitchen-plausible ceiling that also keeps
+// line-total int64 math well clear of overflow.
+const maxLineQty = 10000
 
 // defaultPrepTargetMinutes is the kitchen's default promise when no per-item prep time is known.
 const defaultPrepTargetMinutes = 20
@@ -72,6 +77,12 @@ func (s *service) PlaceOrder(ctx context.Context, token string, req PlaceOrderRe
 	if len(req.Lines) == 0 {
 		return fail[OrderView](CodeEmptyOrder)
 	}
+	// Reject control characters (NUL at minimum) in the order note at the boundary (BUG-09): Postgres
+	// text columns can't store U+0000, so an unsanitized NUL reaches pgx and the persist catch-all
+	// turns a bad-input into a 500 server-fault. Return a clean validation code instead.
+	if hasControlChars(req.Note) {
+		return failFields[OrderView](CodeValidation, map[string]string{"note": "must not contain control characters"})
+	}
 
 	branch := scope.BranchID
 	// Price + snapshot every line. We accumulate the rows to insert so the whole order is one tx.
@@ -84,6 +95,15 @@ func (s *service) PlaceOrder(ctx context.Context, token string, req PlaceOrderRe
 	for i, l := range req.Lines {
 		if l.Qty < 1 {
 			return failFields[OrderView](CodeBadQty, map[string]string{fmt.Sprintf("lines.%d.qty", i): "must be at least 1"})
+		}
+		// Sane per-line quantity ceiling (N-02): a real kitchen never makes thousands of one line, and
+		// a ceiling also keeps the int64 line-total math far from any overflow edge. A guest can't
+		// place a multi-billion-naira order any more.
+		if l.Qty > maxLineQty {
+			return failFields[OrderView](CodeBadQty, map[string]string{fmt.Sprintf("lines.%d.qty", i): fmt.Sprintf("must be at most %d", maxLineQty)})
+		}
+		if hasControlChars(l.Note) {
+			return failFields[OrderView](CodeValidation, map[string]string{fmt.Sprintf("lines.%d.note", i): "must not contain control characters"})
 		}
 		itemID, err := uuid.Parse(strings.TrimSpace(l.ItemID))
 		if err != nil {
@@ -261,12 +281,12 @@ func (s *service) GetOrder(ctx context.Context, businessID, orderID uuid.UUID) h
 }
 
 // ListOrders is the register board (GET /branches/:id/orders?status=). Empty status ⇒ all live.
-func (s *service) ListOrders(ctx context.Context, branchID uuid.UUID, status string) httpx.ServiceResult[[]OrderView] {
+func (s *service) ListOrders(ctx context.Context, businessID, branchID uuid.UUID, status string) httpx.ServiceResult[[]OrderView] {
 	var st *string
 	if s := strings.TrimSpace(status); s != "" {
 		st = &s
 	}
-	rows, err := s.repo.ListOrdersForBranch(ctx, branchID, st, 200)
+	rows, err := s.repo.ListOrdersForBranch(ctx, businessID, branchID, st, 200)
 	if err != nil {
 		return persist[[]OrderView]("list orders", err)
 	}
@@ -415,8 +435,8 @@ func (s *service) LookupForPayment(ctx context.Context, businessID, orderID uuid
 // ============================ KITCHEN TICKETS ============================
 
 // ListTickets is the kitchen display (GET /branches/:id/tickets): active tickets only (not ready).
-func (s *service) ListTickets(ctx context.Context, branchID uuid.UUID) httpx.ServiceResult[[]TicketView] {
-	rows, err := s.repo.ListTicketsForBranch(ctx, branchID)
+func (s *service) ListTickets(ctx context.Context, businessID, branchID uuid.UUID) httpx.ServiceResult[[]TicketView] {
+	rows, err := s.repo.ListTicketsForBranch(ctx, businessID, branchID)
 	if err != nil {
 		return persist[[]TicketView]("list tickets", err)
 	}
@@ -675,4 +695,23 @@ func newOrderRef() string {
 		out[i] = alphabet[int(b[i])%len(alphabet)]
 	}
 	return "SV-" + string(out)
+}
+
+// hasControlChars reports whether a free-text note contains a disallowed control character (BUG-09).
+// NUL (U+0000) in particular cannot be stored in a Postgres text column; rather than let it reach
+// pgx and surface as a 500, we reject it at the boundary. Tab/newline/CR are allowed (a guest can
+// legitimately type them in a note); every other C0/C1 control and the Unicode NUL is rejected.
+func hasControlChars(note *string) bool {
+	if note == nil {
+		return false
+	}
+	for _, r := range *note {
+		if r == '\t' || r == '\n' || r == '\r' {
+			continue
+		}
+		if r == 0 || unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
 }

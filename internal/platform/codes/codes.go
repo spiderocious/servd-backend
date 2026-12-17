@@ -99,6 +99,10 @@ var (
 	Forbidden = New("SV-AUTHZ-ERR-0001", "request.forbidden", SevForbidden, http.StatusForbidden)
 	// FeatureLocked — the action needs a plan feature the business doesn't have (RFC §5e.iii).
 	FeatureLocked = New("SV-PLAN-ERR-0001", "request.feature_locked", SevForbidden, http.StatusForbidden)
+	// BusinessSuspended — the tenant is suspended; money-moving + payout routes are blocked even for
+	// a still-valid access token minted before suspension (BUG-08). 403 with a distinct code so the
+	// UI can tell "suspended" apart from an ordinary permission denial.
+	BusinessSuspended = New("SV-AUTHZ-ERR-0009", "request.business_suspended", SevForbidden, http.StatusForbidden)
 	// OKGeneric — a generic success when a module has no more specific OK code.
 	OKGeneric = New("SV-REQ-OK-0001", "request.ok", SevOK, http.StatusOK)
 )

@@ -249,6 +249,13 @@ func (s *service) SuspendBusiness(ctx context.Context, p Principal, id uuid.UUID
 	if err := s.repo.Suspend(ctx, id, strings.TrimSpace(req.Reason), p.AdminID); err != nil {
 		return failDiag[BusinessDetailView](CodePersist, "suspend: "+err.Error())
 	}
+	// Revoke the tenant's live refresh sessions so suspension actually bites (BUG-08): without this
+	// the suspended owner keeps minting fresh access tokens for the 30-day refresh window. Access
+	// tokens already issued still validate until they expire (≤15m); the money-route suspension gate
+	// closes that short window for the money-moving + payout paths.
+	if err := s.repo.RevokeBusinessSessions(ctx, id); err != nil {
+		return failDiag[BusinessDetailView](CodePersist, "revoke sessions: "+err.Error())
+	}
 	s.writeAudit(ctx, id.String(), p.AdminID, p.Role, audit.ActionBusinessSuspended, map[string]any{"reason": req.Reason})
 	return s.GetBusinessAs(ctx, id, CodeBusinessSuspended)
 }

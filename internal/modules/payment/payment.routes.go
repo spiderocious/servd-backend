@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
@@ -11,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 // Deps are injected by the composition root. Staff payment actions need auth + collect-payments
@@ -19,6 +21,7 @@ import (
 // must stay reachable even if the payments feature is flagged off.
 type Deps struct {
 	Pool           *pgxpool.Pool
+	Redis          *goredis.Client // for the Idempotency-Key middleware on money routes (BUG-04)
 	RU             *httpx.ResponseUtil
 	Log            *slog.Logger
 	Provider       Provider
@@ -28,14 +31,20 @@ type Deps struct {
 	Auth           gin.HandlerFunc
 	RequireCollect gin.HandlerFunc // collect-payments
 	RequireRefund  gin.HandlerFunc // issue-refunds
+	// RequireActive blocks a suspended business from settling/refunding even with a still-valid
+	// access token minted before suspension (BUG-08). Optional — a nil gate is a no-op (tests).
+	RequireActive gin.HandlerFunc
 }
 
 type Module struct {
 	controller     *controller
 	svc            *service
+	ru             *httpx.ResponseUtil
+	redis          *goredis.Client
 	auth           gin.HandlerFunc
 	requireCollect gin.HandlerFunc
 	requireRefund  gin.HandlerFunc
+	requireActive  gin.HandlerFunc
 }
 
 func New(d Deps) *Module {
@@ -43,9 +52,12 @@ func New(d Deps) *Module {
 	return &Module{
 		controller:     newController(svc, d.RU, d.Principal),
 		svc:            svc,
+		ru:             d.RU,
+		redis:          d.Redis,
 		auth:           d.Auth,
 		requireCollect: d.RequireCollect,
 		requireRefund:  d.RequireRefund,
+		requireActive:  d.RequireActive,
 	}
 }
 
@@ -74,14 +86,28 @@ func (m *Module) AdminRefund(ctx context.Context, businessID, paymentID uuid.UUI
 
 // Register mounts the payment routes (RFC §10 staff + §6f webhooks).
 func (m *Module) Register(r *gin.RouterGroup) {
-	// staff payment actions — auth + collect-payments
+	// staff payment actions — auth + collect-payments (+ suspension gate, BUG-08).
 	staff := r.Group("/staff/payments")
 	staff.Use(m.auth, m.requireCollect)
+	if m.requireActive != nil {
+		staff.Use(m.requireActive)
+	}
 	{
-		staff.POST("/charge", m.controller.initiate)
-		staff.POST("/cash", m.controller.cash)
+		// BUG-04: the Idempotency-Key is REQUIRED on the money-moving POSTs (API.md), mounted per
+		// route with a route-scoped key so a client retry replays the first response instead of
+		// re-running the handler (which also blunts the double-settle/double-refund races). GET/:id
+		// stays header-free. The mw is a no-op when Redis isn't wired (reduced test wiring).
+		charge, cash, refund := m.controller.initiate, m.controller.cash, m.controller.refund
+		if m.redis != nil {
+			staff.POST("/charge", httpx.Idempotency(m.redis, m.ru, "pay:charge", true, 24*time.Hour), charge)
+			staff.POST("/cash", httpx.Idempotency(m.redis, m.ru, "pay:cash", true, 24*time.Hour), cash)
+			staff.POST("/refund", httpx.Idempotency(m.redis, m.ru, "pay:refund", true, 24*time.Hour), m.requireRefund, refund)
+		} else {
+			staff.POST("/charge", charge)
+			staff.POST("/cash", cash)
+			staff.POST("/refund", m.requireRefund, refund)
+		}
 		staff.GET("/:id", m.controller.get)
-		staff.POST("/refund", m.requireRefund, m.controller.refund) // extra issue-refunds gate
 	}
 	// Payments for an order. The path segment MUST use the SAME wildcard name (`:id`) the order
 	// module registers at `/staff/orders/:id/...` — gin/httprouter forbids two different param names

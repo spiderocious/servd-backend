@@ -49,6 +49,15 @@ func (m *Module) Authenticator() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
+		// Reject an ADMIN-audience token on business routes (N-03): admin tokens are minted by the
+		// same issuer/secret, so they verify here, but an admin principal has no business identity
+		// (biz=nil) and no business perms. Keeping the audiences disjoint is tidier than relying on
+		// downstream handlers to tolerate a nil biz.
+		if claims.Audience == auth.AudAdmin {
+			ru.FailCode(c, codes.Unauthorized)
+			c.Abort()
+			return
+		}
 		c.Set(principalKey, Principal{
 			UserID:      claims.UserID,
 			BusinessID:  claims.BusinessID,
@@ -76,6 +85,11 @@ func (m *Module) OptionalAuthenticator() gin.HandlerFunc {
 		}
 		claims, err := issuer.Verify(raw)
 		if err != nil {
+			c.Next()
+			return
+		}
+		// Admin tokens don't resolve a business principal here (N-03) — treat as anonymous.
+		if claims.Audience == auth.AudAdmin {
 			c.Next()
 			return
 		}

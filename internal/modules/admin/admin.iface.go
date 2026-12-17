@@ -27,6 +27,9 @@ type Repository interface {
 	CountBusinesses(ctx context.Context, search, status *string) (int64, error)
 	BusinessDetail(ctx context.Context, id uuid.UUID) (db.AdminBusinessDetailRow, bool, error)
 	Suspend(ctx context.Context, id uuid.UUID, reason string, by uuid.UUID) error
+	// RevokeBusinessSessions revokes every live refresh session of a business, called on suspend so a
+	// suspended tenant can't renew access for 30 days (BUG-08).
+	RevokeBusinessSessions(ctx context.Context, businessID uuid.UUID) error
 	Reactivate(ctx context.Context, id uuid.UUID) error
 	PlatformCounts(ctx context.Context) (db.AdminPlatformCountsRow, error)
 }

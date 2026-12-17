@@ -235,6 +235,20 @@ func (q *Queries) GetBusinessSettings(ctx context.Context, businessID uuid.UUID)
 	return i, err
 }
 
+const getBusinessStatus = `-- name: GetBusinessStatus :one
+SELECT status FROM businesses WHERE id = $1
+`
+
+// Cheap status probe for the money-route suspension gate (BUG-08). Not on the general hot path —
+// only the low-RPS money/payout routes read it (optionally cached), so a suspended tenant can't
+// settle cash or withdraw within the ≤15m access-token window after suspension.
+func (q *Queries) GetBusinessStatus(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getBusinessStatus, id)
+	var status string
+	err := row.Scan(&status)
+	return status, err
+}
+
 const getDefaultBranch = `-- name: GetDefaultBranch :one
 SELECT id, business_id, name, address, state, lga, is_default, status, created_at, updated_at FROM branches WHERE business_id = $1 AND is_default = true LIMIT 1
 `

@@ -89,8 +89,8 @@ func (r *pgRepo) ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]db.Or
 	return r.q.ListOrderLines(ctx, orderID)
 }
 
-func (r *pgRepo) ListOrdersForBranch(ctx context.Context, branchID uuid.UUID, status *string, limit int32) ([]db.Order, error) {
-	return r.q.ListOrdersForBranch(ctx, db.ListOrdersForBranchParams{BranchID: branchID, Status: status, Lim: limit})
+func (r *pgRepo) ListOrdersForBranch(ctx context.Context, businessID, branchID uuid.UUID, status *string, limit int32) ([]db.Order, error) {
+	return r.q.ListOrdersForBranch(ctx, db.ListOrdersForBranchParams{BusinessID: businessID, BranchID: branchID, Status: status, Lim: limit})
 }
 
 func (r *pgRepo) ListOrdersForSession(ctx context.Context, sessionID uuid.UUID) ([]db.Order, error) {
@@ -135,8 +135,8 @@ func (r *pgRepo) GetTicketByOrder(ctx context.Context, orderID uuid.UUID) (db.Ti
 	return t, err == nil, err
 }
 
-func (r *pgRepo) ListTicketsForBranch(ctx context.Context, branchID uuid.UUID) ([]db.Ticket, error) {
-	return r.q.ListTicketsForBranch(ctx, branchID)
+func (r *pgRepo) ListTicketsForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.Ticket, error) {
+	return r.q.ListTicketsForBranch(ctx, db.ListTicketsForBranchParams{BusinessID: businessID, BranchID: branchID})
 }
 
 func (r *pgRepo) SetTicketStatus(ctx context.Context, businessID, ticketID uuid.UUID, status string, started, ready bool) (db.Ticket, error) {

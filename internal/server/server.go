@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"time"
 
+	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/modules/admin"
 	"servd/backend/internal/modules/business"
 	"servd/backend/internal/modules/call"
@@ -102,7 +103,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	demoLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
 		Max:    cfg.RateLimitMax,
 		Window: cfg.RateLimitWindow,
-		Prefix: "rl:demo",
+		Prefix:            "rl:demo",
+		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
 
 	// --- mail notifier (pluggable provider; noop when no key, so bookings never depend on it) ---
@@ -120,7 +122,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	authLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
 		Max:    cfg.RateLimitMax,
 		Window: cfg.RateLimitWindow,
-		Prefix: "rl:auth",
+		Prefix:            "rl:auth",
+		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
 
 	// --- modules under /api/v1 ---
@@ -225,7 +228,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	menuGuestLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
 		Max:    120, // generous: a guest refreshes the menu often while browsing
 		Window: time.Minute,
-		Prefix: "rl:guestmenu",
+		Prefix:            "rl:guestmenu",
+		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
 	menuMod := menu.New(menu.Deps{
 		Pool:           pg.Pool(),
@@ -251,7 +255,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	orderGuestLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
 		Max:    40, // a guest places far fewer orders than it refreshes a menu
 		Window: time.Minute,
-		Prefix: "rl:guestorder",
+		Prefix:            "rl:guestorder",
+		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
 	orderMod := order.New(order.Deps{
 		Pool:                pg.Pool(),
@@ -281,7 +286,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	callGuestLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
 		Max:    20, // the 2-min throttle is the real guard; this stops token-scan abuse
 		Window: time.Minute,
-		Prefix: "rl:guestcall",
+		Prefix:            "rl:guestcall",
+		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
 	callMod := call.New(call.Deps{
 		Pool:              pg.Pool(),
@@ -312,12 +318,22 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	}
 	shiftMod.Register(v1)
 
+	// Suspension gate for the money-moving + payout routes (BUG-08). A suspended tenant's refresh
+	// sessions are revoked on suspend, but an access token minted just before suspension still
+	// validates for ≤15m; this gate blocks the money routes in that window. Status is read from
+	// Postgres and cached in Redis for a few seconds (these routes are low-RPS and human-triggered,
+	// so this is NOT the general hot path the stateless-JWT decision protects). Fail-CLOSED on an
+	// unreadable status for the money paths: better to block a withdrawal than let a suspended tenant
+	// through on a transient blip.
+	requireActiveBusiness := newSuspensionGate(pg.Pool(), rc.Raw(), ru, log)
+
 	// Payment + ledger: pay-before/pay-at-table/cash + refunds + provider webhooks (RFC §6). Every
 	// money move posts a balanced ledger journal in the same tx as the payment + order state flip.
 	// The provider is the global registry selection; order facts come through a narrow lookup seam;
 	// raw webhooks are captured to Mongo before processing.
 	paymentMod := payment.New(payment.Deps{
 		Pool:           pg.Pool(),
+		Redis:          rc.Raw(),
 		RU:             ru,
 		Log:            log,
 		Provider:       registry,
@@ -327,6 +343,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Auth:           identityMod.Authenticator(),
 		RequireCollect: identityMod.RequirePerm(auth.PermCollectPayments),
 		RequireRefund:  identityMod.RequirePerm(auth.PermIssueRefunds),
+		RequireActive:  requireActiveBusiness,
 	})
 	if err := paymentMod.Init(ctx); err != nil {
 		return nil, err
@@ -363,9 +380,10 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Provider:     registry,
 		Balances:     ledger.NewReader(pg.Pool()),
 		Banks:        payout.StaticBanks{},
-		Principal:    menuPrincipal,
-		Auth:         identityMod.Authenticator(),
-		RequireOwner: identityMod.RequireOwner(),
+		Principal:     menuPrincipal,
+		Auth:          identityMod.Authenticator(),
+		RequireOwner:  identityMod.RequireOwner(),
+		RequireActive: requireActiveBusiness,
 	})
 	if err := payoutMod.Init(ctx); err != nil {
 		return nil, err
@@ -379,7 +397,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	scanLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
 		Max:    60, // a guest opening a QR; generous, just stops token-scan abuse
 		Window: time.Minute,
-		Prefix: "rl:scan",
+		Prefix:            "rl:scan",
+		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
 	tableMod := tablemod.New(tablemod.Deps{
 		Pool:                pg.Pool(),
@@ -447,7 +466,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	adminLoginLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
 		Max:    cfg.RateLimitMax,
 		Window: cfg.RateLimitWindow,
-		Prefix: "rl:admin-login",
+		Prefix:            "rl:admin-login",
+		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
 	adminMod := admin.New(admin.Deps{
 		Pool:      pg.Pool(),
@@ -829,4 +849,50 @@ func (m adminMoneyOps) Refund(ctx context.Context, businessID, paymentID uuid.UU
 
 func (m adminMoneyOps) RetryPayout(ctx context.Context, businessID, payoutID uuid.UUID) error {
 	return m.payout.RequeuePayout(ctx, businessID, payoutID)
+}
+
+// newSuspensionGate builds the money-route suspension middleware (BUG-08). It reads the caller's
+// business status (cached in Redis for a few seconds to keep these low-RPS routes cheap) and 403s a
+// suspended tenant with SV-AUTHZ-ERR-0009. It runs AFTER the authenticator, so a principal is set.
+// Fail-closed: an unresolved principal or an unreadable status blocks the money action.
+func newSuspensionGate(pool *pgxpool.Pool, rdb *goredis.Client, ru *httpx.ResponseUtil, log *slog.Logger) gin.HandlerFunc {
+	const cacheTTL = 5 * time.Second
+	q := db.New(pool)
+	return func(c *gin.Context) {
+		p, ok := identity.CurrentPrincipal(c)
+		if !ok {
+			ru.FailCode(c, codes.Unauthorized)
+			c.Abort()
+			return
+		}
+		ctx := c.Request.Context()
+		cacheKey := "bizstatus:" + p.BusinessID.String()
+
+		status := ""
+		if rdb != nil {
+			if v, err := rdb.Get(ctx, cacheKey).Result(); err == nil {
+				status = v
+			}
+		}
+		if status == "" {
+			s, err := q.GetBusinessStatus(ctx, p.BusinessID)
+			if err != nil {
+				// Fail CLOSED on the money path — don't let a withdrawal through on a DB blip.
+				log.Warn("suspension gate: status read failed (blocking)", "business", p.BusinessID.String(), "err", err.Error())
+				ru.FailCode(c, codes.BusinessSuspended)
+				c.Abort()
+				return
+			}
+			status = s
+			if rdb != nil {
+				_ = rdb.Set(ctx, cacheKey, status, cacheTTL).Err()
+			}
+		}
+		if status != "active" {
+			ru.FailCode(c, codes.BusinessSuspended)
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
 }

@@ -41,6 +41,16 @@ type Repository interface {
 // ledger post shares the same transaction as the status flip + outbox enqueue.
 type TxRepository interface {
 	Tx() pgx.Tx
+	// LockBusinessLedger takes a tx-scoped advisory lock keyed on the business, serialising concurrent
+	// payout holds for that business so a solvency check and the debit it guards share one snapshot
+	// (BUG-06). Released at tx end.
+	LockBusinessLedger(ctx context.Context, businessID uuid.UUID) error
+	// AvailableInTx reads the business's spendable (available) balance WITHIN this tx, so the value
+	// reflects any hold a prior-committed sibling tx already posted. Returns positive minor units.
+	AvailableInTx(ctx context.Context, businessID uuid.UUID, cur money.Currency) (money.Money, error)
+	// FailApprovedInTx flips an approved payout to failed within this tx (no ledger post), used by the
+	// solvency check when the hold would overdraw. ok=false means it was no longer approved.
+	FailApprovedInTx(ctx context.Context, id uuid.UUID, reason string) (ok bool, err error)
 	MarkProcessing(ctx context.Context, id uuid.UUID, providerRef *string) (db.Payout, bool, error)
 	Enqueue(ctx context.Context, kind string, businessID, branchID *uuid.UUID, payload any) error
 }

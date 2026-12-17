@@ -580,6 +580,19 @@ func (q *Queries) ResolveTableToken(ctx context.Context, token string) (TableTok
 	return i, err
 }
 
+const revokeBusinessSessions = `-- name: RevokeBusinessSessions :exec
+UPDATE sessions SET revoked_at = now() WHERE business_id = $1 AND revoked_at IS NULL
+`
+
+// Revoke EVERY live session for a business (BUG-08): on admin suspend, this stops the suspended
+// tenant renewing access via refresh for the next 30 days. Access tokens already minted still
+// validate until they expire (≤15m, no revocation in v1) — the money-route suspension gate covers
+// that window.
+func (q *Queries) RevokeBusinessSessions(ctx context.Context, businessID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, revokeBusinessSessions, businessID)
+	return err
+}
+
 const revokeOtherSessions = `-- name: RevokeOtherSessions :exec
 UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL
 `

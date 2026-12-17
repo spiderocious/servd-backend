@@ -90,6 +90,13 @@ UPDATE sessions SET revoked_at = now() WHERE id = $1 AND user_id = $2;
 -- name: RevokeOtherSessions :exec
 UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL;
 
+-- name: RevokeBusinessSessions :exec
+-- Revoke EVERY live session for a business (BUG-08): on admin suspend, this stops the suspended
+-- tenant renewing access via refresh for the next 30 days. Access tokens already minted still
+-- validate until they expire (≤15m, no revocation in v1) — the money-route suspension gate covers
+-- that window.
+UPDATE sessions SET revoked_at = now() WHERE business_id = $1 AND revoked_at IS NULL;
+
 -- name: CreateDevice :one
 INSERT INTO devices (business_id, branch_id, kind, label)
 VALUES ($1, $2, $3, $4)

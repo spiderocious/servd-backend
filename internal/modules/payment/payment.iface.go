@@ -52,6 +52,18 @@ type Repository interface {
 // enqueue the SSE event atomically with the capture.
 type TxRepository interface {
 	Tx() pgx.Tx
+	// LockOrderForSettle takes a FOR UPDATE row lock on the order and returns its current
+	// payment_state, so the settle tx can re-check "already paid" UNDER the lock (BUG-01): two
+	// concurrent cash settles of one order serialise here — the second blocks until the first
+	// commits, then sees state 'paid' and is rejected instead of double-crediting. ok=false means
+	// no such order in this business.
+	LockOrderForSettle(ctx context.Context, businessID, orderID uuid.UUID) (paymentState string, ok bool, err error)
+	// LockPaymentForUpdate row-locks a payment inside the refund tx (BUG-03) so the cumulative-refund
+	// ceiling is enforced race-free. ok=false means no such payment in this business.
+	LockPaymentForUpdate(ctx context.Context, businessID, paymentID uuid.UUID) (db.Payment, bool, error)
+	// SumRefundedMinor totals the already-refunded minor units for a payment (sum of refund journals'
+	// available-debit lines), read under the payment lock.
+	SumRefundedMinor(ctx context.Context, paymentID uuid.UUID) (int64, error)
 	CreatePayment(ctx context.Context, p db.CreatePaymentParams) (db.Payment, error)
 	MarkSuccessful(ctx context.Context, id uuid.UUID, providerRef *string, feeMinor int64) (db.Payment, bool, error)
 	MarkFailed(ctx context.Context, id uuid.UUID) (db.Payment, bool, error)

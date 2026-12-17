@@ -1,11 +1,14 @@
 # Servd backend
 
 Go + Gin modular monolith — the service the [RFC](../ai-engineering/backend/servd-backend-rfc.html)
-designs, started at small scale. This first slice ships **one module (`lead`)** and **Mongo only**
-(no Redis, no Postgres yet), with the platform spine (codes, messages, Money-ready envelope,
-tracing, strict layers) already in place so later modules slot in without reshuffling.
+designs. The backend-core sprint ships the **full 16-module system** (identity, business, menu, tax,
+order, call, shift, payment, payout, subscription, admin, config, report, table, aisnap, lead) on
+**Postgres (source of truth) + Redis (cache / SSE / rate-limit / OTP / idempotency / queue) + Mongo
+(audit, AI-Snap, raw webhook captures)**, with the platform spine (codes, messages, Money value
+object + double-entry ledger, tracing, strict layers) underneath. Two process roles run off one
+image: `cmd/api` (HTTP + SSE) and `cmd/worker` (`PROCESS_ROLE=worker` — outbox + timer loops).
 
-> Status: foundation + the leads endpoint. The RFC is still a **draft** (not approved).
+> Status: backend-core sprint (003). Schema at migration v10.
 
 ## Layout (RFC §2d, §2d-bis, §9)
 
@@ -22,7 +25,8 @@ internal/platform/          the shared spine (RFC §4)
   httpx/ratelimit.go        per-IP fixed-window limiter, fail-open (§12f.i)
 internal/modules/lead/      feature slice: routes · controller · service · repo · iface · types · codes
 internal/server/            composition root: engine, chain, /healthz, /api/v1, module registration
-Dockerfile                  multi-stage, distroless, non-root (§11b.i)
+Dockerfile                  multi-stage, alpine:3.21 + tini, non-root (§11b.i) — NOT distroless:
+                            Brimble's deploy.start wraps the entrypoint in /bin/sh, so a shell is required
 ```
 
 Every module follows the same anatomy: `routes → controller → service → repo`, dependencies

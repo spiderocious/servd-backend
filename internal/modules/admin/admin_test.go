@@ -26,17 +26,19 @@ func testLog(_ *testing.T) *slog.Logger { return slog.New(slog.NewTextHandler(io
 type fakeRepo struct {
 	byEmail    map[string]db.AdminUser
 	byID       map[uuid.UUID]db.AdminUser
-	businesses map[uuid.UUID]db.AdminBusinessDetailRow
-	suspended  map[uuid.UUID]string // id -> reason
-	counts     db.AdminPlatformCountsRow
+	businesses      map[uuid.UUID]db.AdminBusinessDetailRow
+	suspended       map[uuid.UUID]string // id -> reason
+	sessionsRevoked map[uuid.UUID]bool   // id -> sessions revoked on suspend (BUG-08)
+	counts          db.AdminPlatformCountsRow
 }
 
 func newRepo() *fakeRepo {
 	return &fakeRepo{
-		byEmail:    map[string]db.AdminUser{},
-		byID:       map[uuid.UUID]db.AdminUser{},
-		businesses: map[uuid.UUID]db.AdminBusinessDetailRow{},
-		suspended:  map[uuid.UUID]string{},
+		byEmail:         map[string]db.AdminUser{},
+		byID:            map[uuid.UUID]db.AdminUser{},
+		businesses:      map[uuid.UUID]db.AdminBusinessDetailRow{},
+		suspended:       map[uuid.UUID]string{},
+		sessionsRevoked: map[uuid.UUID]bool{},
 	}
 }
 
@@ -100,6 +102,10 @@ func (f *fakeRepo) Suspend(_ context.Context, id uuid.UUID, reason string, _ uui
 	b.SuspendedReason = &r
 	f.businesses[id] = b
 	f.suspended[id] = reason
+	return nil
+}
+func (f *fakeRepo) RevokeBusinessSessions(_ context.Context, id uuid.UUID) error {
+	f.sessionsRevoked[id] = true
 	return nil
 }
 func (f *fakeRepo) Reactivate(_ context.Context, id uuid.UUID) error {

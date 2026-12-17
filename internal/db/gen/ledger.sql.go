@@ -26,6 +26,30 @@ func (q *Queries) AccountBalanceMinor(ctx context.Context, accountID uuid.UUID) 
 	return balance, err
 }
 
+const availableBalanceMinor = `-- name: AvailableBalanceMinor :one
+SELECT COALESCE(SUM(CASE WHEN l.direction = 'debit' THEN l.amount_minor ELSE -l.amount_minor END), 0)::bigint AS balance
+FROM ledger_accounts a
+LEFT JOIN ledger_lines l ON l.account_id = a.id
+WHERE a.business_id = $1 AND a.kind = $2 AND a.currency = $3
+`
+
+type AvailableBalanceMinorParams struct {
+	BusinessID uuid.UUID
+	Kind       string
+	Currency   string
+}
+
+// Signed balance of a business's account of a kind, computed in the CALLER's transaction (so a
+// solvency check and the debit it guards see the same snapshot). Credit-grown accounts (available)
+// come back ≤0 under the debit-positive convention; the caller negates to get spendable funds.
+// Pair with LockBusinessLedger in the same tx to serialise concurrent holds for one business.
+func (q *Queries) AvailableBalanceMinor(ctx context.Context, arg AvailableBalanceMinorParams) (int64, error) {
+	row := q.db.QueryRow(ctx, availableBalanceMinor, arg.BusinessID, arg.Kind, arg.Currency)
+	var balance int64
+	err := row.Scan(&balance)
+	return balance, err
+}
+
 const businessBalancesByKind = `-- name: BusinessBalancesByKind :many
 SELECT a.kind,
        COALESCE(SUM(CASE WHEN l.direction = 'debit' THEN l.amount_minor ELSE -l.amount_minor END), 0)::bigint AS balance
@@ -263,4 +287,39 @@ func (q *Queries) ListLinesForJournal(ctx context.Context, journalID uuid.UUID) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockBusinessLedger = `-- name: LockBusinessLedger :exec
+SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
+`
+
+// Transaction-scoped advisory lock keyed on a business id. Taken at the top of a payout hold tx so
+// two concurrent holds for the SAME business serialise: the second waits for the first to commit,
+// then reads the post-debit available balance — closing the TOCTOU that let two approved payouts
+// each pass a stale solvency check and overdraw `available` negative (BUG-06). Released at tx end.
+func (q *Queries) LockBusinessLedger(ctx context.Context, businessID string) error {
+	_, err := q.db.Exec(ctx, lockBusinessLedger, businessID)
+	return err
+}
+
+const sumRefundedMinorForPayment = `-- name: SumRefundedMinorForPayment :one
+SELECT COALESCE(SUM(l.amount_minor), 0)::bigint AS refunded
+FROM ledger_journals j
+JOIN ledger_lines l ON l.journal_id = j.id
+JOIN ledger_accounts a ON a.id = l.account_id
+WHERE j.payment_id = $1
+  AND j.kind = 'refund'
+  AND a.kind = 'available'
+  AND l.direction = 'debit'
+`
+
+// Total already-refunded minor units for a payment: the sum of DEBIT lines on the business's
+// `available` account across that payment's refund journals. Used by the refund path to reject a
+// cumulative over-refund (BUG-03) instead of relying on an amount-folded idempotency key. Runs in
+// the refund tx, after the payment row is locked, so it sees all prior committed refunds.
+func (q *Queries) SumRefundedMinorForPayment(ctx context.Context, paymentID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, sumRefundedMinorForPayment, paymentID)
+	var refunded int64
+	err := row.Scan(&refunded)
+	return refunded, err
 }

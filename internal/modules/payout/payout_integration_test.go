@@ -8,6 +8,7 @@ package payout
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"servd/backend/internal/platform/ledger"
@@ -218,6 +219,92 @@ func TestIntegration_Payout_VerifyProcessingSettles(t *testing.T) {
 	}
 	if im, _ := ledger.NewReader(h.Pool).ImbalanceCount(ctx); im != 0 {
 		t.Fatalf("ledger imbalance=%d want 0", im)
+	}
+}
+
+// TC-CONC-12 / TC-MON-30 — PAYOUT EXECUTION OVERDRAW. This is the test that decides whether BUG-06
+// is a P2 request-stage gap or a hidden P0 money-loss. Two payouts each pass the request-time check
+// (each ≤ available) but TOGETHER exceed available. Both are approved, then the worker executes BOTH
+// via RunApproved. If the hold step (executeOne) posts the available-debit WITHOUT re-checking
+// solvency, `available` goes NEGATIVE — Servd transfers out more than the restaurant earned.
+func TestIntegration_Payout_ConcurrentApproved_Overdraw(t *testing.T) {
+	h := testinfra.New(t)
+	ctx := context.Background()
+	svc := liveService(h, providers.OutcomeSuccess)
+	biz := seedBusiness(t, h)
+	seedAvailable(t, h, biz, 1_000_000) // ₦10,000.00 available
+
+	// two payouts, each 600_000 — each ≤ available at request time, but 1_200_000 together > 1_000_000.
+	id1 := requestApproved(t, h, svc, biz, 600_000)
+	id2 := requestApproved(t, h, svc, biz, 600_000)
+
+	// the worker executes ALL approved payouts in one pass.
+	n, err := svc.RunApproved(ctx, 50)
+	if err != nil {
+		t.Fatalf("run approved: %v", err)
+	}
+
+	r := ledger.NewReader(h.Pool)
+	avail, _ := r.Available(ctx, biz, money.NGN)
+	im, _ := r.ImbalanceCount(ctx)
+
+	var s1, s2 string
+	h.Pool.QueryRow(ctx, `SELECT status FROM payouts WHERE id=$1`, id1).Scan(&s1)
+	h.Pool.QueryRow(ctx, `SELECT status FROM payouts WHERE id=$1`, id2).Scan(&s2)
+	t.Logf("[BUG-06 execution] executed=%d, payout statuses=%s/%s, available=%d (seeded 1,000,000; two 600,000 payouts), imbalance=%d",
+		n, s1, s2, avail.Amount(), im)
+
+	// The ledger must always stay internally balanced (this is NOT what protects solvency).
+	if im != 0 {
+		t.Fatalf("ledger imbalance=%d want 0", im)
+	}
+	// THE INVARIANT UNDER TEST: available must never go negative. If both 600k payouts executed,
+	// available would be -200_000 — money created/overdrawn. A correct system holds solvency here
+	// (second execute should fail/skip, leaving available >= 0).
+	if avail.Amount() < 0 {
+		t.Fatalf("OVERDRAW (BUG-06 is P0): available=%d went NEGATIVE after two 600k payouts on 1,000,000 "+
+			"(executed=%d, statuses=%s/%s) — executeOne holds funds with no solvency re-check", avail.Amount(), n, s1, s2)
+	}
+	t.Logf("available stayed non-negative (%d) — BUG-06 bounded to request-stage (P2)", avail.Amount())
+}
+
+// A true two-worker race: two services call RunApproved concurrently on the same two approved
+// payouts. Proves whether MarkProcessing's status guard + the hold serialise correctly, or whether
+// the lack of a solvency check lets both drain available below zero under real concurrency.
+func TestIntegration_Payout_ConcurrentWorkers_Overdraw(t *testing.T) {
+	h := testinfra.New(t)
+	ctx := context.Background()
+	setup := liveService(h, providers.OutcomeSuccess)
+	biz := seedBusiness(t, h)
+	seedAvailable(t, h, biz, 1_000_000)
+
+	requestApproved(t, h, setup, biz, 600_000)
+	requestApproved(t, h, setup, biz, 600_000)
+
+	// two independent worker services execute in parallel (mimics two worker replicas / a retry
+	// overlapping the tick). Each has its own scripted mock; both share the same pool/repo.
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s := liveService(h, providers.OutcomeSuccess)
+			_, _ = s.RunApproved(ctx, 50)
+		}()
+	}
+	wg.Wait()
+
+	r := ledger.NewReader(h.Pool)
+	avail, _ := r.Available(ctx, biz, money.NGN)
+	im, _ := r.ImbalanceCount(ctx)
+	var completed int
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM payouts WHERE business_id=$1 AND status IN ('processing','completed')`, biz).Scan(&completed)
+	t.Logf("[BUG-06 two-worker race] completed/processing=%d, available=%d, imbalance=%d", completed, avail.Amount(), im)
+	if im != 0 {
+		t.Fatalf("ledger imbalance=%d want 0 (two-worker race corrupted the ledger)", im)
+	}
+	if avail.Amount() < 0 {
+		t.Fatalf("OVERDRAW under two-worker race: available=%d negative (completed/processing=%d)", avail.Amount(), completed)
 	}
 }
 

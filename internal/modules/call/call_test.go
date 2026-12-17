@@ -260,6 +260,9 @@ func TestDone_OnlyFromAccepted_SetsResponseTime(t *testing.T) {
 	if res.Value().ResponseSeconds == nil {
 		t.Fatalf("response time not computed")
 	}
+
+	// N-01: done on an ALREADY-done call is already_closed (not the less-precise not_accepted).
+	assertFail(t, svc.DoneCall(context.Background(), scope.BusinessID, id), CodeAlreadyClosed)
 }
 
 func TestCancelGuest_OnlyWaiting(t *testing.T) {

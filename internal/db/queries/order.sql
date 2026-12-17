@@ -48,6 +48,12 @@ RETURNING *;
 -- name: GetOrder :one
 SELECT * FROM orders WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
 
+-- name: GetOrderForUpdate :one
+-- Row-locked order fetch for the settle path (BUG-01): the cash-settle tx takes FOR UPDATE on the
+-- order row, then re-checks payment_state under the lock, so two concurrent settles of one order
+-- serialise — the second sees payment_state='paid' and is rejected instead of double-crediting.
+SELECT * FROM orders WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id) FOR UPDATE;
+
 -- name: GetOrderByRef :one
 SELECT * FROM orders WHERE ref = $1;
 
@@ -58,7 +64,10 @@ SELECT * FROM order_lines WHERE order_id = $1 ORDER BY created_at;
 SELECT * FROM orders WHERE session_id = $1 AND status <> 'voided' ORDER BY placed_at;
 
 -- name: ListOrdersForBranch :many
-SELECT * FROM orders WHERE branch_id = sqlc.arg(branch_id)
+-- Tenant-scoped on BOTH business_id and branch_id (rule §6): a foreign branch UUID from another
+-- business yields zero rows, never that business's orders (BUG-02). business_id comes from the
+-- authenticated principal, branch_id from the URL.
+SELECT * FROM orders WHERE business_id = sqlc.arg(business_id) AND branch_id = sqlc.arg(branch_id)
   AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status))
 ORDER BY placed_at DESC LIMIT sqlc.arg(lim);
 
@@ -98,10 +107,14 @@ SELECT * FROM tickets WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(busines
 SELECT * FROM tickets WHERE order_id = $1;
 
 -- name: ListTicketsForBranch :many
-SELECT * FROM tickets WHERE branch_id = $1 AND status <> 'ready' ORDER BY new_at;
+-- Tenant-scoped on business_id + branch_id (rule §6); a foreign branch UUID returns nothing (BUG-02).
+SELECT * FROM tickets WHERE business_id = sqlc.arg(business_id) AND branch_id = sqlc.arg(branch_id)
+  AND status <> 'ready' ORDER BY new_at;
 
 -- name: ListReadyTicketsForBranch :many
-SELECT * FROM tickets WHERE branch_id = $1 AND status = 'ready' ORDER BY ready_at;
+-- Tenant-scoped on business_id + branch_id (rule §6), matching ListTicketsForBranch (BUG-02).
+SELECT * FROM tickets WHERE business_id = sqlc.arg(business_id) AND branch_id = sqlc.arg(branch_id)
+  AND status = 'ready' ORDER BY ready_at;
 
 -- name: SetTicketStatus :one
 UPDATE tickets SET status = sqlc.arg(status),

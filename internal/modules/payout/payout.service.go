@@ -313,8 +313,43 @@ func (s *service) executeOne(ctx context.Context, p db.Payout) error {
 	amt := money.New(p.AmountMinor, money.Currency(p.Currency))
 
 	// 1) hold: flip to processing + debit available, credit payout — idempotent on the payout key.
-	var proceeded bool
+	// SOLVENCY (BUG-06): the hold is the authoritative draw, so it must re-check available HERE, not
+	// trust the request-time check. Two approved payouts can each individually fit `available` yet
+	// together exceed it; without this, both debit and `available` goes negative — real money out.
+	// We serialise all holds for one business on a tx-scoped advisory lock, then read available
+	// WITHIN the tx (so it reflects any sibling hold that already committed). If this payout no
+	// longer fits, we mark it failed in the SAME tx (no ledger post) so it leaves the approved queue
+	// and never retries into an overdraw.
+	const insufficientReason = "insufficient available balance at execution"
+	var proceeded, insufficient bool
 	if err := s.repo.Tx(ctx, func(tr TxRepository) error {
+		// Lock first: the second concurrent hold for this business blocks here until the first
+		// commits, then reads the post-debit balance below.
+		if err := tr.LockBusinessLedger(ctx, p.BusinessID); err != nil {
+			return err
+		}
+		avail, err := tr.AvailableInTx(ctx, p.BusinessID, money.Currency(p.Currency))
+		if err != nil {
+			return err
+		}
+		if amt.Amount() > avail.Amount() {
+			// Not solvent. Flip approved→failed in THIS tx (guarded, no ledger post) and enqueue the
+			// failed event atomically. The advisory lock + the status guard make this a no-op if a
+			// sibling already moved the payout on, so nothing is clobbered and no hold is posted.
+			ok, ferr := tr.FailApprovedInTx(ctx, p.ID, insufficientReason)
+			if ferr != nil {
+				return ferr
+			}
+			if !ok {
+				return nil // a sibling already handled it
+			}
+			insufficient = true
+			bid := p.BusinessID
+			return tr.Enqueue(ctx, EventPayoutFailed, &bid, nil, payoutEventPayload{
+				PayoutID: p.ID.String(), Status: StatusFailed, AmountMinor: p.AmountMinor,
+				Currency: p.Currency, Reason: insufficientReason,
+			})
+		}
 		moved, ok, err := tr.MarkProcessing(ctx, p.ID, nil)
 		if err != nil {
 			return err
@@ -339,6 +374,11 @@ func (s *service) executeOne(ctx context.Context, p db.Payout) error {
 		return nil
 	}); err != nil {
 		return err
+	}
+	if insufficient {
+		logging.FromContext(ctx, s.log).Warn("payout failed: insufficient available at execution",
+			"payout", p.ID.String(), "business", p.BusinessID.String(), "amount_minor", p.AmountMinor)
+		return nil
 	}
 	if !proceeded {
 		return nil

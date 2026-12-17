@@ -266,8 +266,14 @@ func (s *service) DoneCall(ctx context.Context, businessID, id uuid.UUID) httpx.
 		return persist[CallView]("done call", txErr)
 	}
 	if !done {
-		if _, found, _ := s.repo.GetCall(ctx, businessID, id); !found {
+		cur, found, _ := s.repo.GetCall(ctx, businessID, id)
+		if !found {
 			return fail[CallView](CodeCallNotFound)
+		}
+		// Distinguish the two conflict shapes (N-01): a call already done/cancelled is
+		// already_closed; one still waiting (never accepted) is not_accepted.
+		if cur.Status == "done" || cur.Status == "cancelled" {
+			return fail[CallView](CodeAlreadyClosed)
 		}
 		return fail[CallView](CodeNotAccepted)
 	}

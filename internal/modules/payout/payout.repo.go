@@ -5,6 +5,8 @@ import (
 	"errors"
 
 	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/platform/ledger"
+	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/outbox"
 
 	"github.com/google/uuid"
@@ -126,6 +128,34 @@ type txRepo struct {
 }
 
 func (r *txRepo) Tx() pgx.Tx { return r.tx }
+
+func (r *txRepo) LockBusinessLedger(ctx context.Context, businessID uuid.UUID) error {
+	return r.q.LockBusinessLedger(ctx, businessID.String())
+}
+
+func (r *txRepo) AvailableInTx(ctx context.Context, businessID uuid.UUID, cur money.Currency) (money.Money, error) {
+	// The available account is credit-grown, so its signed (debit-positive) balance is ≤0; negate
+	// to present spendable funds — same convention as ledger.Reader.Available, but read in-tx.
+	bal, err := r.q.AvailableBalanceMinor(ctx, db.AvailableBalanceMinorParams{
+		BusinessID: businessID, Kind: ledger.AccountAvailable, Currency: string(cur),
+	})
+	if err != nil {
+		return money.Zero(cur), err
+	}
+	return money.New(-bal, cur), nil
+}
+
+func (r *txRepo) FailApprovedInTx(ctx context.Context, id uuid.UUID, reason string) (bool, error) {
+	var rp *string
+	if reason != "" {
+		rp = &reason
+	}
+	_, err := r.q.FailApprovedPayout(ctx, db.FailApprovedPayoutParams{FailureReason: rp, ID: id})
+	if noRows(err) {
+		return false, nil // no longer approved — a sibling already moved it
+	}
+	return err == nil, err
+}
 
 func (r *txRepo) MarkProcessing(ctx context.Context, id uuid.UUID, providerRef *string) (db.Payout, bool, error) {
 	p, err := r.q.MarkPayoutProcessing(ctx, db.MarkPayoutProcessingParams{ProviderRef: providerRef, ID: id})

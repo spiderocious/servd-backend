@@ -154,6 +154,46 @@ func (q *Queries) CreatePayoutAccount(ctx context.Context, arg CreatePayoutAccou
 	return i, err
 }
 
+const failApprovedPayout = `-- name: FailApprovedPayout :one
+UPDATE payouts
+SET status = 'failed', failure_reason = $1
+WHERE id = $2 AND status = 'approved'
+RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason
+`
+
+type FailApprovedPayoutParams struct {
+	FailureReason *string
+	ID            uuid.UUID
+}
+
+// Guarded approved→failed transition used by the execution solvency check (BUG-06): when the hold
+// would overdraw `available`, the payout is failed WITHOUT posting a ledger hold, inside the same
+// tx as the solvency read (under the business advisory lock). The status guard makes it a no-op on
+// any non-approved payout, so it can never clobber a payout a sibling worker already moved to
+// 'processing' (and that DID post a hold).
+func (q *Queries) FailApprovedPayout(ctx context.Context, arg FailApprovedPayoutParams) (Payout, error) {
+	row := q.db.QueryRow(ctx, failApprovedPayout, arg.FailureReason, arg.ID)
+	var i Payout
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.PayoutAccountID,
+		&i.AmountMinor,
+		&i.Currency,
+		&i.Status,
+		&i.ProviderRef,
+		&i.ReceiptPdf,
+		&i.IdempotencyKey,
+		&i.CreatedAt,
+		&i.CompletedAt,
+		&i.RequestedBy,
+		&i.ApprovedBy,
+		&i.ApprovedAt,
+		&i.FailureReason,
+	)
+	return i, err
+}
+
 const getDefaultPayoutAccount = `-- name: GetDefaultPayoutAccount :one
 SELECT id, business_id, bank_code, account_number, account_name, verified, is_default, created_at, updated_at FROM payout_accounts WHERE business_id = $1 AND is_default = true LIMIT 1
 `

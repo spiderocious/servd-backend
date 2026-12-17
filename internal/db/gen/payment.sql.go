@@ -172,6 +172,42 @@ func (q *Queries) GetPaymentByRef(ctx context.Context, ref string) (Payment, err
 	return i, err
 }
 
+const getPaymentForUpdate = `-- name: GetPaymentForUpdate :one
+SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at FROM payments WHERE id = $1 AND business_id = $2 FOR UPDATE
+`
+
+type GetPaymentForUpdateParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+// Row-locked payment fetch for the refund path (BUG-03): the refund tx locks the payment row, then
+// sums prior refunds under the lock, so two concurrent equal-amount refunds serialise and the
+// cumulative-refund ceiling is enforced race-free.
+func (q *Queries) GetPaymentForUpdate(ctx context.Context, arg GetPaymentForUpdateParams) (Payment, error) {
+	row := q.db.QueryRow(ctx, getPaymentForUpdate, arg.ID, arg.BusinessID)
+	var i Payment
+	err := row.Scan(
+		&i.ID,
+		&i.Ref,
+		&i.BusinessID,
+		&i.OrderID,
+		&i.SubscriptionID,
+		&i.Provider,
+		&i.ProviderRef,
+		&i.Method,
+		&i.AmountMinor,
+		&i.FeeMinor,
+		&i.Currency,
+		&i.Status,
+		&i.Channel,
+		&i.HostedUrl,
+		&i.CreatedAt,
+		&i.PaidAt,
+	)
+	return i, err
+}
+
 const listPaymentsForBranchBusiness = `-- name: ListPaymentsForBranchBusiness :many
 SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at FROM payments WHERE business_id = $1 ORDER BY created_at DESC LIMIT $2
 `

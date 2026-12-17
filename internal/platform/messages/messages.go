@@ -27,6 +27,7 @@ var (
 			"request.unauthorized":         "Please sign in to continue.",
 			"request.forbidden":            "You don't have permission to do that.",
 			"request.feature_locked":       "Your plan doesn't include this feature.",
+			"request.business_suspended":   "This business is suspended. Contact support.",
 			// demo-request module
 			"demo.booked":     "Your demo request is in — we'll send a confirmation shortly.",
 			"demo.duplicate":  "We've already got this request — no need to send it again.",

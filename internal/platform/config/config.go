@@ -29,6 +29,12 @@ type Config struct {
 	// Rate limiting (RFC §12f.i) — per-IP fixed window on the public endpoint.
 	RateLimitMax    int
 	RateLimitWindow time.Duration
+	// TrustedProxyCount is how many trusted reverse-proxy hops sit in front of the app (Brimble's
+	// edge). The client IP used for rate limiting is read from X-Forwarded-For counting THIS MANY
+	// entries from the RIGHT (the rightmost entry is the nearest trusted proxy, the client is to its
+	// left). A spoofed XFF a client prepends can't shift the window key, closing the per-IP bypass
+	// (F-SEC-RL). 0 means trust no proxy header — use the socket peer (safe default off a proxy).
+	TrustedProxyCount int
 	// Timeouts
 	ReadTimeout     time.Duration
 	WriteTimeout    time.Duration
@@ -95,6 +101,9 @@ func Load() (Config, error) {
 		AllowOrigins:    splitCSV(getenv("CORS_ALLOW_ORIGINS", "")),
 		RateLimitMax:    intenv("RATE_LIMIT_MAX", 5),
 		RateLimitWindow: dur("RATE_LIMIT_WINDOW", 10*time.Minute),
+		// Default 1: Brimble's edge is the single trusted proxy in front of the app in production.
+		// Set TRUSTED_PROXY_COUNT=0 to trust no header (direct bind / local dev behind nothing).
+		TrustedProxyCount: intenv("TRUSTED_PROXY_COUNT", 1),
 		ReadTimeout:     dur("HTTP_READ_TIMEOUT", 15*time.Second),
 		WriteTimeout:    dur("HTTP_WRITE_TIMEOUT", 15*time.Second),
 		ShutdownTimeout: dur("HTTP_SHUTDOWN_TIMEOUT", 10*time.Second),

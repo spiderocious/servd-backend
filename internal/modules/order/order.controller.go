@@ -84,14 +84,15 @@ func (ct *controller) getOrder(c *gin.Context) {
 }
 
 func (ct *controller) listOrders(c *gin.Context) {
-	if _, ok := ct.biz(c); !ok {
+	biz, ok := ct.biz(c)
+	if !ok {
 		return
 	}
 	branchID, ok := ct.idParam(c, "branchId")
 	if !ok {
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.ListOrders(c.Request.Context(), branchID, c.Query("status")))
+	httpx.Result(ct.ru, c, ct.svc.ListOrders(c.Request.Context(), biz, branchID, c.Query("status")))
 }
 
 func (ct *controller) serve(c *gin.Context) {
@@ -135,14 +136,15 @@ func (ct *controller) bumpPrep(c *gin.Context) {
 // --- staff: kitchen tickets ---
 
 func (ct *controller) listTickets(c *gin.Context) {
-	if _, ok := ct.biz(c); !ok {
+	biz, ok := ct.biz(c)
+	if !ok {
 		return
 	}
 	branchID, ok := ct.idParam(c, "branchId")
 	if !ok {
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.ListTickets(c.Request.Context(), branchID))
+	httpx.Result(ct.ru, c, ct.svc.ListTickets(c.Request.Context(), biz, branchID))
 }
 
 func (ct *controller) getTicket(c *gin.Context) {

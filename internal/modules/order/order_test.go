@@ -108,10 +108,10 @@ func (f *fakeRepo) ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]db.
 	return f.lines[orderID], nil
 }
 
-func (f *fakeRepo) ListOrdersForBranch(ctx context.Context, branchID uuid.UUID, status *string, _ int32) ([]db.Order, error) {
+func (f *fakeRepo) ListOrdersForBranch(ctx context.Context, businessID, branchID uuid.UUID, status *string, _ int32) ([]db.Order, error) {
 	out := []db.Order{}
 	for _, o := range f.orders {
-		if o.BranchID != branchID {
+		if o.BusinessID != businessID || o.BranchID != branchID {
 			continue
 		}
 		if status != nil && o.Status != *status {
@@ -200,10 +200,10 @@ func (f *fakeRepo) GetTicketByOrder(ctx context.Context, orderID uuid.UUID) (db.
 	return f.tickets[id], true, nil
 }
 
-func (f *fakeRepo) ListTicketsForBranch(ctx context.Context, branchID uuid.UUID) ([]db.Ticket, error) {
+func (f *fakeRepo) ListTicketsForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.Ticket, error) {
 	out := []db.Ticket{}
 	for _, t := range f.tickets {
-		if t.BranchID == branchID && t.Status != TicketReady {
+		if t.BusinessID == businessID && t.BranchID == branchID && t.Status != TicketReady {
 			out = append(out, t)
 		}
 	}

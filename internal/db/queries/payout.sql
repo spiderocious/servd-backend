@@ -86,6 +86,17 @@ SET status = 'failed', failure_reason = sqlc.narg(failure_reason)
 WHERE id = sqlc.arg(id)
 RETURNING *;
 
+-- name: FailApprovedPayout :one
+-- Guarded approved→failed transition used by the execution solvency check (BUG-06): when the hold
+-- would overdraw `available`, the payout is failed WITHOUT posting a ledger hold, inside the same
+-- tx as the solvency read (under the business advisory lock). The status guard makes it a no-op on
+-- any non-approved payout, so it can never clobber a payout a sibling worker already moved to
+-- 'processing' (and that DID post a hold).
+UPDATE payouts
+SET status = 'failed', failure_reason = sqlc.narg(failure_reason)
+WHERE id = sqlc.arg(id) AND status = 'approved'
+RETURNING *;
+
 -- name: ListPayouts :many
 SELECT * FROM payouts WHERE business_id = sqlc.arg(business_id)
 ORDER BY created_at DESC LIMIT sqlc.arg(lim);
