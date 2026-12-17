@@ -467,7 +467,132 @@ func (s *service) CreateRole(ctx context.Context, businessID uuid.UUID, in RoleI
 	return httpx.Ok(toRoleView(row), CodeRoleSaved)
 }
 
-func (s *service) UpdateRolePermissions(ctx context.Context, businessID, roleID uuid.UUID, perms []string) httpx.ServiceResult[RoleView] {
+// =========================================================================================
+// Staff (FLAG-01): the owner adds a staff member tied to a role. There is no password — login is
+// OTP-by-email for staff exactly as for the owner, so creating the user row (with their email) is
+// the whole "invite": the staff member signs in by requesting an OTP at that address. The staff
+// member is NOT assigned the immutable owner role, and their email must be globally unique (same
+// rule as signup). We emit EventStaffCreated in the same tx so the worker can send the welcome/
+// "you've been added to <business>" email that acts as the invitation.
+// =========================================================================================
+
+// CreateStaff adds a staff user under businessID, assigned to roleID, optionally homed to a branch.
+func (s *service) CreateStaff(ctx context.Context, businessID uuid.UUID, in StaffInput) httpx.ServiceResult[UserView] {
+	name := strings.TrimSpace(in.Name)
+	email := strings.TrimSpace(strings.ToLower(in.Email))
+	if name == "" {
+		return failFields[UserView](CodeValidation, map[string]string{"name": "required"})
+	}
+	if !validEmail(email) {
+		return failFields[UserView](CodeValidation, map[string]string{"email": "a valid email is required"})
+	}
+	roleID, err := uuid.Parse(strings.TrimSpace(in.RoleID))
+	if err != nil {
+		return failFields[UserView](CodeValidation, map[string]string{"roleId": "a valid roleId is required"})
+	}
+
+	// The role must exist AND belong to this business (tenant scope), and must not be the owner role —
+	// staff are never owners.
+	role, found, err := s.repo.GetRole(ctx, businessID, roleID)
+	if err != nil {
+		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("get role: " + err.Error()))
+	}
+	if !found {
+		return fail[UserView](CodeRoleNotFound)
+	}
+	if role.Kind == "owner" {
+		return fail[UserView](CodeCannotAssignOwner)
+	}
+
+	// Optional home branch. Parsed if given; the users.home_branch_id FK (REFERENCES branches)
+	// enforces that it is a real branch at write time. We don't resolve the branch here: branches are
+	// the business module's domain, and identity avoids reaching across that seam just to pre-check an
+	// optional field — a bad id surfaces as a persist failure from the FK.
+	var homeBranch *uuid.UUID
+	if hb := strings.TrimSpace(in.HomeBranchID); hb != "" {
+		bid, perr := uuid.Parse(hb)
+		if perr != nil {
+			return failFields[UserView](CodeValidation, map[string]string{"homeBranchId": "invalid"})
+		}
+		homeBranch = &bid
+	}
+
+	// Global email uniqueness — same rule as signup: one person, one account.
+	if _, exists, err := s.repo.FindUserByEmailAnyBusiness(ctx, email); err != nil {
+		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("find user: " + err.Error()))
+	} else if exists {
+		return fail[UserView](CodeEmailTaken)
+	}
+
+	var phone *string
+	if p := strings.TrimSpace(in.Phone); p != "" {
+		phone = &p
+	}
+
+	var created UserRow
+	err = s.repo.Tx(ctx, func(r Repository) error {
+		rid := roleID
+		u, cerr := r.CreateUser(ctx, NewUser{
+			BusinessID: businessID, Name: name, Email: &email, Phone: phone,
+			RoleID: &rid, HomeBranchID: homeBranch,
+		})
+		if cerr != nil {
+			return fmt.Errorf("create staff user: %w", cerr)
+		}
+		created = u
+		// No credential row with a PIN unless one was supplied — staff log in by OTP. A supplied PIN
+		// is a passcode for shared-device unlock, not a login secret.
+		if cerr := r.UpsertCredentials(ctx, u.ID, nil, nil); cerr != nil {
+			return fmt.Errorf("create staff credentials: %w", cerr)
+		}
+		bid := businessID
+		var brID *uuid.UUID = homeBranch
+		if eerr := r.Enqueue(ctx, EventStaffCreated, &bid, brID, map[string]any{
+			"businessId": businessID.String(),
+			"userId":     u.ID.String(),
+			"name":       u.Name,
+			"email":      email,
+			"roleId":     roleID.String(),
+			"roleName":   role.Name,
+		}); eerr != nil {
+			return fmt.Errorf("enqueue staff.created: %w", eerr)
+		}
+		return nil
+	})
+	if err != nil {
+		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic(err.Error()))
+	}
+
+	perms, _ := s.PermissionsFor(ctx, businessID, created.ID)
+	return httpx.Ok(toUserView(created, perms), CodeStaffSaved)
+}
+
+// ListStaff returns the business's non-owner users (the staff roster). The owner themselves is
+// excluded so the Staff screen shows only invited staff, matching the frontend's model.
+func (s *service) ListStaff(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]UserView] {
+	rows, err := s.repo.ListUsers(ctx, businessID)
+	if err != nil {
+		return httpx.Err[[]UserView](httpx.NewFailure(CodePersist).WithDiagnostic("list users: " + err.Error()))
+	}
+	out := make([]UserView, 0, len(rows))
+	for _, u := range rows {
+		perms, _ := s.PermissionsFor(ctx, businessID, u.ID)
+		// skip the owner — the roster is staff only.
+		if u.RoleID.Valid {
+			if role, ok, _ := s.repo.GetRole(ctx, businessID, uuid.UUID(u.RoleID.Bytes)); ok && role.Kind == "owner" {
+				continue
+			}
+		}
+		out = append(out, toUserView(u, perms))
+	}
+	return httpx.Ok(out, CodeStaffList)
+}
+
+// UpdateRole edits a custom role's permissions AND its name/branchOnly (FLAG-20): the PATCH body's
+// name and branchOnly were previously bound but silently dropped. A blank name leaves the stored
+// name untouched (the SQL NULLIFs it), so a permissions-only update still works. The owner role is
+// immutable.
+func (s *service) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, in RoleInput) httpx.ServiceResult[RoleView] {
 	role, found, err := s.repo.GetRole(ctx, businessID, roleID)
 	if err != nil {
 		return httpx.Err[RoleView](httpx.NewFailure(CodePersist).WithDiagnostic("get role: " + err.Error()))
@@ -478,7 +603,7 @@ func (s *service) UpdateRolePermissions(ctx context.Context, businessID, roleID 
 	if role.Kind == "owner" {
 		return fail[RoleView](CodeRoleLimit) // the owner role is immutable (holds every permission)
 	}
-	row, err := s.repo.UpdateRolePermissions(ctx, businessID, roleID, sanitizePerms(perms))
+	row, err := s.repo.UpdateRole(ctx, businessID, roleID, strings.TrimSpace(in.Name), sanitizePerms(in.Permissions), in.BranchOnly)
 	if err != nil {
 		return httpx.Err[RoleView](httpx.NewFailure(CodePersist).WithDiagnostic("update role: " + err.Error()))
 	}

@@ -66,10 +66,33 @@ SELECT * FROM orders WHERE session_id = $1 AND status <> 'voided' ORDER BY place
 -- name: ListOrdersForBranch :many
 -- Tenant-scoped on BOTH business_id and branch_id (rule §6): a foreign branch UUID from another
 -- business yields zero rows, never that business's orders (BUG-02). business_id comes from the
--- authenticated principal, branch_id from the URL.
+-- authenticated principal, branch_id from the URL. Optional placed_at from/to window (FLAG-24): NULL
+-- bounds mean "unbounded on that side", so the live register board (no window) and a dated history
+-- query both run through this one query.
 SELECT * FROM orders WHERE business_id = sqlc.arg(business_id) AND branch_id = sqlc.arg(branch_id)
   AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status))
+  AND (sqlc.narg(from_ts)::timestamptz IS NULL OR placed_at >= sqlc.narg(from_ts))
+  AND (sqlc.narg(to_ts)::timestamptz IS NULL OR placed_at <= sqlc.narg(to_ts))
 ORDER BY placed_at DESC LIMIT sqlc.arg(lim);
+
+-- name: ListOrdersArchive :many
+-- Owner-facing cross-branch sales archive (FLAG-17): business-scoped (NOT branch-pinned, unlike the
+-- staff register board), optional branch/status filters, optional placed_at window, and KEYSET
+-- pagination on (placed_at, id) descending so an owner can page arbitrarily far back without the
+-- 200-row cap. The cursor is the last row of the previous page; NULL cursor = first page. Tie-break
+-- on id keeps the order total within one placed_at instant. Callers ask for lim+1 to detect "more".
+SELECT * FROM orders
+WHERE business_id = sqlc.arg(business_id)
+  AND (sqlc.narg(branch_id)::uuid IS NULL OR branch_id = sqlc.narg(branch_id))
+  AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status))
+  AND (sqlc.narg(from_ts)::timestamptz IS NULL OR placed_at >= sqlc.narg(from_ts))
+  AND (sqlc.narg(to_ts)::timestamptz IS NULL OR placed_at <= sqlc.narg(to_ts))
+  AND (
+    sqlc.narg(cursor_placed_at)::timestamptz IS NULL
+    OR (placed_at, id) < (sqlc.narg(cursor_placed_at)::timestamptz, sqlc.narg(cursor_id)::uuid)
+  )
+ORDER BY placed_at DESC, id DESC
+LIMIT sqlc.arg(lim);
 
 -- name: SetOrderStatus :one
 UPDATE orders SET status = sqlc.arg(status),

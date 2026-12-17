@@ -30,9 +30,9 @@ func (f *fakeRepo) GetBusiness(ctx context.Context, id uuid.UUID) (BusinessRow, 
 	b, ok := f.biz[id]
 	return b, ok, nil
 }
-func (f *fakeRepo) UpdateProfile(ctx context.Context, id uuid.UUID, name string, typ *string, tz string) (BusinessRow, error) {
+func (f *fakeRepo) UpdateProfile(ctx context.Context, id uuid.UUID, name string, typ, cuisine *string, tz string) (BusinessRow, error) {
 	b := f.biz[id]
-	b.Name, b.Type, b.Timezone = name, typ, tz
+	b.Name, b.Type, b.Cuisine, b.Timezone = name, typ, cuisine, tz
 	f.biz[id] = b
 	return b, nil
 }
@@ -156,6 +156,27 @@ func TestUpdateProfile_Validation(t *testing.T) {
 	ok := svc.UpdateProfile(context.Background(), bizID, ProfileInput{Name: "New Name", Timezone: "Africa/Lagos"})
 	if !ok.IsOk() || ok.Value().Name != "New Name" {
 		t.Fatalf("update should succeed: %+v", ok)
+	}
+}
+
+// TestUpdateProfile_PersistsCuisine is the FLAG-09 regression: cuisine now has a home on the
+// business profile and must round-trip through the update.
+func TestUpdateProfile_PersistsCuisine(t *testing.T) {
+	f := newFakeRepo()
+	bizID, _ := seedBiz(f)
+	svc := NewService(f)
+	typ, cuisine := "fast-casual", "West African"
+	r := svc.UpdateProfile(context.Background(), bizID, ProfileInput{
+		Name: "Jollof Palace", Type: &typ, Cuisine: &cuisine, Timezone: "Africa/Lagos",
+	})
+	if !r.IsOk() {
+		t.Fatalf("update should succeed: %+v", r)
+	}
+	if r.Value().Cuisine == nil || *r.Value().Cuisine != "West African" {
+		t.Fatalf("cuisine should round-trip, got %v", r.Value().Cuisine)
+	}
+	if r.Value().Type == nil || *r.Value().Type != "fast-casual" {
+		t.Fatalf("type should still round-trip alongside cuisine, got %v", r.Value().Type)
 	}
 }
 

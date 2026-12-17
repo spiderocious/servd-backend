@@ -45,8 +45,11 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	g.Use(m.auth, m.requireViewReports)
 	{
 		g.GET("/summary", m.controller.summary)
+		g.GET("/summary/compare", m.controller.summaryCompare) // FLAG-21: period-over-period deltas
 		g.GET("/sales", m.controller.sales)
+		g.GET("/sales/items", m.controller.salesItems) // FLAG-21: per-item breakdown (?top=N)
 		g.GET("/payments", m.controller.payments)
 		g.GET("/waiter-calls", m.controller.waiterCalls)
+		g.GET("/waiter-calls/breakdown", m.controller.waiterCallsBreakdown) // FLAG-21: by waiter + reason
 	}
 }

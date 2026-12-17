@@ -16,6 +16,9 @@ type Repository interface {
 	SalesByDay(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportSalesByDayRow, error)
 	PaymentsByMethod(ctx context.Context, businessID uuid.UUID, rng Range) ([]db.ReportPaymentsByMethodRow, error)
 	WaiterCalls(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) (db.ReportWaiterCallsRow, error)
+	SalesByItem(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportSalesByItemRow, error)
+	WaiterCallsByWaiter(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportWaiterCallsByWaiterRow, error)
+	WaiterCallsByReason(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportWaiterCallsByReasonRow, error)
 }
 
 // controllerService is the owner-facing surface.
@@ -24,4 +27,7 @@ type controllerService interface {
 	Sales(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[[]SalesPoint]
 	Payments(ctx context.Context, businessID uuid.UUID, rng Range) httpx.ServiceResult[[]PaymentSlice]
 	WaiterCalls(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[WaiterCallsView]
+	SalesByItem(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range, topN int) httpx.ServiceResult[ItemSalesView]
+	WaiterCallsBreakdown(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[WaiterCallsBreakdown]
+	SummaryCompare(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[SummaryComparison]
 }

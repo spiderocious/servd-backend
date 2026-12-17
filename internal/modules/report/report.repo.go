@@ -40,3 +40,15 @@ func (r *pgRepo) WaiterCalls(ctx context.Context, businessID uuid.UUID, branchID
 	return r.q.ReportWaiterCalls(ctx, db.ReportWaiterCallsParams{
 		BusinessID: businessID, BranchID: optUUID(branchID), FromTs: rng.From, ToTs: rng.To})
 }
+func (r *pgRepo) SalesByItem(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportSalesByItemRow, error) {
+	return r.q.ReportSalesByItem(ctx, db.ReportSalesByItemParams{
+		BusinessID: businessID, BranchID: optUUID(branchID), FromTs: rng.From, ToTs: rng.To})
+}
+func (r *pgRepo) WaiterCallsByWaiter(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportWaiterCallsByWaiterRow, error) {
+	return r.q.ReportWaiterCallsByWaiter(ctx, db.ReportWaiterCallsByWaiterParams{
+		BusinessID: businessID, BranchID: optUUID(branchID), FromTs: rng.From, ToTs: rng.To})
+}
+func (r *pgRepo) WaiterCallsByReason(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportWaiterCallsByReasonRow, error) {
+	return r.q.ReportWaiterCallsByReason(ctx, db.ReportWaiterCallsByReasonParams{
+		BusinessID: businessID, BranchID: optUUID(branchID), FromTs: rng.From, ToTs: rng.To})
+}

@@ -32,7 +32,7 @@ func newFakeRepo() *fakeRepo {
 
 func (f *fakeRepo) Create(ctx context.Context, p db.CreateTableParams) (db.Table, error) {
 	t := db.Table{ID: uuid.New(), BusinessID: p.BusinessID, BranchID: p.BranchID, AreaID: p.AreaID,
-		Label: p.Label, Seats: p.Seats, Status: StatusActive, CreatedAt: time.Now()}
+		Label: p.Label, Seats: p.Seats, Tag: p.Tag, Note: p.Note, Status: StatusActive, CreatedAt: time.Now()}
 	f.tables[t.ID] = t
 	return t, nil
 }
@@ -63,7 +63,7 @@ func (f *fakeRepo) ListForBranch(ctx context.Context, branchID uuid.UUID) ([]db.
 }
 func (f *fakeRepo) Update(ctx context.Context, p db.UpdateTableParams) (db.Table, error) {
 	t := f.tables[p.ID]
-	t.Label, t.Seats, t.AreaID = p.Label, p.Seats, p.AreaID
+	t.Label, t.Seats, t.AreaID, t.Tag, t.Note = p.Label, p.Seats, p.AreaID, p.Tag, p.Note
 	f.tables[p.ID] = t
 	return t, nil
 }
@@ -105,6 +105,9 @@ func (f *fakeRepo) ClearMenuGroups(ctx context.Context, tableID uuid.UUID) error
 func (f *fakeRepo) AssignMenuGroup(ctx context.Context, menuGroupID, tableID uuid.UUID) error {
 	f.groups[tableID] = append(f.groups[tableID], menuGroupID)
 	return nil
+}
+func (f *fakeRepo) ListMenuGroups(ctx context.Context, tableID uuid.UUID) ([]uuid.UUID, error) {
+	return f.groups[tableID], nil
 }
 func (f *fakeRepo) RecordScan(ctx context.Context, businessID, branchID, tableID uuid.UUID, uaClass string) error {
 	f.scans[tableID]++
@@ -173,6 +176,41 @@ func TestCreateTable(t *testing.T) {
 	assertFail(t, svc.Create(ctx, biz, CreateTableReq{BranchID: "nope", Label: "T2"}), CodeValidation)
 }
 
+// TestTableTagAndNote is the FLAG-12 regression: tag + note are optional, persist on create, and
+// on update follow the nil=unchanged / present=overwrite (incl. clear) convention.
+func TestTableTagAndNote(t *testing.T) {
+	ctx := context.Background()
+	biz, branch := uuid.New(), uuid.New()
+	f := newFakeRepo()
+	svc := newSvc(f)
+	tag, note := "T1", "Window seat"
+
+	res := svc.Create(ctx, biz, CreateTableReq{BranchID: branch.String(), Label: "Table 8", Seats: 2, Tag: &tag, Note: &note})
+	assertOk(t, res, CodeTableCreated)
+	if res.Value().Tag == nil || *res.Value().Tag != "T1" || res.Value().Note == nil || *res.Value().Note != "Window seat" {
+		t.Fatalf("create should persist tag/note, got tag=%v note=%v", res.Value().Tag, res.Value().Note)
+	}
+	id := uuid.MustParse(res.Value().ID)
+
+	// update with tag=nil, note=nil → both unchanged
+	upd := svc.Update(ctx, biz, id, UpdateTableReq{Label: "Table 8", Seats: 4})
+	assertOk(t, upd, CodeTableUpdated)
+	if upd.Value().Tag == nil || *upd.Value().Tag != "T1" {
+		t.Fatalf("nil tag on update must leave it unchanged, got %v", upd.Value().Tag)
+	}
+
+	// clear the note with "" but change the tag
+	empty, newTag := "", "P4"
+	upd2 := svc.Update(ctx, biz, id, UpdateTableReq{Label: "Table 8", Seats: 4, Tag: &newTag, Note: &empty})
+	assertOk(t, upd2, CodeTableUpdated)
+	if upd2.Value().Tag == nil || *upd2.Value().Tag != "P4" {
+		t.Fatalf("tag should update to P4, got %v", upd2.Value().Tag)
+	}
+	if upd2.Value().Note != nil {
+		t.Fatalf(`note cleared with "" should serialize as null, got %v`, *upd2.Value().Note)
+	}
+}
+
 func TestPauseResume(t *testing.T) {
 	ctx := context.Background()
 	biz, branch := uuid.New(), uuid.New()
@@ -224,8 +262,35 @@ func TestSetMenuGroups(t *testing.T) {
 	if len(f.groups[tbl.ID]) != 2 {
 		t.Fatalf("assigned groups = %d, want 2", len(f.groups[tbl.ID]))
 	}
+
+	// FLAG-13: GET /owner/tables/:id round-trips the selection so the owner's editor can pre-fill.
+	got := svc.Get(ctx, biz, tbl.ID)
+	assertOk(t, got, CodeTableDetail)
+	if ids := got.Value().MenuGroupIDs; len(ids) != 2 || ids[0] != g1.String() || ids[1] != g2.String() {
+		t.Fatalf("detail MenuGroupIDs = %v, want [%s %s]", ids, g1, g2)
+	}
+
 	// an invalid id in the list → 422, and the clear+reassign is not applied past the bad id
 	assertFail(t, svc.SetMenuGroups(ctx, biz, tbl.ID, SetMenuGroupsReq{MenuGroupIDs: []string{"bad"}}), CodeValidation)
+}
+
+// TestGetTableMenuGroupsEmpty: a table with no assignment returns an empty (non-nil) list on GET,
+// never null, so the FLAG-13 editor can bind it directly.
+func TestGetTableMenuGroupsEmpty(t *testing.T) {
+	ctx := context.Background()
+	biz, branch := uuid.New(), uuid.New()
+	f := newFakeRepo()
+	svc := newSvc(f)
+	tbl := f.seedTable(biz, branch, StatusActive)
+
+	got := svc.Get(ctx, biz, tbl.ID)
+	assertOk(t, got, CodeTableDetail)
+	if got.Value().MenuGroupIDs == nil {
+		t.Fatalf("MenuGroupIDs should be [] not nil on GET")
+	}
+	if len(got.Value().MenuGroupIDs) != 0 {
+		t.Fatalf("expected no groups, got %v", got.Value().MenuGroupIDs)
+	}
 }
 
 func TestRecordScanAndCount(t *testing.T) {

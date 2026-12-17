@@ -102,6 +102,39 @@ type OrderView struct {
 	VoidedAt       *string         `json:"voidedAt"`
 }
 
+// ArchiveQuery is the owner sales-archive filter (FLAG-17). All filters optional; a nil cursor is
+// the first page. BusinessID comes from the authenticated principal, never the request body.
+type ArchiveQuery struct {
+	BusinessID     uuid.UUID
+	BranchID       *uuid.UUID
+	Status         *string
+	From, To       *time.Time
+	CursorPlacedAt *time.Time
+	CursorID       *uuid.UUID
+	Limit          int32
+}
+
+// ArchiveOrderView is a light order row for the owner sales history (FLAG-17) — header + money only,
+// no per-line detail (the archive pages through many orders; lines are fetched on drill-in via
+// GET /staff/orders/:id). Fields mirror OrderView's header so the UI can reuse its formatters.
+type ArchiveOrderView struct {
+	ID           string      `json:"id"`
+	Ref          string      `json:"ref"`
+	BranchID     string      `json:"branchId"`
+	TableID      *string     `json:"tableId"`
+	Status       string      `json:"status"`
+	PaymentState string      `json:"paymentState"`
+	Total        money.Money `json:"total"`
+	PlacedAt     string      `json:"placedAt"`
+}
+
+// ArchiveView is one page of the owner sales archive. NextCursor is an opaque token to pass back as
+// ?cursor= for the next page; empty means this is the last page.
+type ArchiveView struct {
+	Orders     []ArchiveOrderView `json:"orders"`
+	NextCursor string             `json:"nextCursor"`
+}
+
 // OrderLineView is a snapshotted order line (labels + prices frozen at order time).
 type OrderLineView struct {
 	ID             string      `json:"id"`
@@ -214,6 +247,20 @@ func toOrderView(o db.Order, lines []db.OrderLine) OrderView {
 	}
 	for _, l := range lines {
 		v.Lines = append(v.Lines, toLineView(l, cur))
+	}
+	return v
+}
+
+func toArchiveOrderView(o db.Order) ArchiveOrderView {
+	v := ArchiveOrderView{
+		ID: o.ID.String(), Ref: o.Ref, BranchID: o.BranchID.String(),
+		Status: o.Status, PaymentState: o.PaymentState,
+		Total:    money.New(o.TotalMinor, money.Currency(o.Currency)),
+		PlacedAt: iso(o.PlacedAt),
+	}
+	if o.TableID.Valid {
+		s := uuid.UUID(o.TableID.Bytes).String()
+		v.TableID = &s
 	}
 	return v
 }

@@ -14,6 +14,10 @@ var (
 	CodeSales       = codes.New("SV-RPT-OK-0002", "report.sales", codes.SevOK, http.StatusOK)
 	CodePayments    = codes.New("SV-RPT-OK-0003", "report.payments", codes.SevOK, http.StatusOK)
 	CodeWaiterCalls = codes.New("SV-RPT-OK-0004", "report.waiter_calls", codes.SevOK, http.StatusOK)
+	// FLAG-21: itemized / per-entity / comparison reports.
+	CodeSalesItems      = codes.New("SV-RPT-OK-0005", "report.sales_items", codes.SevOK, http.StatusOK)
+	CodeWaiterBreakdown = codes.New("SV-RPT-OK-0006", "report.waiter_breakdown", codes.SevOK, http.StatusOK)
+	CodeSummaryCompare  = codes.New("SV-RPT-OK-0007", "report.summary_compare", codes.SevOK, http.StatusOK)
 
 	CodeBadRange = codes.New("SV-RPT-ERR-0001", "report.bad_range", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 	CodePersist  = codes.New("SV-RPT-ERR-0040", "report.persist", codes.SevServerFault, http.StatusInternalServerError)
@@ -21,12 +25,15 @@ var (
 
 func init() {
 	for k, v := range map[string]string{
-		"report.summary":      "OK",
-		"report.sales":        "OK",
-		"report.payments":     "OK",
-		"report.waiter_calls": "OK",
-		"report.bad_range":    "The date range isn't valid.",
-		"report.persist":      "Something went wrong building the report.",
+		"report.summary":          "OK",
+		"report.sales":            "OK",
+		"report.payments":         "OK",
+		"report.waiter_calls":     "OK",
+		"report.sales_items":      "OK",
+		"report.waiter_breakdown": "OK",
+		"report.summary_compare":  "OK",
+		"report.bad_range":        "The date range isn't valid.",
+		"report.persist":          "Something went wrong building the report.",
 	} {
 		messages.Register(messages.DefaultLocale, k, v)
 	}
@@ -35,6 +42,7 @@ func init() {
 func requiredMessageKeys() []string {
 	return []string{
 		"report.summary", "report.sales", "report.payments", "report.waiter_calls",
+		"report.sales_items", "report.waiter_breakdown", "report.summary_compare",
 		"report.bad_range", "report.persist",
 	}
 }

@@ -255,9 +255,10 @@ func (q *Queries) CreateSideSet(ctx context.Context, arg CreateSideSetParams) (S
 }
 
 const createTable = `-- name: CreateTable :one
-INSERT INTO tables (business_id, branch_id, area_id, label, seats)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at
+INSERT INTO tables (business_id, branch_id, area_id, label, seats, tag, note)
+VALUES ($1, $2, $3, $4,
+        $5, $6, $7)
+RETURNING id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note
 `
 
 type CreateTableParams struct {
@@ -266,6 +267,8 @@ type CreateTableParams struct {
 	AreaID     pgtype.UUID
 	Label      string
 	Seats      int32
+	Tag        *string
+	Note       *string
 }
 
 func (q *Queries) CreateTable(ctx context.Context, arg CreateTableParams) (Table, error) {
@@ -275,6 +278,8 @@ func (q *Queries) CreateTable(ctx context.Context, arg CreateTableParams) (Table
 		arg.AreaID,
 		arg.Label,
 		arg.Seats,
+		arg.Tag,
+		arg.Note,
 	)
 	var i Table
 	err := row.Scan(
@@ -287,6 +292,8 @@ func (q *Queries) CreateTable(ctx context.Context, arg CreateTableParams) (Table
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Tag,
+		&i.Note,
 	)
 	return i, err
 }
@@ -454,7 +461,7 @@ func (q *Queries) GetSide(ctx context.Context, id uuid.UUID) (Side, error) {
 }
 
 const getTable = `-- name: GetTable :one
-SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at FROM tables WHERE id = $1 AND business_id = $2
+SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note FROM tables WHERE id = $1 AND business_id = $2
 `
 
 type GetTableParams struct {
@@ -475,6 +482,8 @@ func (q *Queries) GetTable(ctx context.Context, arg GetTableParams) (Table, erro
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Tag,
+		&i.Note,
 	)
 	return i, err
 }
@@ -869,7 +878,7 @@ func (q *Queries) ListSidesForGroup(ctx context.Context, menuGroupID uuid.UUID) 
 
 const listTables = `-- name: ListTables :many
 
-SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at FROM tables WHERE branch_id = $1 ORDER BY label
+SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note FROM tables WHERE branch_id = $1 ORDER BY label
 `
 
 // ===== tables (for QR + menu-group assignment) =====
@@ -892,6 +901,8 @@ func (q *Queries) ListTables(ctx context.Context, branchID uuid.UUID) ([]Table, 
 			&i.Status,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Tag,
+			&i.Note,
 		); err != nil {
 			return nil, err
 		}

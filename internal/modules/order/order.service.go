@@ -3,6 +3,7 @@ package order
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"time"
@@ -280,13 +281,21 @@ func (s *service) GetOrder(ctx context.Context, businessID, orderID uuid.UUID) h
 	return httpx.Ok(toOrderView(o, lines), CodeOrderDetail)
 }
 
-// ListOrders is the register board (GET /branches/:id/orders?status=). Empty status ⇒ all live.
-func (s *service) ListOrders(ctx context.Context, businessID, branchID uuid.UUID, status string) httpx.ServiceResult[[]OrderView] {
+// ListOrders is the register board (GET /branches/:id/orders?status=&from=&to=). Empty status ⇒ all
+// live. The optional from/to window (FLAG-24) lets the same endpoint back a dated history view, not
+// just the live board; without a window it returns the 200 most-recent orders as before. When a
+// window IS given the cap rises to 1000 so a day/week of history isn't silently truncated at 200
+// (FLAG-17 — a fuller, cross-branch paginated archive is still a separate future endpoint).
+func (s *service) ListOrders(ctx context.Context, businessID, branchID uuid.UUID, status string, from, to *time.Time) httpx.ServiceResult[[]OrderView] {
 	var st *string
 	if s := strings.TrimSpace(status); s != "" {
 		st = &s
 	}
-	rows, err := s.repo.ListOrdersForBranch(ctx, businessID, branchID, st, 200)
+	limit := int32(200)
+	if from != nil || to != nil {
+		limit = 1000
+	}
+	rows, err := s.repo.ListOrdersForBranch(ctx, businessID, branchID, st, from, to, limit)
 	if err != nil {
 		return persist[[]OrderView]("list orders", err)
 	}
@@ -299,6 +308,81 @@ func (s *service) ListOrders(ctx context.Context, businessID, branchID uuid.UUID
 		out = append(out, toOrderView(o, lines))
 	}
 	return httpx.Ok(out, CodeOrderList)
+}
+
+// archivePageSize caps one page of the owner sales archive; the UI pages with the returned cursor.
+const (
+	archivePageSize    = 50
+	archiveMaxPageSize = 200
+)
+
+// ArchiveOrders is the owner-facing, cross-branch, date-filterable, keyset-paginated sales history
+// (FLAG-17) — unlike the staff register board it is NOT pinned to one branch and is not capped at
+// 200 rows. The cursor is an opaque base64 of the last row's (placedAt, id); pass it back as
+// ?cursor= for the next page. A bad cursor is a 422 rather than a silent full-reset.
+func (s *service) ArchiveOrders(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, status string, from, to *time.Time, cursor string, limit int32) httpx.ServiceResult[ArchiveView] {
+	if limit <= 0 {
+		limit = archivePageSize
+	}
+	if limit > archiveMaxPageSize {
+		limit = archiveMaxPageSize
+	}
+	var st *string
+	if v := strings.TrimSpace(status); v != "" {
+		st = &v
+	}
+	q := ArchiveQuery{BusinessID: businessID, BranchID: branchID, Status: st, From: from, To: to, Limit: limit + 1}
+	if c := strings.TrimSpace(cursor); c != "" {
+		at, id, err := decodeArchiveCursor(c)
+		if err != nil {
+			return failFields[ArchiveView](CodeValidation, map[string]string{"cursor": "invalid"})
+		}
+		q.CursorPlacedAt, q.CursorID = &at, &id
+	}
+	rows, err := s.repo.ListOrdersArchive(ctx, q)
+	if err != nil {
+		return persist[ArchiveView]("archive orders", err)
+	}
+	// We asked for limit+1 to detect a further page. Trim the sentinel and emit its predecessor's
+	// cursor as nextCursor.
+	next := ""
+	if int32(len(rows)) > limit {
+		rows = rows[:limit]
+		last := rows[len(rows)-1]
+		next = encodeArchiveCursor(last.PlacedAt, last.ID)
+	}
+	out := ArchiveView{Orders: make([]ArchiveOrderView, 0, len(rows)), NextCursor: next}
+	for _, o := range rows {
+		out.Orders = append(out.Orders, toArchiveOrderView(o))
+	}
+	return httpx.Ok(out, CodeOrderList)
+}
+
+// encodeArchiveCursor / decodeArchiveCursor round-trip the keyset position as an opaque token. The
+// format (RFC3339Nano|uuid, base64url) is an implementation detail the client must not parse.
+func encodeArchiveCursor(at time.Time, id uuid.UUID) string {
+	raw := at.UTC().Format(time.RFC3339Nano) + "|" + id.String()
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeArchiveCursor(s string) (time.Time, uuid.UUID, error) {
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return time.Time{}, uuid.Nil, err
+	}
+	parts := strings.SplitN(string(b), "|", 2)
+	if len(parts) != 2 {
+		return time.Time{}, uuid.Nil, fmt.Errorf("cursor: malformed")
+	}
+	at, err := time.Parse(time.RFC3339Nano, parts[0])
+	if err != nil {
+		return time.Time{}, uuid.Nil, err
+	}
+	id, err := uuid.Parse(parts[1])
+	if err != nil {
+		return time.Time{}, uuid.Nil, err
+	}
+	return at, id, nil
 }
 
 // ============================ LIFECYCLE ============================
@@ -425,6 +509,33 @@ func (s *service) LookupForPayment(ctx context.Context, businessID, orderID uuid
 	o, found, err := s.repo.GetOrder(ctx, businessID, orderID)
 	if err != nil || !found {
 		return PaymentLookup{}, found, err
+	}
+	return PaymentLookup{
+		ID: o.ID, BusinessID: o.BusinessID, BranchID: o.BranchID,
+		TotalMinor: o.TotalMinor, Currency: o.Currency, PaymentState: o.PaymentState,
+	}, true, nil
+}
+
+// ResolveGuestOrder resolves a guest's (tableToken, order ref) to the payment facts (FLAG-23). The
+// guest has no businessID/orderID — only the token and the ref printed on their order. We resolve
+// the token to a scope, find the order by ref, and guard that the order belongs to the token's
+// business AND table so a guest can only pay an order at their own table (a leaked ref from another
+// table, or another business, resolves to not-found, never someone else's bill).
+func (s *service) ResolveGuestOrder(ctx context.Context, token, ref string) (PaymentLookup, bool, error) {
+	scope, ok := s.tokens.Resolve(ctx, strings.TrimSpace(token))
+	if !ok {
+		return PaymentLookup{}, false, nil
+	}
+	o, found, err := s.repo.GetOrderByRef(ctx, strings.TrimSpace(ref))
+	if err != nil || !found {
+		return PaymentLookup{}, found, err
+	}
+	// tenant + table guard: the order must be this token's business and table.
+	if o.BusinessID != scope.BusinessID {
+		return PaymentLookup{}, false, nil
+	}
+	if !o.TableID.Valid || uuid.UUID(o.TableID.Bytes) != scope.TableID {
+		return PaymentLookup{}, false, nil
 	}
 	return PaymentLookup{
 		ID: o.ID, BusinessID: o.BusinessID, BranchID: o.BranchID,

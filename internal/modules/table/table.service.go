@@ -57,6 +57,7 @@ func (s *service) Create(ctx context.Context, businessID uuid.UUID, req CreateTa
 	}
 	t, err := s.repo.Create(ctx, db.CreateTableParams{
 		BusinessID: businessID, BranchID: branchID, AreaID: optUUID(areaID), Label: strings.TrimSpace(req.Label), Seats: seats,
+		Tag: trimOptText(req.Tag), Note: trimOptText(req.Note),
 	})
 	if err != nil {
 		return persist[TableView]("create table", err)
@@ -86,7 +87,17 @@ func (s *service) Get(ctx context.Context, businessID, id uuid.UUID) httpx.Servi
 	if !found {
 		return fail[TableView](CodeTableNotFound)
 	}
-	return httpx.Ok(toTableView(t), CodeTableDetail)
+	v := toTableView(t)
+	// FLAG-13: include the table's current menu-group selection so the owner's editor can pre-fill.
+	// A read failure here must not sink the whole detail call, so fall back to an empty (non-nil)
+	// list rather than erroring.
+	v.MenuGroupIDs = []string{}
+	if groups, gerr := s.repo.ListMenuGroups(ctx, id); gerr == nil {
+		for _, g := range groups {
+			v.MenuGroupIDs = append(v.MenuGroupIDs, g.String())
+		}
+	}
+	return httpx.Ok(v, CodeTableDetail)
 }
 
 // ============================ update / delete ============================
@@ -115,8 +126,17 @@ func (s *service) Update(ctx context.Context, businessID, id uuid.UUID, req Upda
 		}
 		areaID = &a
 	}
+	// FLAG-12: tag/note — a nil pointer leaves the stored value unchanged; a present pointer (incl.
+	// "") overwrites, so the owner can clear a note by sending "".
+	tag, note := cur.Tag, cur.Note
+	if req.Tag != nil {
+		tag = trimOptText(req.Tag)
+	}
+	if req.Note != nil {
+		note = trimOptText(req.Note)
+	}
 	t, err := s.repo.Update(ctx, db.UpdateTableParams{
-		Label: label, Seats: seats, AreaID: optUUID(areaID), ID: id, BusinessID: businessID,
+		Label: label, Seats: seats, AreaID: optUUID(areaID), Tag: tag, Note: note, ID: id, BusinessID: businessID,
 	})
 	if err != nil {
 		return persist[TableView]("update table", err)

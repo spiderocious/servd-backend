@@ -30,6 +30,7 @@ type Repository interface {
 	// menu-group assignment (replace-set).
 	ClearMenuGroups(ctx context.Context, tableID uuid.UUID) error
 	AssignMenuGroup(ctx context.Context, menuGroupID, tableID uuid.UUID) error
+	ListMenuGroups(ctx context.Context, tableID uuid.UUID) ([]uuid.UUID, error)
 
 	// scans.
 	RecordScan(ctx context.Context, businessID, branchID, tableID uuid.UUID, uaClass string) error

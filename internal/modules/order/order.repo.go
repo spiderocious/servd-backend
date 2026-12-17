@@ -89,8 +89,23 @@ func (r *pgRepo) ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]db.Or
 	return r.q.ListOrderLines(ctx, orderID)
 }
 
-func (r *pgRepo) ListOrdersForBranch(ctx context.Context, businessID, branchID uuid.UUID, status *string, limit int32) ([]db.Order, error) {
-	return r.q.ListOrdersForBranch(ctx, db.ListOrdersForBranchParams{BusinessID: businessID, BranchID: branchID, Status: status, Lim: limit})
+func (r *pgRepo) ListOrdersForBranch(ctx context.Context, businessID, branchID uuid.UUID, status *string, from, to *time.Time, limit int32) ([]db.Order, error) {
+	return r.q.ListOrdersForBranch(ctx, db.ListOrdersForBranchParams{
+		BusinessID: businessID, BranchID: branchID, Status: status, FromTs: from, ToTs: to, Lim: limit,
+	})
+}
+
+func (r *pgRepo) ListOrdersArchive(ctx context.Context, q ArchiveQuery) ([]db.Order, error) {
+	return r.q.ListOrdersArchive(ctx, db.ListOrdersArchiveParams{
+		BusinessID:     q.BusinessID,
+		BranchID:       optUUID(q.BranchID),
+		Status:         q.Status,
+		FromTs:         q.From,
+		ToTs:           q.To,
+		CursorPlacedAt: q.CursorPlacedAt,
+		CursorID:       optUUID(q.CursorID),
+		Lim:            q.Limit,
+	})
 }
 
 func (r *pgRepo) ListOrdersForSession(ctx context.Context, sessionID uuid.UUID) ([]db.Order, error) {

@@ -25,6 +25,7 @@ const (
 	KeyOTP     = "provider.otp"
 	KeyEmail   = "provider.email"
 	KeyVision  = "provider.vision"
+	KeyStorage = "provider.storage"
 )
 
 // Registry resolves the active impl for each capability from the config store. Impls are
@@ -37,6 +38,7 @@ type Registry struct {
 	email   map[string]Emailer
 	payment map[string]PaymentProvider
 	vision  map[string]MenuVision
+	storage map[string]BlobStorage
 }
 
 // NewRegistry builds an empty registry bound to the config store.
@@ -47,15 +49,19 @@ func NewRegistry(cfg *configstore.Store) *Registry {
 		email:   map[string]Emailer{},
 		payment: map[string]PaymentProvider{},
 		vision:  map[string]MenuVision{},
+		storage: map[string]BlobStorage{},
 	}
 }
 
 // --- registration (wiring time) ---
 
-func (r *Registry) RegisterOtp(name string, s OtpSender)        { r.set(func() { r.otp[name] = s }) }
-func (r *Registry) RegisterEmail(name string, e Emailer)        { r.set(func() { r.email[name] = e }) }
-func (r *Registry) RegisterPayment(name string, p PaymentProvider) { r.set(func() { r.payment[name] = p }) }
-func (r *Registry) RegisterVision(name string, v MenuVision)    { r.set(func() { r.vision[name] = v }) }
+func (r *Registry) RegisterOtp(name string, s OtpSender) { r.set(func() { r.otp[name] = s }) }
+func (r *Registry) RegisterEmail(name string, e Emailer) { r.set(func() { r.email[name] = e }) }
+func (r *Registry) RegisterPayment(name string, p PaymentProvider) {
+	r.set(func() { r.payment[name] = p })
+}
+func (r *Registry) RegisterVision(name string, v MenuVision)   { r.set(func() { r.vision[name] = v }) }
+func (r *Registry) RegisterStorage(name string, s BlobStorage) { r.set(func() { r.storage[name] = s }) }
 
 func (r *Registry) set(fn func()) {
 	r.mu.Lock()
@@ -110,6 +116,17 @@ func (r *Registry) Vision(ctx context.Context) (MenuVision, error) {
 	return nil, fmt.Errorf("providers: no Vision impl registered for %q", name)
 }
 
+// Storage returns the active BlobStorage impl (global selection, FLAG-14).
+func (r *Registry) Storage(ctx context.Context) (BlobStorage, error) {
+	name := r.cfg.GetString(ctx, KeyStorage, "mock", nil, nil)
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if impl, ok := r.storage[name]; ok {
+		return impl, nil
+	}
+	return nil, fmt.Errorf("providers: no Storage impl registered for %q", name)
+}
+
 // --- introspection (admin console, RFC §7c) ---
 
 // capabilityKeys maps the four capabilities to their config keys + built-in default. The admin
@@ -121,10 +138,11 @@ var capabilityKeys = map[string]struct {
 	"otp":     {KeyOTP, "mock"},
 	"email":   {KeyEmail, "resend"},
 	"vision":  {KeyVision, "mock"},
+	"storage": {KeyStorage, "mock"},
 }
 
 // Capabilities returns the capability names in a stable order.
-func Capabilities() []string { return []string{"payment", "otp", "email", "vision"} }
+func Capabilities() []string { return []string{"payment", "otp", "email", "vision", "storage"} }
 
 // Capabilities (method form) lets a *Registry satisfy a consumer interface that expects it as a
 // method (e.g. the admin provider-switching seam) without the caller importing the package func.
@@ -151,6 +169,10 @@ func (r *Registry) RegisteredNames(capability string) []string {
 		}
 	case "vision":
 		for n := range r.vision {
+			m = append(m, n)
+		}
+	case "storage":
+		for n := range r.storage {
 			m = append(m, n)
 		}
 	}

@@ -106,9 +106,9 @@ func (r *pgRepo) GetRole(ctx context.Context, businessID, roleID uuid.UUID) (Rol
 	return row, err == nil, err
 }
 
-func (r *pgRepo) UpdateRolePermissions(ctx context.Context, businessID, roleID uuid.UUID, perms []string) (RoleRow, error) {
-	return r.q.UpdateRolePermissions(ctx, db.UpdateRolePermissionsParams{
-		ID: roleID, BusinessID: businessID, Permissions: perms,
+func (r *pgRepo) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, name string, perms []string, branchOnly bool) (RoleRow, error) {
+	return r.q.UpdateRole(ctx, db.UpdateRoleParams{
+		ID: roleID, BusinessID: businessID, Name: name, Permissions: perms, BranchOnly: branchOnly,
 	})
 }
 
@@ -134,6 +134,10 @@ func (r *pgRepo) CreateUser(ctx context.Context, p NewUser) (UserRow, error) {
 		RoleID:       optUUID(p.RoleID),
 		HomeBranchID: optUUID(p.HomeBranchID),
 	})
+}
+
+func (r *pgRepo) ListUsers(ctx context.Context, businessID uuid.UUID) ([]UserRow, error) {
+	return r.q.ListUsers(ctx, businessID)
 }
 
 func (r *pgRepo) GetUser(ctx context.Context, businessID, userID uuid.UUID) (UserRow, bool, error) {

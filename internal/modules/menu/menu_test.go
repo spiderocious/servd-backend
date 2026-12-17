@@ -2,6 +2,8 @@ package menu
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	db "servd/backend/internal/db/gen"
@@ -231,6 +233,48 @@ func TestGuestMenuComposition(t *testing.T) {
 	}
 	if water.BasePrice == nil || water.BasePrice.Amount() != 50000 {
 		t.Fatalf("want base price 50000, got %+v", water.BasePrice)
+	}
+	// FLAG-22: an item with no variations/sides (Water — the common case) must serialise its
+	// variations/sides as JSON [] not null, or a client doing .filter()/.map() on them crashes.
+	if water.Variations == nil || water.Sides == nil {
+		t.Fatal("Water's Variations/Sides must be non-nil empty slices, not nil")
+	}
+	raw, err := json.Marshal(water)
+	if err != nil {
+		t.Fatalf("marshal water: %v", err)
+	}
+	if s := string(raw); !strings.Contains(s, `"variations":[]`) || !strings.Contains(s, `"sides":[]`) {
+		t.Fatalf("want variations:[] and sides:[] on the wire, got %s", s)
+	}
+}
+
+// TestListCategoriesReturnsNames guards FLAG-15: a group's categories must be refetchable by name so
+// a client doesn't lose a category's name (and fall back to "Uncategorized") the moment it leaves the
+// screen that created it. buildMenu seeds a "Mains" category under the group owned by `biz`.
+func TestListCategoriesReturnsNames(t *testing.T) {
+	f, scope, groupID := buildMenu()
+	svc := NewService(f, fakeTokens{scope: scope, ok: true}, fakeBiz{}, "NGN")
+	res := svc.ListCategories(context.Background(), scope.BusinessID, groupID)
+	if !res.IsOk() {
+		t.Fatalf("list categories failed: %+v", res.Failure())
+	}
+	cats := res.Value()
+	if len(cats) != 1 || cats[0].Name != "Mains" {
+		t.Fatalf("want one category named Mains, got %+v", cats)
+	}
+	if res.SuccessCode().Identity != "SV-MENU-OK-0015" {
+		t.Fatalf("want SV-MENU-OK-0015, got %s", res.SuccessCode().Identity)
+	}
+}
+
+// TestListCategoriesTenantScoped: a group that doesn't belong to the caller's business must not leak
+// its categories — mustGroup returns group-not-found, same as the other owner-authoring reads.
+func TestListCategoriesTenantScoped(t *testing.T) {
+	f, scope, _ := buildMenu()
+	svc := NewService(f, fakeTokens{scope: scope, ok: true}, fakeBiz{}, "NGN")
+	res := svc.ListCategories(context.Background(), scope.BusinessID, uuid.New()) // unknown group
+	if res.IsOk() {
+		t.Fatal("listing categories of an unknown/foreign group should fail, not return data")
 	}
 }
 

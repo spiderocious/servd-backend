@@ -12,20 +12,23 @@ import (
 // scheduler carries a distinct identity, separate from its HTTP status.
 var (
 	// success
-	CodePlanList         = codes.New("SV-SUB-OK-0001", "subscription.plan_list", codes.SevOK, http.StatusOK)
-	CodeBillingDetail    = codes.New("SV-SUB-OK-0002", "subscription.billing_detail", codes.SevOK, http.StatusOK)
-	CodePlanChanged      = codes.New("SV-SUB-OK-0003", "subscription.plan_changed", codes.SevOK, http.StatusOK)
-	CodeCancelScheduled  = codes.New("SV-SUB-OK-0004", "subscription.cancel_scheduled", codes.SevOK, http.StatusOK)
-	CodePaused           = codes.New("SV-SUB-OK-0005", "subscription.paused", codes.SevOK, http.StatusOK)
-	CodeResumed          = codes.New("SV-SUB-OK-0006", "subscription.resumed", codes.SevOK, http.StatusOK)
-	CodeInvoiceList      = codes.New("SV-SUB-OK-0007", "subscription.invoice_list", codes.SevOK, http.StatusOK)
-	CodeInvoiceDetail    = codes.New("SV-SUB-OK-0008", "subscription.invoice_detail", codes.SevOK, http.StatusOK)
-	CodeCardAuthSet      = codes.New("SV-SUB-OK-0009", "subscription.card_auth_set", codes.SevOK, http.StatusOK)
+	CodePlanList        = codes.New("SV-SUB-OK-0001", "subscription.plan_list", codes.SevOK, http.StatusOK)
+	CodeBillingDetail   = codes.New("SV-SUB-OK-0002", "subscription.billing_detail", codes.SevOK, http.StatusOK)
+	CodePlanChanged     = codes.New("SV-SUB-OK-0003", "subscription.plan_changed", codes.SevOK, http.StatusOK)
+	CodeCancelScheduled = codes.New("SV-SUB-OK-0004", "subscription.cancel_scheduled", codes.SevOK, http.StatusOK)
+	CodePaused          = codes.New("SV-SUB-OK-0005", "subscription.paused", codes.SevOK, http.StatusOK)
+	CodeResumed         = codes.New("SV-SUB-OK-0006", "subscription.resumed", codes.SevOK, http.StatusOK)
+	CodeInvoiceList     = codes.New("SV-SUB-OK-0007", "subscription.invoice_list", codes.SevOK, http.StatusOK)
+	CodeInvoiceDetail   = codes.New("SV-SUB-OK-0008", "subscription.invoice_detail", codes.SevOK, http.StatusOK)
+	CodeCardAuthSet     = codes.New("SV-SUB-OK-0009", "subscription.card_auth_set", codes.SevOK, http.StatusOK)
+	// CodeCardSetupInitiated — a hosted add-card session was opened (FLAG-02); the view carries the
+	// hostedUrl the owner is sent to. 201 (a new setup intent), distinct from 0009 (card now stored).
+	CodeCardSetupInitiated = codes.New("SV-SUB-OK-0010", "subscription.card_setup_initiated", codes.SevOK, http.StatusCreated)
 
 	// validation
-	CodeValidation   = codes.New("SV-SUB-ERR-0001", "subscription.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
-	CodeBadCycle     = codes.New("SV-SUB-ERR-0002", "subscription.bad_cycle", codes.SevBodyValidation, http.StatusUnprocessableEntity)
-	CodeBadPause     = codes.New("SV-SUB-ERR-0003", "subscription.bad_pause_window", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeValidation = codes.New("SV-SUB-ERR-0001", "subscription.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeBadCycle   = codes.New("SV-SUB-ERR-0002", "subscription.bad_cycle", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeBadPause   = codes.New("SV-SUB-ERR-0003", "subscription.bad_pause_window", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 
 	// not found
 	CodePlanNotFound    = codes.New("SV-SUB-ERR-0010", "subscription.plan_not_found", codes.SevNotFound, http.StatusNotFound)
@@ -33,11 +36,11 @@ var (
 	CodeInvoiceNotFound = codes.New("SV-SUB-ERR-0012", "subscription.invoice_not_found", codes.SevNotFound, http.StatusNotFound)
 
 	// state-machine conflicts (RFC §3g.v)
-	CodeNotPausable    = codes.New("SV-SUB-ERR-0020", "subscription.not_pausable", codes.SevConflict, http.StatusConflict)
-	CodeNotResumable   = codes.New("SV-SUB-ERR-0021", "subscription.not_resumable", codes.SevConflict, http.StatusConflict)
-	CodeAlreadyOnPlan  = codes.New("SV-SUB-ERR-0022", "subscription.already_on_plan", codes.SevConflict, http.StatusConflict)
-	CodeNoCardOnFile   = codes.New("SV-SUB-ERR-0023", "subscription.no_card_on_file", codes.SevConflict, http.StatusConflict)
-	CodeCancelled      = codes.New("SV-SUB-ERR-0024", "subscription.cancelled", codes.SevConflict, http.StatusConflict)
+	CodeNotPausable   = codes.New("SV-SUB-ERR-0020", "subscription.not_pausable", codes.SevConflict, http.StatusConflict)
+	CodeNotResumable  = codes.New("SV-SUB-ERR-0021", "subscription.not_resumable", codes.SevConflict, http.StatusConflict)
+	CodeAlreadyOnPlan = codes.New("SV-SUB-ERR-0022", "subscription.already_on_plan", codes.SevConflict, http.StatusConflict)
+	CodeNoCardOnFile  = codes.New("SV-SUB-ERR-0023", "subscription.no_card_on_file", codes.SevConflict, http.StatusConflict)
+	CodeCancelled     = codes.New("SV-SUB-ERR-0024", "subscription.cancelled", codes.SevConflict, http.StatusConflict)
 
 	// feature gate (RFC §3f.iv — plan gates features/limits)
 	CodeFeatureLocked = codes.New("SV-SUB-ERR-0030", "subscription.feature_locked", codes.SevForbidden, http.StatusForbidden)
@@ -50,30 +53,31 @@ var (
 
 func init() {
 	for k, v := range map[string]string{
-		"subscription.plan_list":        "OK",
-		"subscription.billing_detail":   "OK",
-		"subscription.plan_changed":     "Your plan has been updated.",
-		"subscription.cancel_scheduled": "Your subscription will end at the close of this billing period.",
-		"subscription.paused":           "Your subscription is paused.",
-		"subscription.resumed":          "Your subscription is active again.",
-		"subscription.invoice_list":     "OK",
-		"subscription.invoice_detail":   "OK",
-		"subscription.card_auth_set":    "Your card has been saved for billing.",
-		"subscription.validation":       "Some fields need attention.",
-		"subscription.bad_cycle":        "Choose monthly, quarterly, or annual.",
-		"subscription.bad_pause_window": "A subscription can be paused for up to 3 months.",
-		"subscription.plan_not_found":   "We couldn't find that plan.",
-		"subscription.not_found":        "We couldn't find your subscription.",
-		"subscription.invoice_not_found": "We couldn't find that invoice.",
-		"subscription.not_pausable":     "Only an active subscription can be paused.",
-		"subscription.not_resumable":    "Only a paused subscription can be resumed.",
-		"subscription.already_on_plan":  "You're already on that plan and cycle.",
-		"subscription.no_card_on_file":  "Add a card before changing your plan.",
-		"subscription.cancelled":        "This subscription has been cancelled.",
-		"subscription.feature_locked":   "That feature isn't included in your plan.",
-		"subscription.limit_reached":    "You've reached your plan's limit. Upgrade to add more.",
-		"subscription.provider_error":   "The payment provider is unavailable. Please try again.",
-		"subscription.persist":          "Something went wrong with billing.",
+		"subscription.plan_list":            "OK",
+		"subscription.billing_detail":       "OK",
+		"subscription.plan_changed":         "Your plan has been updated.",
+		"subscription.cancel_scheduled":     "Your subscription will end at the close of this billing period.",
+		"subscription.paused":               "Your subscription is paused.",
+		"subscription.resumed":              "Your subscription is active again.",
+		"subscription.invoice_list":         "OK",
+		"subscription.invoice_detail":       "OK",
+		"subscription.card_auth_set":        "Your card has been saved for billing.",
+		"subscription.card_setup_initiated": "Continue to add your card securely.",
+		"subscription.validation":           "Some fields need attention.",
+		"subscription.bad_cycle":            "Choose monthly, quarterly, or annual.",
+		"subscription.bad_pause_window":     "A subscription can be paused for up to 3 months.",
+		"subscription.plan_not_found":       "We couldn't find that plan.",
+		"subscription.not_found":            "We couldn't find your subscription.",
+		"subscription.invoice_not_found":    "We couldn't find that invoice.",
+		"subscription.not_pausable":         "Only an active subscription can be paused.",
+		"subscription.not_resumable":        "Only a paused subscription can be resumed.",
+		"subscription.already_on_plan":      "You're already on that plan and cycle.",
+		"subscription.no_card_on_file":      "Add a card before changing your plan.",
+		"subscription.cancelled":            "This subscription has been cancelled.",
+		"subscription.feature_locked":       "That feature isn't included in your plan.",
+		"subscription.limit_reached":        "You've reached your plan's limit. Upgrade to add more.",
+		"subscription.provider_error":       "The payment provider is unavailable. Please try again.",
+		"subscription.persist":              "Something went wrong with billing.",
 	} {
 		messages.Register(messages.DefaultLocale, k, v)
 	}
@@ -84,6 +88,7 @@ func requiredMessageKeys() []string {
 		"subscription.plan_list", "subscription.billing_detail", "subscription.plan_changed",
 		"subscription.cancel_scheduled", "subscription.paused", "subscription.resumed",
 		"subscription.invoice_list", "subscription.invoice_detail", "subscription.card_auth_set",
+		"subscription.card_setup_initiated",
 		"subscription.validation", "subscription.bad_cycle", "subscription.bad_pause_window",
 		"subscription.plan_not_found", "subscription.not_found", "subscription.invoice_not_found",
 		"subscription.not_pausable", "subscription.not_resumable", "subscription.already_on_plan",

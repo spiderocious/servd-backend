@@ -27,7 +27,9 @@ var testLog = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 type staticProvider struct{ p providers.PaymentProvider }
 
-func (s staticProvider) Payment(ctx context.Context) (providers.PaymentProvider, error) { return s.p, nil }
+func (s staticProvider) Payment(ctx context.Context) (providers.PaymentProvider, error) {
+	return s.p, nil
+}
 
 func seedBusiness(t *testing.T, h *testinfra.Harness) uuid.UUID {
 	t.Helper()

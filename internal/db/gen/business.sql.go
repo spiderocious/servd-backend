@@ -88,7 +88,7 @@ const createBusiness = `-- name: CreateBusiness :one
 
 INSERT INTO businesses (name, slug, type, timezone, currency)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by
+RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine
 `
 
 type CreateBusinessParams struct {
@@ -122,6 +122,7 @@ func (q *Queries) CreateBusiness(ctx context.Context, arg CreateBusinessParams) 
 		&i.SuspendedReason,
 		&i.SuspendedAt,
 		&i.SuspendedBy,
+		&i.Cuisine,
 	)
 	return i, err
 }
@@ -177,7 +178,7 @@ func (q *Queries) GetBranch(ctx context.Context, arg GetBranchParams) (Branch, e
 }
 
 const getBusiness = `-- name: GetBusiness :one
-SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by FROM businesses WHERE id = $1
+SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine FROM businesses WHERE id = $1
 `
 
 func (q *Queries) GetBusiness(ctx context.Context, id uuid.UUID) (Business, error) {
@@ -196,12 +197,13 @@ func (q *Queries) GetBusiness(ctx context.Context, id uuid.UUID) (Business, erro
 		&i.SuspendedReason,
 		&i.SuspendedAt,
 		&i.SuspendedBy,
+		&i.Cuisine,
 	)
 	return i, err
 }
 
 const getBusinessBySlug = `-- name: GetBusinessBySlug :one
-SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by FROM businesses WHERE slug = $1
+SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine FROM businesses WHERE slug = $1
 `
 
 func (q *Queries) GetBusinessBySlug(ctx context.Context, slug string) (Business, error) {
@@ -220,6 +222,7 @@ func (q *Queries) GetBusinessBySlug(ctx context.Context, slug string) (Business,
 		&i.SuspendedReason,
 		&i.SuspendedAt,
 		&i.SuspendedBy,
+		&i.Cuisine,
 	)
 	return i, err
 }
@@ -434,14 +437,16 @@ func (q *Queries) UpdateBranch(ctx context.Context, arg UpdateBranchParams) (Bra
 
 const updateBusinessProfile = `-- name: UpdateBusinessProfile :one
 UPDATE businesses
-SET name = $1, type = $2, timezone = $3, updated_at = now()
-WHERE id = $4
-RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by
+SET name = $1, type = $2, cuisine = $3,
+    timezone = $4, updated_at = now()
+WHERE id = $5
+RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine
 `
 
 type UpdateBusinessProfileParams struct {
 	Name     string
 	Type     *string
+	Cuisine  *string
 	Timezone string
 	ID       uuid.UUID
 }
@@ -450,6 +455,7 @@ func (q *Queries) UpdateBusinessProfile(ctx context.Context, arg UpdateBusinessP
 	row := q.db.QueryRow(ctx, updateBusinessProfile,
 		arg.Name,
 		arg.Type,
+		arg.Cuisine,
 		arg.Timezone,
 		arg.ID,
 	)
@@ -467,6 +473,7 @@ func (q *Queries) UpdateBusinessProfile(ctx context.Context, arg UpdateBusinessP
 		&i.SuspendedReason,
 		&i.SuspendedAt,
 		&i.SuspendedBy,
+		&i.Cuisine,
 	)
 	return i, err
 }

@@ -17,6 +17,9 @@ var (
 	CodeGroupRemoved = codes.New("SV-MENU-OK-0005", "menu.group_removed", codes.SevOK, http.StatusOK)
 	CodeCategorySaved = codes.New("SV-MENU-OK-0006", "menu.category_saved", codes.SevOK, http.StatusCreated)
 	CodeItems     = codes.New("SV-MENU-OK-0007", "menu.items", codes.SevOK, http.StatusOK)
+	// CodeCategories — a menu group's category list (FLAG-15): lets a client refetch category names
+	// instead of losing them when it leaves the screen that created them.
+	CodeCategories = codes.New("SV-MENU-OK-0015", "menu.categories", codes.SevOK, http.StatusOK)
 	CodeItemSaved = codes.New("SV-MENU-OK-0008", "menu.item_saved", codes.SevOK, http.StatusCreated)
 	CodeItemUpdated = codes.New("SV-MENU-OK-0009", "menu.item_updated", codes.SevOK, http.StatusOK)
 	CodeItemRemoved = codes.New("SV-MENU-OK-0010", "menu.item_removed", codes.SevOK, http.StatusOK)
@@ -43,6 +46,7 @@ func init() {
 		"menu.group_removed":    "Menu removed.",
 		"menu.category_saved":   "Category saved.",
 		"menu.items":            "OK",
+		"menu.categories":       "OK",
 		"menu.item_saved":       "Item saved.",
 		"menu.item_updated":     "Item updated.",
 		"menu.item_removed":     "Item removed.",

@@ -30,8 +30,14 @@ SELECT * FROM subscriptions WHERE id = sqlc.arg(id);
 SELECT * FROM subscriptions WHERE business_id = sqlc.arg(business_id);
 
 -- name: SetSubscriptionPlan :one
+-- Switching plan/cycle also clears any scheduled cancellation (FLAG-18): picking a new plan is an
+-- unambiguous "I'm keeping this subscription" signal, and there is no separate uncancel endpoint, so
+-- without this a plan change on a cancel-scheduled subscription would silently leave it still set to
+-- cancel at period end with no way to undo it. current_period_end is left untouched — the next
+-- renewal advances it; a plan change does not re-bill mid-period.
 UPDATE subscriptions
-SET plan_id = sqlc.arg(plan_id), cycle = sqlc.arg(cycle), updated_at = now()
+SET plan_id = sqlc.arg(plan_id), cycle = sqlc.arg(cycle),
+    cancel_at_period_end = false, updated_at = now()
 WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
 RETURNING *;
 

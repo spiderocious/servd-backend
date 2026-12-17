@@ -576,27 +576,121 @@ func (q *Queries) ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]Orde
 	return items, nil
 }
 
+const listOrdersArchive = `-- name: ListOrdersArchive :many
+SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at FROM orders
+WHERE business_id = $1
+  AND ($2::uuid IS NULL OR branch_id = $2)
+  AND ($3::text IS NULL OR status = $3)
+  AND ($4::timestamptz IS NULL OR placed_at >= $4)
+  AND ($5::timestamptz IS NULL OR placed_at <= $5)
+  AND (
+    $6::timestamptz IS NULL
+    OR (placed_at, id) < ($6::timestamptz, $7::uuid)
+  )
+ORDER BY placed_at DESC, id DESC
+LIMIT $8
+`
+
+type ListOrdersArchiveParams struct {
+	BusinessID     uuid.UUID
+	BranchID       pgtype.UUID
+	Status         *string
+	FromTs         *time.Time
+	ToTs           *time.Time
+	CursorPlacedAt *time.Time
+	CursorID       pgtype.UUID
+	Lim            int32
+}
+
+// Owner-facing cross-branch sales archive (FLAG-17): business-scoped (NOT branch-pinned, unlike the
+// staff register board), optional branch/status filters, optional placed_at window, and KEYSET
+// pagination on (placed_at, id) descending so an owner can page arbitrarily far back without the
+// 200-row cap. The cursor is the last row of the previous page; NULL cursor = first page. Tie-break
+// on id keeps the order total within one placed_at instant. Callers ask for lim+1 to detect "more".
+func (q *Queries) ListOrdersArchive(ctx context.Context, arg ListOrdersArchiveParams) ([]Order, error) {
+	rows, err := q.db.Query(ctx, listOrdersArchive,
+		arg.BusinessID,
+		arg.BranchID,
+		arg.Status,
+		arg.FromTs,
+		arg.ToTs,
+		arg.CursorPlacedAt,
+		arg.CursorID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Order{}
+	for rows.Next() {
+		var i Order
+		if err := rows.Scan(
+			&i.ID,
+			&i.Ref,
+			&i.BusinessID,
+			&i.BranchID,
+			&i.TableID,
+			&i.SessionID,
+			&i.Status,
+			&i.Currency,
+			&i.SubtotalMinor,
+			&i.DiscountMinor,
+			&i.ServiceChargeMinor,
+			&i.TaxTotalMinor,
+			&i.TotalMinor,
+			&i.TaxLines,
+			&i.PaymentState,
+			&i.PaymentMode,
+			&i.PrepTargetMinutes,
+			&i.Note,
+			&i.PlacedAt,
+			&i.StartedAt,
+			&i.ReadyAt,
+			&i.ServedAt,
+			&i.VoidedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOrdersForBranch = `-- name: ListOrdersForBranch :many
 SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at FROM orders WHERE business_id = $1 AND branch_id = $2
   AND ($3::text IS NULL OR status = $3)
-ORDER BY placed_at DESC LIMIT $4
+  AND ($4::timestamptz IS NULL OR placed_at >= $4)
+  AND ($5::timestamptz IS NULL OR placed_at <= $5)
+ORDER BY placed_at DESC LIMIT $6
 `
 
 type ListOrdersForBranchParams struct {
 	BusinessID uuid.UUID
 	BranchID   uuid.UUID
 	Status     *string
+	FromTs     *time.Time
+	ToTs       *time.Time
 	Lim        int32
 }
 
 // Tenant-scoped on BOTH business_id and branch_id (rule §6): a foreign branch UUID from another
 // business yields zero rows, never that business's orders (BUG-02). business_id comes from the
-// authenticated principal, branch_id from the URL.
+// authenticated principal, branch_id from the URL. Optional placed_at from/to window (FLAG-24): NULL
+// bounds mean "unbounded on that side", so the live register board (no window) and a dated history
+// query both run through this one query.
 func (q *Queries) ListOrdersForBranch(ctx context.Context, arg ListOrdersForBranchParams) ([]Order, error) {
 	rows, err := q.db.Query(ctx, listOrdersForBranch,
 		arg.BusinessID,
 		arg.BranchID,
 		arg.Status,
+		arg.FromTs,
+		arg.ToTs,
 		arg.Lim,
 	)
 	if err != nil {

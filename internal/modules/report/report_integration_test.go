@@ -221,3 +221,155 @@ func TestIntegration_SalesByDay_PaidOnly(t *testing.T) {
 		t.Fatalf("sales should count only paid orders: orders=%d gross=%d", totalOrders, totalGross)
 	}
 }
+
+// ===================== FLAG-21: itemized / per-entity / comparison =====================
+
+func seedOrderLine(t *testing.T, h *testinfra.Harness, orderID, itemID uuid.UUID, name string, qty int, unit, lineTotal int64) {
+	t.Helper()
+	_, err := h.Pool.Exec(context.Background(),
+		`INSERT INTO order_lines (order_id, item_id, item_name_snapshot, qty, unit_price_minor, line_total_minor)
+		 VALUES ($1,$2,$3,$4,$5,$6)`, orderID, itemID, name, qty, unit, lineTotal)
+	if err != nil {
+		t.Fatalf("seed order line %s: %v", name, err)
+	}
+}
+
+func orderID(t *testing.T, h *testinfra.Harness, ref string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := h.Pool.QueryRow(context.Background(), `SELECT id FROM orders WHERE ref=$1`, ref).Scan(&id); err != nil {
+		t.Fatalf("lookup order %s: %v", ref, err)
+	}
+	return id
+}
+
+func TestIntegration_SalesByItem_TopLowestPaidOnly(t *testing.T) {
+	h := testinfra.New(t)
+	ctx := context.Background()
+	biz, branch := seedBusinessBranch(t, h)
+	now := time.Now().Add(-1 * time.Hour)
+	seedOrder(t, h, biz, branch, "I-1", "served", "paid", 400000, 0, 0, 0, now)
+	seedOrder(t, h, biz, branch, "I-2", "served", "paid", 250000, 0, 0, 0, now)
+	seedOrder(t, h, biz, branch, "I-3", "incoming", "unpaid", 999999, 0, 0, 0, now) // unpaid, excluded
+
+	jollof, suya := uuid.New(), uuid.New()
+	seedOrderLine(t, h, orderID(t, h, "I-1"), jollof, "Jollof", 3, 100000, 300000)
+	seedOrderLine(t, h, orderID(t, h, "I-1"), suya, "Suya", 2, 50000, 100000)
+	seedOrderLine(t, h, orderID(t, h, "I-2"), jollof, "Jollof", 1, 100000, 100000)
+	seedOrderLine(t, h, orderID(t, h, "I-3"), suya, "Suya", 9, 50000, 450000) // on an unpaid order → ignored
+
+	r := liveService(h).SalesByItem(ctx, biz, nil, window(), 0)
+	if !r.IsOk() {
+		t.Fatalf("sales by item failed: %v", r.Failure().Code.Identity)
+	}
+	v := r.Value()
+	if len(v.Items) != 2 {
+		t.Fatalf("want 2 items (unpaid order's lines excluded), got %d", len(v.Items))
+	}
+	// Jollof: 300000+100000 = 400000 gross, 4 units → top. Suya: 100000 → lowest.
+	if v.Top == nil || v.Top.Name != "Jollof" || v.Top.Gross.Amount() != 400000 || v.Top.Qty != 4 {
+		t.Fatalf("top item wrong: %+v", v.Top)
+	}
+	if v.Lowest == nil || v.Lowest.Name != "Suya" || v.Lowest.Gross.Amount() != 100000 {
+		t.Fatalf("lowest item wrong: %+v", v.Lowest)
+	}
+}
+
+func seedCallFull(t *testing.T, h *testinfra.Harness, biz, branch uuid.UUID, status string, created time.Time, accepted *time.Time, acceptedBy, reasonID *uuid.UUID) {
+	t.Helper()
+	_, err := h.Pool.Exec(context.Background(),
+		`INSERT INTO calls (business_id, branch_id, status, created_at, accepted_at, accepted_by, reason_id)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7)`, biz, branch, status, created, accepted, acceptedBy, reasonID)
+	if err != nil {
+		t.Fatalf("seed full call: %v", err)
+	}
+}
+
+func seedUser(t *testing.T, h *testinfra.Harness, biz uuid.UUID, name, email string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := h.Pool.QueryRow(context.Background(),
+		`INSERT INTO users (business_id, name, email) VALUES ($1,$2,$3) RETURNING id`, biz, name, email).Scan(&id); err != nil {
+		t.Fatalf("seed user %s: %v", name, err)
+	}
+	return id
+}
+
+func seedReason(t *testing.T, h *testinfra.Harness, biz uuid.UUID, label string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := h.Pool.QueryRow(context.Background(),
+		`INSERT INTO call_reasons (business_id, label) VALUES ($1,$2) RETURNING id`, biz, label).Scan(&id); err != nil {
+		t.Fatalf("seed reason %s: %v", label, err)
+	}
+	return id
+}
+
+func TestIntegration_WaiterCallsBreakdown_ByWaiterAndReason(t *testing.T) {
+	h := testinfra.New(t)
+	ctx := context.Background()
+	biz, branch := seedBusinessBranch(t, h)
+	now := time.Now().Add(-1 * time.Hour)
+	acc := now.Add(time.Minute)
+
+	ada := seedUser(t, h, biz, "Ada", "ada@diner.test")
+	cutlery := seedReason(t, h, biz, "Need cutlery")
+
+	// two calls accepted by Ada (one done), one accepted call with no reason, one unaccepted call
+	seedCallFull(t, h, biz, branch, "done", now, &acc, &ada, &cutlery)
+	seedCallFull(t, h, biz, branch, "accepted", now, &acc, &ada, &cutlery)
+	seedCallFull(t, h, biz, branch, "done", now, &acc, &ada, nil)   // no reason → Unspecified bucket
+	seedCallFull(t, h, biz, branch, "waiting", now, nil, nil, nil)  // unaccepted → no waiter row
+
+	r := liveService(h).WaiterCallsBreakdown(ctx, biz, nil, window())
+	if !r.IsOk() {
+		t.Fatalf("breakdown failed: %v", r.Failure().Code.Identity)
+	}
+	v := r.Value()
+	if len(v.ByWaiter) != 1 || v.ByWaiter[0].Name != "Ada" || v.ByWaiter[0].Calls != 3 {
+		t.Fatalf("by-waiter wrong (only accepted calls, one waiter): %+v", v.ByWaiter)
+	}
+	if v.ByWaiter[0].Completed != 2 {
+		t.Fatalf("Ada completed should be 2, got %d", v.ByWaiter[0].Completed)
+	}
+	// reasons: "Need cutlery" (2) + Unspecified (2: the no-reason accepted + the unaccepted waiting)
+	var cutleryCalls, unspecCalls int64
+	for _, rs := range v.ByReason {
+		switch rs.Label {
+		case "Need cutlery":
+			cutleryCalls = rs.Calls
+		case "Unspecified":
+			unspecCalls = rs.Calls
+		}
+	}
+	if cutleryCalls != 2 || unspecCalls != 2 {
+		t.Fatalf("by-reason wrong: cutlery=%d unspecified=%d (rows=%+v)", cutleryCalls, unspecCalls, v.ByReason)
+	}
+}
+
+func TestIntegration_SummaryCompare_PreviousWindow(t *testing.T) {
+	h := testinfra.New(t)
+	ctx := context.Background()
+	biz, branch := seedBusinessBranch(t, h)
+	// current window: last 24h. previous window: the 24h before that.
+	rng := Range{From: time.Now().Add(-24 * time.Hour), To: time.Now()}
+	inCurrent := time.Now().Add(-2 * time.Hour)
+	inPrev := time.Now().Add(-30 * time.Hour)
+
+	seedOrder(t, h, biz, branch, "C-1", "served", "paid", 150000, 0, 0, 0, inCurrent)
+	seedOrder(t, h, biz, branch, "C-2", "served", "paid", 50000, 0, 0, 0, inCurrent)
+	seedOrder(t, h, biz, branch, "P-1", "served", "paid", 100000, 0, 0, 0, inPrev)
+
+	r := liveService(h).SummaryCompare(ctx, biz, nil, rng)
+	if !r.IsOk() {
+		t.Fatalf("compare failed: %v", r.Failure().Code.Identity)
+	}
+	v := r.Value()
+	if v.Current.Orders != 2 || v.Previous.Orders != 1 {
+		t.Fatalf("window split wrong: cur=%d prev=%d", v.Current.Orders, v.Previous.Orders)
+	}
+	// current paidGross 200000 vs previous 100000 → +100%
+	if v.Deltas.PaidGross == nil || *v.Deltas.PaidGross != 100 {
+		t.Fatalf("paidGross delta should be +100%%, got %v", v.Deltas.PaidGross)
+	}
+}

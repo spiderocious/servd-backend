@@ -19,7 +19,8 @@ SELECT status FROM businesses WHERE id = $1;
 
 -- name: UpdateBusinessProfile :one
 UPDATE businesses
-SET name = sqlc.arg(name), type = sqlc.narg(type), timezone = sqlc.arg(timezone), updated_at = now()
+SET name = sqlc.arg(name), type = sqlc.narg(type), cuisine = sqlc.narg(cuisine),
+    timezone = sqlc.arg(timezone), updated_at = now()
 WHERE id = sqlc.arg(id)
 RETURNING *;
 

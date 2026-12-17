@@ -695,7 +695,8 @@ func (q *Queries) SetSubscriptionCardAuth(ctx context.Context, arg SetSubscripti
 
 const setSubscriptionPlan = `-- name: SetSubscriptionPlan :one
 UPDATE subscriptions
-SET plan_id = $1, cycle = $2, updated_at = now()
+SET plan_id = $1, cycle = $2,
+    cancel_at_period_end = false, updated_at = now()
 WHERE id = $3 AND business_id = $4
 RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at
 `
@@ -707,6 +708,11 @@ type SetSubscriptionPlanParams struct {
 	BusinessID uuid.UUID
 }
 
+// Switching plan/cycle also clears any scheduled cancellation (FLAG-18): picking a new plan is an
+// unambiguous "I'm keeping this subscription" signal, and there is no separate uncancel endpoint, so
+// without this a plan change on a cancel-scheduled subscription would silently leave it still set to
+// cancel at period end with no way to undo it. current_period_end is left untouched — the next
+// renewal advances it; a plan change does not re-bill mid-period.
 func (q *Queries) SetSubscriptionPlan(ctx context.Context, arg SetSubscriptionPlanParams) (Subscription, error) {
 	row := q.db.QueryRow(ctx, setSubscriptionPlan,
 		arg.PlanID,

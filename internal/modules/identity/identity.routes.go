@@ -101,6 +101,10 @@ func (m *Module) Register(r *gin.RouterGroup, publicMW ...gin.HandlerFunc) {
 		owner.GET("/roles", m.controller.listRoles)
 		owner.POST("/roles", m.controller.createRole)
 		owner.PATCH("/roles/:roleId", m.controller.updateRole)
+		// staff management (FLAG-01): owner adds/lists staff tied to a role. Login is OTP-by-email,
+		// so creating the user is the whole invite — no separate password-set/acceptance flow.
+		owner.GET("/staff", m.controller.listStaff)
+		owner.POST("/staff", m.controller.createStaff)
 	}
 }
 

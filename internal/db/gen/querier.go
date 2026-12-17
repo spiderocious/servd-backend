@@ -246,9 +246,17 @@ type Querier interface {
 	// ===== menu groups =====
 	ListMenuGroups(ctx context.Context, businessID uuid.UUID) ([]MenuGroup, error)
 	ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]OrderLine, error)
+	// Owner-facing cross-branch sales archive (FLAG-17): business-scoped (NOT branch-pinned, unlike the
+	// staff register board), optional branch/status filters, optional placed_at window, and KEYSET
+	// pagination on (placed_at, id) descending so an owner can page arbitrarily far back without the
+	// 200-row cap. The cursor is the last row of the previous page; NULL cursor = first page. Tie-break
+	// on id keeps the order total within one placed_at instant. Callers ask for lim+1 to detect "more".
+	ListOrdersArchive(ctx context.Context, arg ListOrdersArchiveParams) ([]Order, error)
 	// Tenant-scoped on BOTH business_id and branch_id (rule §6): a foreign branch UUID from another
 	// business yields zero rows, never that business's orders (BUG-02). business_id comes from the
-	// authenticated principal, branch_id from the URL.
+	// authenticated principal, branch_id from the URL. Optional placed_at from/to window (FLAG-24): NULL
+	// bounds mean "unbounded on that side", so the live register board (no window) and a dated history
+	// query both run through this one query.
 	ListOrdersForBranch(ctx context.Context, arg ListOrdersForBranchParams) ([]Order, error)
 	ListOrdersForSession(ctx context.Context, sessionID pgtype.UUID) ([]Order, error)
 	ListPasses(ctx context.Context, callID uuid.UUID) ([]CallPass, error)
@@ -272,6 +280,9 @@ type Querier interface {
 	ListSideSets(ctx context.Context, menuGroupID uuid.UUID) ([]SideSet, error)
 	ListSides(ctx context.Context, sideSetID uuid.UUID) ([]Side, error)
 	ListSidesForGroup(ctx context.Context, menuGroupID uuid.UUID) ([]Side, error)
+	// The menu-group ids a table currently shows (FLAG-13), so the owner's "change menu groups" editor
+	// can pre-fill the current selection. Ordered by the group's own z_order for a stable UI.
+	ListTableMenuGroups(ctx context.Context, tableID uuid.UUID) ([]uuid.UUID, error)
 	// ===== tables (for QR + menu-group assignment) =====
 	ListTables(ctx context.Context, branchID uuid.UUID) ([]Table, error)
 	ListTablesForBusiness(ctx context.Context, businessID uuid.UUID) ([]Table, error)
@@ -330,9 +341,22 @@ type Querier interface {
 	ReportPaymentsByMethod(ctx context.Context, arg ReportPaymentsByMethodParams) ([]ReportPaymentsByMethodRow, error)
 	// Daily paid-order totals for the sales chart.
 	ReportSalesByDay(ctx context.Context, arg ReportSalesByDayParams) ([]ReportSalesByDayRow, error)
+	// Per-item sales breakdown (FLAG-21: top/lowest-selling items). Groups paid orders' lines by the
+	// item, using the name SNAPSHOT (so a renamed/deleted item still reads correctly). qty is units
+	// sold; gross is the summed line totals (minor units). Ordered best-selling first by revenue; the
+	// caller slices the head for "top" and the tail for "lowest". Scoped via the parent order so branch
+	// + window + paid-state all live on orders, matching the other roll-ups.
+	ReportSalesByItem(ctx context.Context, arg ReportSalesByItemParams) ([]ReportSalesByItemRow, error)
 	// Waiter-call service metrics (RFC §10i waiter-calls: volume, response/arrival, within-2min). A
 	// call's response time is accepted_at - created_at (seconds); within-2min is the 120s SLA.
 	ReportWaiterCalls(ctx context.Context, arg ReportWaiterCallsParams) (ReportWaiterCallsRow, error)
+	// Per-reason call breakdown (FLAG-21). reason_id may be NULL (guest didn't pick a reason); those
+	// roll up into one NULL bucket the caller labels "Unspecified".
+	ReportWaiterCallsByReason(ctx context.Context, arg ReportWaiterCallsByReasonParams) ([]ReportWaiterCallsByReasonRow, error)
+	// Per-waiter call breakdown (FLAG-21). Only calls that were accepted have a waiter; unaccepted calls
+	// have no accepted_by and are excluded here (they still count in the headline ReportWaiterCalls).
+	// avg_response_seconds is per waiter. Ordered by volume handled.
+	ReportWaiterCallsByWaiter(ctx context.Context, arg ReportWaiterCallsByWaiterParams) ([]ReportWaiterCallsByWaiterRow, error)
 	// Admin money-ops re-queue (RFC §7d.iii): a FAILED payout had its ledger hold reversed, so the
 	// funds are available again; flipping it back to 'approved' lets the worker re-execute it (re-hold
 	// + re-transfer). Only a failed payout is re-queable; the status guard makes it idempotent.
@@ -369,6 +393,11 @@ type Querier interface {
 	SetPinHash(ctx context.Context, arg SetPinHashParams) error
 	SetSessionOwner(ctx context.Context, arg SetSessionOwnerParams) error
 	SetSubscriptionCardAuth(ctx context.Context, arg SetSubscriptionCardAuthParams) (Subscription, error)
+	// Switching plan/cycle also clears any scheduled cancellation (FLAG-18): picking a new plan is an
+	// unambiguous "I'm keeping this subscription" signal, and there is no separate uncancel endpoint, so
+	// without this a plan change on a cancel-scheduled subscription would silently leave it still set to
+	// cancel at period end with no way to undo it. current_period_end is left untouched — the next
+	// renewal advances it; a plan change does not re-bill mid-period.
 	SetSubscriptionPlan(ctx context.Context, arg SetSubscriptionPlanParams) (Subscription, error)
 	SetSubscriptionStatus(ctx context.Context, arg SetSubscriptionStatusParams) (Subscription, error)
 	SetTableStatus(ctx context.Context, arg SetTableStatusParams) error
@@ -394,6 +423,10 @@ type Querier interface {
 	UpdateCategory(ctx context.Context, arg UpdateCategoryParams) (Category, error)
 	UpdateItem(ctx context.Context, arg UpdateItemParams) (Item, error)
 	UpdateMenuGroup(ctx context.Context, arg UpdateMenuGroupParams) (MenuGroup, error)
+	// Full role update (FLAG-20): permissions AND name/branch_only. name is only applied when non-empty
+	// (NULLIF), so a caller that sends just permissions doesn't blank the name. The owner role is guarded
+	// in the service, not here.
+	UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, error)
 	UpdateRolePermissions(ctx context.Context, arg UpdateRolePermissionsParams) (Role, error)
 	UpdateScheduledShift(ctx context.Context, arg UpdateScheduledShiftParams) (Shift, error)
 	// Table + QR queries for the owner tables module (RFC §10h, ui-detail §4.5). Table create/list/get/

@@ -29,6 +29,14 @@ type Config struct {
 	// Rate limiting (RFC §12f.i) — per-IP fixed window on the public endpoint.
 	RateLimitMax    int
 	RateLimitWindow time.Duration
+	// Auth rate limiting (FLAG-10) — a SEPARATE per-IP window for the whole /auth/* surface (otp,
+	// signup, login, refresh share it). Split out from the global limiter so the auth budget can be
+	// loosened for e2e/CI/dev without also widening every other public endpoint. Defaults track the
+	// global limiter in production; outside production the default is deliberately generous so a
+	// contributor manually testing signup+login, or an e2e suite, doesn't self-lock for 10 minutes.
+	// Override explicitly with AUTH_RATE_LIMIT_MAX / AUTH_RATE_LIMIT_WINDOW in any environment.
+	AuthRateLimitMax    int
+	AuthRateLimitWindow time.Duration
 	// TrustedProxyCount is how many trusted reverse-proxy hops sit in front of the app (Brimble's
 	// edge). The client IP used for rate limiting is read from X-Forwarded-For counting THIS MANY
 	// entries from the RIGHT (the rightmost entry is the nearest trusted proxy, the client is to its
@@ -101,6 +109,10 @@ func Load() (Config, error) {
 		AllowOrigins:    splitCSV(getenv("CORS_ALLOW_ORIGINS", "")),
 		RateLimitMax:    intenv("RATE_LIMIT_MAX", 5),
 		RateLimitWindow: dur("RATE_LIMIT_WINDOW", 10*time.Minute),
+		// Auth limiter (FLAG-10): -1 sentinels mean "not explicitly set" — resolved below against Env
+		// so production stays tight (tracks the global limiter) while dev/CI get a generous default.
+		AuthRateLimitMax:    intenv("AUTH_RATE_LIMIT_MAX", -1),
+		AuthRateLimitWindow: dur("AUTH_RATE_LIMIT_WINDOW", -1),
 		// Default 1: Brimble's edge is the single trusted proxy in front of the app in production.
 		// Set TRUSTED_PROXY_COUNT=0 to trust no header (direct bind / local dev behind nothing).
 		TrustedProxyCount: intenv("TRUSTED_PROXY_COUNT", 1),
@@ -130,6 +142,22 @@ func Load() (Config, error) {
 			AssetBase: getenv("MAIL_ASSET_BASE", "https://getservd.io/email"),
 			SiteURL:   getenv("MAIL_SITE_URL", "https://getservd.io"),
 		},
+	}
+
+	// Resolve the auth limiter (FLAG-10). An explicit AUTH_RATE_LIMIT_* env wins in ANY environment.
+	// Unset (-1): in production the auth limiter tracks the global per-IP window (tight, unchanged);
+	// outside production it defaults generous (100 / 10m) so a developer testing signup+login a few
+	// times, or an e2e suite, doesn't self-lock. This is a conscious, documented relaxation of the
+	// production-tight 5/10m default for non-prod only — the window key is still per-IP.
+	if c.AuthRateLimitMax < 0 {
+		if c.IsProd() {
+			c.AuthRateLimitMax = c.RateLimitMax
+		} else {
+			c.AuthRateLimitMax = 100
+		}
+	}
+	if c.AuthRateLimitWindow < 0 {
+		c.AuthRateLimitWindow = c.RateLimitWindow
 	}
 
 	// The one hard requirement — no silent fallback (safety guarantee).

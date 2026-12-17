@@ -28,13 +28,18 @@ type CreateTableReq struct {
 	AreaID   *string `json:"areaId"`
 	Label    string  `json:"label"`
 	Seats    int32   `json:"seats"`
+	Tag      *string `json:"tag"`  // FLAG-12: optional short code, e.g. "T1"
+	Note     *string `json:"note"` // FLAG-12: optional free-text, e.g. "Window seat"
 }
 
-// UpdateTableReq edits a table's label/seats/area.
+// UpdateTableReq edits a table's label/seats/area. tag/note (FLAG-12): nil = leave unchanged,
+// "" = clear.
 type UpdateTableReq struct {
 	Label  string  `json:"label"`
 	Seats  int32   `json:"seats"`
 	AreaID *string `json:"areaId"`
+	Tag    *string `json:"tag"`
+	Note   *string `json:"note"`
 }
 
 // SetMenuGroupsReq replaces the set of menu groups a table shows.
@@ -49,9 +54,15 @@ type TableView struct {
 	BranchID  string  `json:"branchId"`
 	AreaID    *string `json:"areaId"`
 	Label     string  `json:"label"`
+	Tag       *string `json:"tag"`  // FLAG-12
+	Note      *string `json:"note"` // FLAG-12
 	Seats     int32   `json:"seats"`
 	Status    string  `json:"status"`
 	CreatedAt string  `json:"createdAt"`
+	// MenuGroupIDs is populated only on the single-table GET (FLAG-13), so the owner's "change menu
+	// groups" editor can pre-fill the current selection. Omitted (nil) on the list view to avoid an
+	// N+1; present and possibly empty ([]) on GET /owner/tables/:id.
+	MenuGroupIDs []string `json:"menuGroupIds,omitempty"`
 }
 
 // QRView is the QR short-link + the raw token (the client renders the QR image from the link).
@@ -75,8 +86,8 @@ func iso(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 func toTableView(t db.Table) TableView {
 	v := TableView{
-		ID: t.ID.String(), BranchID: t.BranchID.String(), Label: t.Label, Seats: t.Seats,
-		Status: t.Status, CreatedAt: iso(t.CreatedAt),
+		ID: t.ID.String(), BranchID: t.BranchID.String(), Label: t.Label, Tag: t.Tag, Note: t.Note,
+		Seats: t.Seats, Status: t.Status, CreatedAt: iso(t.CreatedAt),
 	}
 	if t.AreaID.Valid {
 		s := uuid.UUID(t.AreaID.Bytes).String()

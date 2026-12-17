@@ -137,6 +137,18 @@ func (ct *controller) createCategory(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.CreateCategory(c.Request.Context(), biz, gid, in))
 }
 
+func (ct *controller) listCategories(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	gid, ok := ct.groupParam(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ListCategories(c.Request.Context(), biz, gid))
+}
+
 func (ct *controller) listItems(c *gin.Context) {
 	biz, _, _, ok := ct.scope(c)
 	if !ok {

@@ -687,6 +687,47 @@ func (q *Queries) UnlockPin(ctx context.Context, userID uuid.UUID) error {
 	return err
 }
 
+const updateRole = `-- name: UpdateRole :one
+UPDATE roles
+SET permissions = $1,
+    name = COALESCE(NULLIF($2::text, ''), name),
+    branch_only = $3
+WHERE id = $4 AND business_id = $5
+RETURNING id, business_id, name, kind, permissions, branch_only, created_at
+`
+
+type UpdateRoleParams struct {
+	Permissions []string
+	Name        string
+	BranchOnly  bool
+	ID          uuid.UUID
+	BusinessID  uuid.UUID
+}
+
+// Full role update (FLAG-20): permissions AND name/branch_only. name is only applied when non-empty
+// (NULLIF), so a caller that sends just permissions doesn't blank the name. The owner role is guarded
+// in the service, not here.
+func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, error) {
+	row := q.db.QueryRow(ctx, updateRole,
+		arg.Permissions,
+		arg.Name,
+		arg.BranchOnly,
+		arg.ID,
+		arg.BusinessID,
+	)
+	var i Role
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.Name,
+		&i.Kind,
+		&i.Permissions,
+		&i.BranchOnly,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const updateRolePermissions = `-- name: UpdateRolePermissions :one
 UPDATE roles SET permissions = $3 WHERE id = $1 AND business_id = $2 RETURNING id, business_id, name, kind, permissions, branch_only, created_at
 `

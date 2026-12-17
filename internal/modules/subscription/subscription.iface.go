@@ -75,6 +75,7 @@ type controllerService interface {
 	GetBilling(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[BillingView]
 	ChangePlan(ctx context.Context, businessID uuid.UUID, req ChangePlanReq) httpx.ServiceResult[BillingView]
 	SetCard(ctx context.Context, businessID uuid.UUID, req SetCardReq) httpx.ServiceResult[BillingView]
+	InitiateCardSetup(ctx context.Context, businessID uuid.UUID, email string) httpx.ServiceResult[CardSetupView]
 	Cancel(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[BillingView]
 	Pause(ctx context.Context, businessID uuid.UUID, req PauseReq) httpx.ServiceResult[BillingView]
 	Resume(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[BillingView]

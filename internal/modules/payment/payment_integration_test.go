@@ -40,7 +40,9 @@ func (o liveOrders) Lookup(ctx context.Context, businessID, orderID uuid.UUID) (
 // staticProvider hands back a fixed mock payment provider.
 type staticProvider struct{ p providers.PaymentProvider }
 
-func (s staticProvider) Payment(ctx context.Context) (providers.PaymentProvider, error) { return s.p, nil }
+func (s staticProvider) Payment(ctx context.Context) (providers.PaymentProvider, error) {
+	return s.p, nil
+}
 
 type noopRaw struct{}
 
@@ -68,9 +70,18 @@ func seed(t *testing.T, h *testinfra.Harness) seeded {
 	return s
 }
 
+// liveGuestOrders satisfies the GuestOrderLookup seam (FLAG-23). These integration tests exercise
+// the owner/staff charge paths, not the guest token path, so a not-found stub is sufficient — the
+// guest resolution + table guard is covered by the order module's own tests.
+type liveGuestOrders struct{}
+
+func (liveGuestOrders) ResolveGuestOrder(ctx context.Context, token, ref string) (OrderInfo, bool, error) {
+	return OrderInfo{}, false, nil
+}
+
 func liveService(h *testinfra.Harness) *service {
 	mock := providers.NewMockPayment(testLog)
-	return NewService(NewRepo(h.Pool), staticProvider{p: mock}, liveOrders{h: h}, noopRaw{}, testLog)
+	return NewService(NewRepo(h.Pool), staticProvider{p: mock}, liveOrders{h: h}, liveGuestOrders{}, noopRaw{}, testLog)
 }
 
 func TestIntegration_Cash_SettlesOrderAndPostsLedger(t *testing.T) {

@@ -89,6 +89,20 @@ func (ct *controller) setCard(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.SetCard(c.Request.Context(), biz, req))
 }
 
+// initiateCardSetup opens a hosted add-card session (FLAG-02). The body's email is optional (used by
+// the provider for the hosted page); an absent/empty body is fine.
+func (ct *controller) initiateCardSetup(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Email string `json:"email"`
+	}
+	_ = c.ShouldBindJSON(&req) // body is optional; ignore a bind error on an empty/absent body
+	httpx.Result(ct.ru, c, ct.svc.InitiateCardSetup(c.Request.Context(), biz, req.Email))
+}
+
 func (ct *controller) cancel(c *gin.Context) {
 	biz, ok := ct.biz(c)
 	if !ok {

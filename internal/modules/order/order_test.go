@@ -3,6 +3,7 @@ package order
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"servd/backend/internal/platform/money"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // ============================ in-memory fake repo ============================
@@ -108,7 +110,7 @@ func (f *fakeRepo) ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]db.
 	return f.lines[orderID], nil
 }
 
-func (f *fakeRepo) ListOrdersForBranch(ctx context.Context, businessID, branchID uuid.UUID, status *string, _ int32) ([]db.Order, error) {
+func (f *fakeRepo) ListOrdersForBranch(ctx context.Context, businessID, branchID uuid.UUID, status *string, from, to *time.Time, _ int32) ([]db.Order, error) {
 	out := []db.Order{}
 	for _, o := range f.orders {
 		if o.BusinessID != businessID || o.BranchID != branchID {
@@ -117,7 +119,57 @@ func (f *fakeRepo) ListOrdersForBranch(ctx context.Context, businessID, branchID
 		if status != nil && o.Status != *status {
 			continue
 		}
+		if from != nil && o.PlacedAt.Before(*from) {
+			continue
+		}
+		if to != nil && o.PlacedAt.After(*to) {
+			continue
+		}
 		out = append(out, o)
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) ListOrdersArchive(ctx context.Context, q ArchiveQuery) ([]db.Order, error) {
+	out := []db.Order{}
+	for _, o := range f.orders {
+		if o.BusinessID != q.BusinessID {
+			continue
+		}
+		if q.BranchID != nil && o.BranchID != *q.BranchID {
+			continue
+		}
+		if q.Status != nil && o.Status != *q.Status {
+			continue
+		}
+		if q.From != nil && o.PlacedAt.Before(*q.From) {
+			continue
+		}
+		if q.To != nil && o.PlacedAt.After(*q.To) {
+			continue
+		}
+		out = append(out, o)
+	}
+	// ORDER BY placed_at DESC, id DESC
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].PlacedAt.Equal(out[j].PlacedAt) {
+			return out[i].PlacedAt.After(out[j].PlacedAt)
+		}
+		return out[i].ID.String() > out[j].ID.String()
+	})
+	// keyset: (placed_at, id) < (cursor_placed_at, cursor_id)
+	if q.CursorPlacedAt != nil && q.CursorID != nil {
+		filtered := out[:0:0]
+		for _, o := range out {
+			if o.PlacedAt.Before(*q.CursorPlacedAt) ||
+				(o.PlacedAt.Equal(*q.CursorPlacedAt) && o.ID.String() < q.CursorID.String()) {
+				filtered = append(filtered, o)
+			}
+		}
+		out = filtered
+	}
+	if q.Limit > 0 && int32(len(out)) > q.Limit {
+		out = out[:q.Limit]
 	}
 	return out, nil
 }
@@ -425,6 +477,147 @@ func TestPlaceOrder_BadVariation_IsRejected(t *testing.T) {
 	v := badVar.String()
 	res := svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: item.String(), VariationID: &v, Qty: 1}}})
 	assertFail(t, res, CodeVariationBad)
+}
+
+// ============================ guest pay resolution (FLAG-23) ============================
+
+// seedOrder puts an order directly into the fake repo with a known ref, at the given table/business.
+func seedOrder(repo *fakeRepo, ref string, biz, branch, table uuid.UUID) uuid.UUID {
+	id := uuid.New()
+	repo.orders[id] = db.Order{
+		ID: id, Ref: ref, BusinessID: biz, BranchID: branch,
+		TableID: pgtype.UUID{Bytes: table, Valid: true},
+		TotalMinor: 322500, Currency: "NGN", PaymentState: "unpaid",
+	}
+	repo.byRef[ref] = id
+	return id
+}
+
+// seedArchiveOrder seeds an order with an explicit placed_at + branch so the archive's ordering and
+// keyset pagination can be exercised deterministically (FLAG-17).
+func seedArchiveOrder(repo *fakeRepo, ref string, biz, branch uuid.UUID, placed time.Time, status string) uuid.UUID {
+	id := uuid.New()
+	repo.orders[id] = db.Order{
+		ID: id, Ref: ref, BusinessID: biz, BranchID: branch, Status: status,
+		TotalMinor: 100000, Currency: "NGN", PaymentState: "paid", PlacedAt: placed,
+	}
+	repo.byRef[ref] = id
+	return id
+}
+
+func TestArchiveOrders_PaginatesAcrossBranchesNewestFirst(t *testing.T) {
+	svc, repo, scope, _ := build(t)
+	biz := scope.BusinessID
+	branchA, branchB := scope.BranchID, uuid.New()
+	base := time.Now().UTC().Add(-100 * time.Hour)
+	// 5 orders across TWO branches, ascending in time; archive must return them newest-first and
+	// span both branches (the staff board can't do cross-branch).
+	seedArchiveOrder(repo, "O1", biz, branchA, base.Add(1*time.Hour), "served")
+	seedArchiveOrder(repo, "O2", biz, branchB, base.Add(2*time.Hour), "served")
+	seedArchiveOrder(repo, "O3", biz, branchA, base.Add(3*time.Hour), "served")
+	seedArchiveOrder(repo, "O4", biz, branchB, base.Add(4*time.Hour), "served")
+	seedArchiveOrder(repo, "O5", biz, branchA, base.Add(5*time.Hour), "served")
+
+	// page 1: limit 2 → newest two (O5, O4), with a cursor
+	p1 := svc.ArchiveOrders(context.Background(), biz, nil, "", nil, nil, "", 2)
+	if !p1.IsOk() {
+		t.Fatalf("archive page 1 failed: %s", p1.Failure().Code.Identity)
+	}
+	if refs := archiveRefs(p1.Value().Orders); refs[0] != "O5" || refs[1] != "O4" || len(refs) != 2 {
+		t.Fatalf("page 1 should be newest-first [O5 O4], got %v", refs)
+	}
+	if p1.Value().NextCursor == "" {
+		t.Fatalf("page 1 should carry a nextCursor (more remain)")
+	}
+
+	// page 2: feed the cursor → O3, O2
+	p2 := svc.ArchiveOrders(context.Background(), biz, nil, "", nil, nil, p1.Value().NextCursor, 2)
+	if refs := archiveRefs(p2.Value().Orders); refs[0] != "O3" || refs[1] != "O2" {
+		t.Fatalf("page 2 should continue [O3 O2], got %v", refs)
+	}
+
+	// page 3: final single row, no further cursor
+	p3 := svc.ArchiveOrders(context.Background(), biz, nil, "", nil, nil, p2.Value().NextCursor, 2)
+	if refs := archiveRefs(p3.Value().Orders); len(refs) != 1 || refs[0] != "O1" {
+		t.Fatalf("page 3 should be final [O1], got %v", refs)
+	}
+	if p3.Value().NextCursor != "" {
+		t.Fatalf("last page must have an empty nextCursor, got %q", p3.Value().NextCursor)
+	}
+}
+
+func TestArchiveOrders_BranchFilterAndBadCursor(t *testing.T) {
+	svc, repo, scope, _ := build(t)
+	biz := scope.BusinessID
+	branchA, branchB := scope.BranchID, uuid.New()
+	now := time.Now().UTC()
+	seedArchiveOrder(repo, "A1", biz, branchA, now.Add(-2*time.Hour), "served")
+	seedArchiveOrder(repo, "B1", biz, branchB, now.Add(-1*time.Hour), "served")
+
+	only := svc.ArchiveOrders(context.Background(), biz, &branchA, "", nil, nil, "", 50)
+	if refs := archiveRefs(only.Value().Orders); len(refs) != 1 || refs[0] != "A1" {
+		t.Fatalf("branch filter should isolate branchA, got %v", refs)
+	}
+
+	bad := svc.ArchiveOrders(context.Background(), biz, nil, "", nil, nil, "!!not-base64!!", 50)
+	if bad.IsOk() || bad.Failure().Code.Identity != CodeValidation.Identity {
+		t.Fatalf("a malformed cursor must be a 422, got ok=%v", bad.IsOk())
+	}
+}
+
+func archiveRefs(os []ArchiveOrderView) []string {
+	out := make([]string, 0, len(os))
+	for _, o := range os {
+		out = append(out, o.Ref)
+	}
+	return out
+}
+
+func TestResolveGuestOrder_HappyPath(t *testing.T) {
+	svc, repo, scope, _ := build(t)
+	id := seedOrder(repo, "ORD-ABC", scope.BusinessID, scope.BranchID, scope.TableID)
+	got, ok, err := svc.ResolveGuestOrder(context.Background(), "QR", "ORD-ABC")
+	if err != nil || !ok {
+		t.Fatalf("expected resolve ok, got ok=%v err=%v", ok, err)
+	}
+	if got.ID != id || got.TotalMinor != 322500 || got.PaymentState != "unpaid" {
+		t.Fatalf("resolved wrong order: %+v", got)
+	}
+}
+
+func TestResolveGuestOrder_RejectsForeignTable(t *testing.T) {
+	svc, repo, scope, _ := build(t)
+	// order belongs to the same business but a DIFFERENT table than the token resolves to.
+	otherTable := uuid.New()
+	seedOrder(repo, "ORD-OTHER-TABLE", scope.BusinessID, scope.BranchID, otherTable)
+	if _, ok, _ := svc.ResolveGuestOrder(context.Background(), "QR", "ORD-OTHER-TABLE"); ok {
+		t.Fatal("a guest must not resolve an order from another table")
+	}
+}
+
+func TestResolveGuestOrder_RejectsForeignBusiness(t *testing.T) {
+	svc, repo, scope, _ := build(t)
+	// order at the token's table id but a different business (a leaked ref across tenants).
+	otherBiz := uuid.New()
+	seedOrder(repo, "ORD-OTHER-BIZ", otherBiz, scope.BranchID, scope.TableID)
+	if _, ok, _ := svc.ResolveGuestOrder(context.Background(), "QR", "ORD-OTHER-BIZ"); ok {
+		t.Fatal("a guest must not resolve an order from another business")
+	}
+}
+
+func TestResolveGuestOrder_BadToken(t *testing.T) {
+	repo := newFakeRepo()
+	svc := NewService(repo, fakePricer{}, fakeTaxer{}, fakeTokens{ok: false}, "NGN", nil)
+	if _, ok, _ := svc.ResolveGuestOrder(context.Background(), "nope", "ORD-ABC"); ok {
+		t.Fatal("a bad table token must not resolve any order")
+	}
+}
+
+func TestResolveGuestOrder_UnknownRef(t *testing.T) {
+	svc, _, _, _ := build(t)
+	if _, ok, _ := svc.ResolveGuestOrder(context.Background(), "QR", "ORD-DOES-NOT-EXIST"); ok {
+		t.Fatal("an unknown ref must not resolve")
+	}
 }
 
 // ============================ track / read ============================

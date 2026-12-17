@@ -86,6 +86,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		owner.PATCH("/:id", m.controller.updateGroup)
 		owner.DELETE("/:id", m.controller.deleteGroup)
 		owner.POST("/:id/categories", m.controller.createCategory)
+		owner.GET("/:id/categories", m.controller.listCategories)
 		owner.GET("/:id/items", m.controller.listItems)
 		owner.POST("/:id/items", m.controller.createItem)
 	}

@@ -24,8 +24,8 @@ const (
 // trialDays is the card-required free trial length (RFC §3g.v — 14 days with card, first charge at
 // trial_ends_at). maxPauseMonths caps a pause (active ↔ paused up to 3 months).
 const (
-	trialDays      = 14
-	maxPauseMonths = 3
+	trialDays                    = 14
+	maxPauseMonths               = 3
 	maxFailedChargesBeforeCancel = 4 // dunning: after this many failed renewals, cancel
 )
 
@@ -39,10 +39,23 @@ type ChangePlanReq struct {
 }
 
 // SetCardReq saves the card-authorization reference the renewal scheduler recurs on. The auth is
-// obtained by the client via a provider tokenization charge; we only store the reference.
+// obtained by the client via a provider tokenization flow (the hosted add-card page from
+// InitiateCardSetup, FLAG-02); we only ever store the reference, never the PAN/CVV.
 type SetCardReq struct {
 	AuthRef  string `json:"authRef"`
 	Provider string `json:"provider"`
+}
+
+// CardSetupView is where to send the owner to add a card (FLAG-02). The frontend launches HostedURL;
+// the raw card is entered on the provider's own page, so the PAN/CVV never touch the frontend or
+// backend. The provider returns a reusable auth token (synchronously via AuthRef here, or later via a
+// card-setup webhook) which is stored through POST /owner/billing/card for recurring renewal charges.
+type CardSetupView struct {
+	HostedURL string `json:"hostedUrl"`
+	Reference string `json:"reference"`
+	// AuthRef is populated only when the provider tokenizes synchronously (e.g. the mock in dev); for
+	// real hosted flows it arrives later on the card-setup webhook and this is empty.
+	AuthRef string `json:"authRef,omitempty"`
 }
 
 // PauseReq pauses an active subscription for a number of whole months (1..3).
@@ -55,29 +68,29 @@ type PauseReq struct {
 // PlanView is one plan in the catalogue (RFC §3f.iv). prices/limits/features are decoded from the
 // plan's jsonb so the frontend reads typed fields, not raw JSON.
 type PlanView struct {
-	ID       string            `json:"id"`
-	Code     string            `json:"code"`
-	Name     string            `json:"name"`
-	Currency string            `json:"currency"`
-	Prices   map[string]int64  `json:"prices"`   // cycle -> minor units
-	Limits   map[string]int64  `json:"limits"`   // -1 = unlimited
-	Features map[string]bool   `json:"features"`
+	ID       string           `json:"id"`
+	Code     string           `json:"code"`
+	Name     string           `json:"name"`
+	Currency string           `json:"currency"`
+	Prices   map[string]int64 `json:"prices"` // cycle -> minor units
+	Limits   map[string]int64 `json:"limits"` // -1 = unlimited
+	Features map[string]bool  `json:"features"`
 }
 
 // BillingView is the owner's billing summary (RFC §3f.iii): the current plan + subscription state.
 type BillingView struct {
-	SubscriptionID   string    `json:"subscriptionId"`
-	Status           string    `json:"status"`
-	Cycle            string    `json:"cycle"`
-	Plan             PlanView  `json:"plan"`
-	Price            money.Money `json:"price"` // the price for the chosen cycle
-	Provider         string    `json:"provider"`
-	HasCard          bool      `json:"hasCard"`
-	TrialEndsAt      *string   `json:"trialEndsAt"`
-	CurrentPeriodEnd *string   `json:"currentPeriodEnd"`
-	PausedUntil      *string   `json:"pausedUntil"`
-	CancelAtPeriodEnd bool     `json:"cancelAtPeriodEnd"`
-	FailedCharges    int32     `json:"failedCharges"`
+	SubscriptionID    string      `json:"subscriptionId"`
+	Status            string      `json:"status"`
+	Cycle             string      `json:"cycle"`
+	Plan              PlanView    `json:"plan"`
+	Price             money.Money `json:"price"` // the price for the chosen cycle
+	Provider          string      `json:"provider"`
+	HasCard           bool        `json:"hasCard"`
+	TrialEndsAt       *string     `json:"trialEndsAt"`
+	CurrentPeriodEnd  *string     `json:"currentPeriodEnd"`
+	PausedUntil       *string     `json:"pausedUntil"`
+	CancelAtPeriodEnd bool        `json:"cancelAtPeriodEnd"`
+	FailedCharges     int32       `json:"failedCharges"`
 }
 
 // InvoiceView is one invoice (RFC §3f.v).

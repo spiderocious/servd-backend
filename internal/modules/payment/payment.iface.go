@@ -27,6 +27,13 @@ type OrderLookup interface {
 	Lookup(ctx context.Context, businessID, orderID uuid.UUID) (OrderInfo, bool, error)
 }
 
+// GuestOrderLookup resolves a guest's (tableToken, order ref) to the same OrderInfo, guarded to the
+// token's business + table (FLAG-23). ok=false means a bad token or an order that isn't this table's.
+// The composition root adapts order.Service.ResolveGuestOrder to this seam.
+type GuestOrderLookup interface {
+	ResolveGuestOrder(ctx context.Context, token, ref string) (OrderInfo, bool, error)
+}
+
 // RawCapture stores a provider's raw webhook payload before processing (RFC §6f.ii — captured to
 // Mongo first, for audit + replay). Best-effort: a capture failure must not drop the webhook.
 type RawCapture interface {
@@ -80,6 +87,7 @@ type Provider interface {
 // controllerService is the controllers' surface.
 type controllerService interface {
 	InitiateCharge(ctx context.Context, businessID uuid.UUID, req InitiateChargeReq) httpx.ServiceResult[PaymentView]
+	InitiateGuestCharge(ctx context.Context, tableToken string, req GuestChargeReq) httpx.ServiceResult[PaymentView]
 	RecordCash(ctx context.Context, businessID uuid.UUID, req RecordCashReq) httpx.ServiceResult[PaymentView]
 	Refund(ctx context.Context, businessID uuid.UUID, req RefundReq) httpx.ServiceResult[PaymentView]
 	GetPayment(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[PaymentView]

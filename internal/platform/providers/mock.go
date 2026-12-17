@@ -6,9 +6,12 @@ package providers
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"servd/backend/internal/platform/logging"
@@ -105,6 +108,21 @@ func (m *MockPayment) CreateCharge(ctx context.Context, req ChargeReq) (ChargeRe
 		return ChargeResult{ProviderRef: "mock_" + req.Reference, Status: "successful",
 			AuthRef: "mockauth_" + req.Reference, HostedURL: "https://mock.pay/" + req.Reference}, nil
 	}
+}
+
+func (m *MockPayment) CreateCardSetup(ctx context.Context, req CardSetupReq) (CardSetupResult, error) {
+	logging.FromContext(ctx, m.log).Info("mock card-setup", "ref", req.Reference, "outcome", m.s.get())
+	if m.s.get() == OutcomeFailure {
+		return CardSetupResult{}, fmt.Errorf("mock: card setup failed (scripted)")
+	}
+	// The mock returns a hosted add-card page and a reusable auth token synchronously, so the whole
+	// add-card flow is exercisable in dev without a real PSP. The frontend launches HostedURL; a test
+	// can treat the AuthRef as the token the hosted page produced and store it via POST /owner/billing/card.
+	return CardSetupResult{
+		HostedURL: "https://mock.pay/setup/" + req.Reference,
+		Reference: "mock_" + req.Reference,
+		AuthRef:   "mockauth_" + req.Reference,
+	}, nil
 }
 
 func (m *MockPayment) ChargeAuthorization(ctx context.Context, req AuthChargeReq) (ChargeResult, error) {
@@ -204,4 +222,54 @@ func mask(s string) string {
 		return "****"
 	}
 	return s[:2] + "****" + s[len(s)-2:]
+}
+
+// --- mock BlobStorage (FLAG-14) ---
+
+// MockStorage returns a deterministic-shaped local upload target so the whole upload → AI-Snap flow
+// is exercisable with no cloud account. The UploadURL and PublicURL both point at a mock host; the
+// frontend's dev mock-upload surface (or a test) can treat the PUT as a no-op and hand the PublicURL
+// straight to CreateJob. A real impl (S3/R2/GCS) swaps in behind the same interface via config.
+type MockStorage struct {
+	log  *slog.Logger
+	base string // public base URL the object is "served" from; defaults to https://mock.blob
+}
+
+func NewMockStorage(log *slog.Logger) *MockStorage {
+	return &MockStorage{log: log, base: "https://mock.blob"}
+}
+func (m *MockStorage) Name() string { return "mock" }
+
+func (m *MockStorage) PresignUpload(ctx context.Context, req UploadRequest) (UploadTarget, error) {
+	kind := req.Kind
+	if kind == "" {
+		kind = "upload"
+	}
+	ext := strings.TrimPrefix(req.Ext, ".")
+	if ext == "" {
+		ext = "bin"
+	}
+	biz := req.BusinessID
+	if biz == "" {
+		biz = "anon"
+	}
+	// object key: <kind>/<business>/<random>.<ext> — tenant-scoped so keys never collide.
+	key := fmt.Sprintf("%s/%s/%s.%s", kind, biz, randHex(12), ext)
+	public := m.base + "/" + key
+	logging.FromContext(ctx, m.log).Info("mock storage presign", "key", key, "contentType", req.ContentType)
+	return UploadTarget{
+		UploadURL: m.base + "/upload/" + key,
+		Method:    "PUT",
+		Headers:   map[string]string{"Content-Type": req.ContentType},
+		ObjectRef: key,
+		PublicURL: public,
+		ExpiresIn: 900,
+	}, nil
+}
+
+// randHex returns n bytes of random hex (2n chars). Used for unguessable object keys.
+func randHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }

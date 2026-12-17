@@ -68,6 +68,7 @@ type Business struct {
 	SuspendedReason *string
 	SuspendedAt     *time.Time
 	SuspendedBy     pgtype.UUID
+	Cuisine         *string
 }
 
 type BusinessSetting struct {
@@ -478,6 +479,8 @@ type Table struct {
 	Status     string
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+	Tag        *string
+	Note       *string
 }
 
 type TableScan struct {

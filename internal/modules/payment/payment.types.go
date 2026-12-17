@@ -36,6 +36,14 @@ type InitiateChargeReq struct {
 	Method  string `json:"method"` // card | transfer
 }
 
+// GuestChargeReq starts a guest-initiated charge for an order the guest holds the ref to (FLAG-23).
+// The table token comes from the path; the ref + optional email/method come in the body.
+type GuestChargeReq struct {
+	Ref    string `json:"ref"`
+	Email  string `json:"email"`
+	Method string `json:"method"` // card | transfer
+}
+
 // RecordCashReq records a staff-collected cash payment for an order.
 type RecordCashReq struct {
 	OrderID string `json:"orderId"`

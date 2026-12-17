@@ -11,7 +11,9 @@ package order
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
+	"time"
 
 	"servd/backend/internal/modules/menu"
 	"servd/backend/internal/modules/tax"
@@ -257,5 +259,59 @@ func TestIntegration_TableSession_GroupsOrders(t *testing.T) {
 	sessionID = sid
 	if r := svc.CloseSession(ctx, s.biz, sessionID); !r.IsOk() {
 		t.Fatalf("close: %s", r.Failure().Code.Identity)
+	}
+}
+
+// TestIntegration_ArchiveOrders_KeysetAcrossBranches proves the FLAG-17 owner sales archive against
+// real SQL: cross-branch, newest-first, keyset pagination with no duplicates or gaps across pages.
+func TestIntegration_ArchiveOrders_KeysetAcrossBranches(t *testing.T) {
+	h := testinfra.New(t)
+	ctx := context.Background()
+	s := seedMenu(t, h)
+
+	// a second branch under the same business
+	var branch2 uuid.UUID
+	if err := h.Pool.QueryRow(ctx,
+		`INSERT INTO branches (business_id, name) VALUES ($1,'Second') RETURNING id`, s.biz).Scan(&branch2); err != nil {
+		t.Fatalf("seed branch2: %v", err)
+	}
+	base := time.Now().UTC().Add(-50 * time.Hour)
+	seedArchiveRow := func(ref string, branch uuid.UUID, placed time.Time) {
+		if _, err := h.Pool.Exec(ctx,
+			`INSERT INTO orders (ref, business_id, branch_id, status, payment_state, total_minor, placed_at)
+			 VALUES ($1,$2,$3,'served','paid',100000,$4)`, ref, s.biz, branch, placed); err != nil {
+			t.Fatalf("seed order %s: %v", ref, err)
+		}
+	}
+	// interleave branches in time
+	for i, b := range []uuid.UUID{s.branch, branch2, s.branch, branch2, s.branch, branch2} {
+		seedArchiveRow(fmt.Sprintf("AR-%d", i+1), b, base.Add(time.Duration(i+1)*time.Hour))
+	}
+
+	svc := liveOrderService(t, h, s)
+	var seen []string
+	cursor := ""
+	for page := 0; page < 10; page++ { // safety bound
+		r := svc.ArchiveOrders(ctx, s.biz, nil, "", nil, nil, cursor, 2)
+		if !r.IsOk() {
+			t.Fatalf("archive page %d failed: %s", page, r.Failure().Code.Identity)
+		}
+		for _, o := range r.Value().Orders {
+			seen = append(seen, o.Ref)
+		}
+		cursor = r.Value().NextCursor
+		if cursor == "" {
+			break
+		}
+	}
+	// all 6, newest-first (AR-6 placed latest), no dupes
+	want := []string{"AR-6", "AR-5", "AR-4", "AR-3", "AR-2", "AR-1"}
+	if len(seen) != len(want) {
+		t.Fatalf("archive should page through all %d orders, got %d: %v", len(want), len(seen), seen)
+	}
+	for i := range want {
+		if seen[i] != want[i] {
+			t.Fatalf("archive order wrong at %d: got %q want %q (full %v)", i, seen[i], want[i], seen)
+		}
 	}
 }

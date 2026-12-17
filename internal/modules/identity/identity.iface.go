@@ -45,6 +45,7 @@ type Repository interface {
 	GetUser(ctx context.Context, businessID, userID uuid.UUID) (UserRow, bool, error)
 	GetUserByEmail(ctx context.Context, businessID uuid.UUID, email string) (UserRow, bool, error)
 	FindUserByEmailAnyBusiness(ctx context.Context, email string) (UserRow, bool, error)
+	ListUsers(ctx context.Context, businessID uuid.UUID) ([]UserRow, error)
 	GetRolePerms(ctx context.Context, businessID, roleID uuid.UUID) ([]string, error)
 
 	GetCredentials(ctx context.Context, userID uuid.UUID) (CredentialRow, bool, error)
@@ -60,7 +61,7 @@ type Repository interface {
 	ListRoles(ctx context.Context, businessID uuid.UUID) ([]RoleRow, error)
 	CountCustomRoles(ctx context.Context, businessID uuid.UUID) (int64, error)
 	GetRole(ctx context.Context, businessID, roleID uuid.UUID) (RoleRow, bool, error)
-	UpdateRolePermissions(ctx context.Context, businessID, roleID uuid.UUID, perms []string) (RoleRow, error)
+	UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, name string, perms []string, branchOnly bool) (RoleRow, error)
 
 	ResolveTableToken(ctx context.Context, token string) (TableTokenRow, bool, error)
 }

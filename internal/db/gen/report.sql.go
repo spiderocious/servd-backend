@@ -181,6 +181,74 @@ func (q *Queries) ReportSalesByDay(ctx context.Context, arg ReportSalesByDayPara
 	return items, nil
 }
 
+const reportSalesByItem = `-- name: ReportSalesByItem :many
+SELECT
+    ol.item_id                                   AS item_id,
+    ol.item_name_snapshot                        AS item_name,
+    coalesce(sum(ol.qty), 0)::bigint             AS qty,
+    count(DISTINCT ol.order_id)                  AS orders,
+    coalesce(sum(ol.line_total_minor), 0)::bigint AS gross_minor
+FROM order_lines ol
+JOIN orders o ON o.id = ol.order_id
+WHERE o.business_id = $1
+  AND ($2::uuid IS NULL OR o.branch_id = $2)
+  AND o.payment_state = 'paid'
+  AND o.placed_at >= $3 AND o.placed_at < $4
+GROUP BY ol.item_id, ol.item_name_snapshot
+ORDER BY gross_minor DESC, qty DESC, item_name
+`
+
+type ReportSalesByItemParams struct {
+	BusinessID uuid.UUID
+	BranchID   pgtype.UUID
+	FromTs     time.Time
+	ToTs       time.Time
+}
+
+type ReportSalesByItemRow struct {
+	ItemID     uuid.UUID
+	ItemName   string
+	Qty        int64
+	Orders     int64
+	GrossMinor int64
+}
+
+// Per-item sales breakdown (FLAG-21: top/lowest-selling items). Groups paid orders' lines by the
+// item, using the name SNAPSHOT (so a renamed/deleted item still reads correctly). qty is units
+// sold; gross is the summed line totals (minor units). Ordered best-selling first by revenue; the
+// caller slices the head for "top" and the tail for "lowest". Scoped via the parent order so branch
+// + window + paid-state all live on orders, matching the other roll-ups.
+func (q *Queries) ReportSalesByItem(ctx context.Context, arg ReportSalesByItemParams) ([]ReportSalesByItemRow, error) {
+	rows, err := q.db.Query(ctx, reportSalesByItem,
+		arg.BusinessID,
+		arg.BranchID,
+		arg.FromTs,
+		arg.ToTs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ReportSalesByItemRow{}
+	for rows.Next() {
+		var i ReportSalesByItemRow
+		if err := rows.Scan(
+			&i.ItemID,
+			&i.ItemName,
+			&i.Qty,
+			&i.Orders,
+			&i.GrossMinor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reportWaiterCalls = `-- name: ReportWaiterCalls :one
 SELECT
     count(*)                                                                      AS calls,
@@ -229,4 +297,131 @@ func (q *Queries) ReportWaiterCalls(ctx context.Context, arg ReportWaiterCallsPa
 		&i.WithinTwoMin,
 	)
 	return i, err
+}
+
+const reportWaiterCallsByReason = `-- name: ReportWaiterCallsByReason :many
+SELECT
+    c.reason_id                                   AS reason_id,
+    coalesce(cr.label, '')                        AS reason_label,
+    count(*)                                       AS calls,
+    count(*) FILTER (WHERE c.status = 'done')      AS completed
+FROM calls c
+LEFT JOIN call_reasons cr ON cr.id = c.reason_id
+WHERE c.business_id = $1
+  AND ($2::uuid IS NULL OR c.branch_id = $2)
+  AND c.created_at >= $3 AND c.created_at < $4
+GROUP BY c.reason_id, cr.label
+ORDER BY calls DESC
+`
+
+type ReportWaiterCallsByReasonParams struct {
+	BusinessID uuid.UUID
+	BranchID   pgtype.UUID
+	FromTs     time.Time
+	ToTs       time.Time
+}
+
+type ReportWaiterCallsByReasonRow struct {
+	ReasonID    pgtype.UUID
+	ReasonLabel string
+	Calls       int64
+	Completed   int64
+}
+
+// Per-reason call breakdown (FLAG-21). reason_id may be NULL (guest didn't pick a reason); those
+// roll up into one NULL bucket the caller labels "Unspecified".
+func (q *Queries) ReportWaiterCallsByReason(ctx context.Context, arg ReportWaiterCallsByReasonParams) ([]ReportWaiterCallsByReasonRow, error) {
+	rows, err := q.db.Query(ctx, reportWaiterCallsByReason,
+		arg.BusinessID,
+		arg.BranchID,
+		arg.FromTs,
+		arg.ToTs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ReportWaiterCallsByReasonRow{}
+	for rows.Next() {
+		var i ReportWaiterCallsByReasonRow
+		if err := rows.Scan(
+			&i.ReasonID,
+			&i.ReasonLabel,
+			&i.Calls,
+			&i.Completed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reportWaiterCallsByWaiter = `-- name: ReportWaiterCallsByWaiter :many
+SELECT
+    c.accepted_by                                                                 AS waiter_id,
+    coalesce(u.name, '')                                                          AS waiter_name,
+    count(*)                                                                      AS calls,
+    count(*) FILTER (WHERE c.status = 'done')                                     AS completed,
+    coalesce(avg(EXTRACT(EPOCH FROM (c.accepted_at - c.created_at))), 0)::float8   AS avg_response_seconds
+FROM calls c
+LEFT JOIN users u ON u.id = c.accepted_by
+WHERE c.business_id = $1
+  AND ($2::uuid IS NULL OR c.branch_id = $2)
+  AND c.accepted_by IS NOT NULL
+  AND c.created_at >= $3 AND c.created_at < $4
+GROUP BY c.accepted_by, u.name
+ORDER BY calls DESC, waiter_name
+`
+
+type ReportWaiterCallsByWaiterParams struct {
+	BusinessID uuid.UUID
+	BranchID   pgtype.UUID
+	FromTs     time.Time
+	ToTs       time.Time
+}
+
+type ReportWaiterCallsByWaiterRow struct {
+	WaiterID           pgtype.UUID
+	WaiterName         string
+	Calls              int64
+	Completed          int64
+	AvgResponseSeconds float64
+}
+
+// Per-waiter call breakdown (FLAG-21). Only calls that were accepted have a waiter; unaccepted calls
+// have no accepted_by and are excluded here (they still count in the headline ReportWaiterCalls).
+// avg_response_seconds is per waiter. Ordered by volume handled.
+func (q *Queries) ReportWaiterCallsByWaiter(ctx context.Context, arg ReportWaiterCallsByWaiterParams) ([]ReportWaiterCallsByWaiterRow, error) {
+	rows, err := q.db.Query(ctx, reportWaiterCallsByWaiter,
+		arg.BusinessID,
+		arg.BranchID,
+		arg.FromTs,
+		arg.ToTs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ReportWaiterCallsByWaiterRow{}
+	for rows.Next() {
+		var i ReportWaiterCallsByWaiterRow
+		if err := rows.Scan(
+			&i.WaiterID,
+			&i.WaiterName,
+			&i.Calls,
+			&i.Completed,
+			&i.AvgResponseSeconds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

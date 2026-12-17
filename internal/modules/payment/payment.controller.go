@@ -3,6 +3,7 @@ package payment
 import (
 	"io"
 	"net/http"
+	"strings"
 
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
@@ -65,6 +66,21 @@ func (ct *controller) initiate(c *gin.Context) {
 		return
 	}
 	httpx.Result(ct.ru, c, ct.svc.InitiateCharge(c.Request.Context(), biz, req))
+}
+
+// guestInitiate is the public guest Pay-now (FLAG-23): no auth, the table token is the handle. It
+// resolves the order by ref within the token's table and creates a real pending charge + hostedUrl.
+func (ct *controller) guestInitiate(c *gin.Context) {
+	token := strings.TrimSpace(c.Param("tableToken"))
+	if token == "" {
+		ct.ru.FailCode(c, codes.ReqMalformed)
+		return
+	}
+	var req GuestChargeReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.InitiateGuestCharge(c.Request.Context(), token, req))
 }
 
 func (ct *controller) cash(c *gin.Context) {

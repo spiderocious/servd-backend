@@ -3,6 +3,7 @@ package table
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	db "servd/backend/internal/db/gen"
@@ -77,6 +78,9 @@ func (r *pgRepo) ClearMenuGroups(ctx context.Context, tableID uuid.UUID) error {
 func (r *pgRepo) AssignMenuGroup(ctx context.Context, menuGroupID, tableID uuid.UUID) error {
 	return r.q.AssignTableMenuGroup(ctx, db.AssignTableMenuGroupParams{MenuGroupID: menuGroupID, TableID: tableID})
 }
+func (r *pgRepo) ListMenuGroups(ctx context.Context, tableID uuid.UUID) ([]uuid.UUID, error) {
+	return r.q.ListTableMenuGroups(ctx, tableID)
+}
 
 func (r *pgRepo) RecordScan(ctx context.Context, businessID, branchID, tableID uuid.UUID, uaClass string) error {
 	return r.q.RecordTableScan(ctx, db.RecordTableScanParams{
@@ -95,4 +99,17 @@ func optUUID(p *uuid.UUID) pgtype.UUID {
 		return pgtype.UUID{}
 	}
 	return pgtype.UUID{Bytes: *p, Valid: true}
+}
+
+// trimOptText trims an optional text field; a blank result becomes nil so it stores as SQL NULL
+// rather than an empty string (FLAG-12 tag/note).
+func trimOptText(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	t := strings.TrimSpace(*p)
+	if t == "" {
+		return nil
+	}
+	return &t
 }

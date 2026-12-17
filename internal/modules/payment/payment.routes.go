@@ -26,11 +26,13 @@ type Deps struct {
 	Log            *slog.Logger
 	Provider       Provider
 	Orders         OrderLookup
+	GuestOrders    GuestOrderLookup // FLAG-23: resolves a guest's (token, ref) to an order
 	Raw            RawCapture
 	Principal      PrincipalFunc
 	Auth           gin.HandlerFunc
 	RequireCollect gin.HandlerFunc // collect-payments
 	RequireRefund  gin.HandlerFunc // issue-refunds
+	GuestLimiter   gin.HandlerFunc // per-IP rate limit for the public guest Pay-now route (FLAG-23)
 	// RequireActive blocks a suspended business from settling/refunding even with a still-valid
 	// access token minted before suspension (BUG-08). Optional — a nil gate is a no-op (tests).
 	RequireActive gin.HandlerFunc
@@ -45,10 +47,11 @@ type Module struct {
 	requireCollect gin.HandlerFunc
 	requireRefund  gin.HandlerFunc
 	requireActive  gin.HandlerFunc
+	guestLimiter   gin.HandlerFunc
 }
 
 func New(d Deps) *Module {
-	svc := NewService(NewRepo(d.Pool), d.Provider, d.Orders, d.Raw, d.Log)
+	svc := NewService(NewRepo(d.Pool), d.Provider, d.Orders, d.GuestOrders, d.Raw, d.Log)
 	return &Module{
 		controller:     newController(svc, d.RU, d.Principal),
 		svc:            svc,
@@ -58,6 +61,7 @@ func New(d Deps) *Module {
 		requireCollect: d.RequireCollect,
 		requireRefund:  d.RequireRefund,
 		requireActive:  d.RequireActive,
+		guestLimiter:   d.GuestLimiter,
 	}
 }
 
@@ -114,6 +118,17 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	// (`:id` vs `:orderId`) at the same position on one engine, and the composition root mounts both
 	// modules together.
 	r.GET("/staff/orders/:id/payments", m.auth, m.requireCollect, m.controller.listForOrder)
+
+	// guest Pay-now (FLAG-23) — PUBLIC, rate-limited, no auth: the table token is the handle. MUST use
+	// the SAME wildcard name (`:tableToken`) the order module registers at `/orders/:tableToken`, or
+	// gin rejects two param names at one position on the shared engine. Creates a real pending charge
+	// so the provider webhook has a payment to find and actually flips the order to paid.
+	guestPay := []gin.HandlerFunc{}
+	if m.guestLimiter != nil {
+		guestPay = append(guestPay, m.guestLimiter)
+	}
+	guestPay = append(guestPay, m.controller.guestInitiate)
+	r.POST("/orders/:tableToken/pay", guestPay...)
 
 	// webhooks — PUBLIC, unauthenticated, raw-body; signature is the auth (RFC §6f.i)
 	r.POST("/webhooks/payshiga", m.controller.webhook("payshiga"))

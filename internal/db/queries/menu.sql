@@ -178,8 +178,9 @@ SELECT * FROM tables WHERE branch_id = $1 ORDER BY label;
 SELECT * FROM tables WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
 
 -- name: CreateTable :one
-INSERT INTO tables (business_id, branch_id, area_id, label, seats)
-VALUES (sqlc.arg(business_id), sqlc.arg(branch_id), sqlc.narg(area_id), sqlc.arg(label), sqlc.arg(seats))
+INSERT INTO tables (business_id, branch_id, area_id, label, seats, tag, note)
+VALUES (sqlc.arg(business_id), sqlc.arg(branch_id), sqlc.narg(area_id), sqlc.arg(label),
+        sqlc.arg(seats), sqlc.narg(tag), sqlc.narg(note))
 RETURNING *;
 
 -- name: SetTableStatus :exec

@@ -55,7 +55,7 @@ func (s *service) UpdateProfile(ctx context.Context, businessID uuid.UUID, in Pr
 	if len(f) > 0 {
 		return failFields[BusinessView](CodeValidation, f)
 	}
-	row, err := s.repo.UpdateProfile(ctx, businessID, name, trimPtr(in.Type), tz)
+	row, err := s.repo.UpdateProfile(ctx, businessID, name, trimPtr(in.Type), trimPtr(in.Cuisine), tz)
 	if err != nil {
 		return persist[BusinessView]("update profile", err)
 	}

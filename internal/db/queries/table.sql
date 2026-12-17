@@ -6,7 +6,8 @@
 
 -- name: UpdateTable :one
 UPDATE tables
-SET label = sqlc.arg(label), seats = sqlc.arg(seats), area_id = sqlc.narg(area_id), updated_at = now()
+SET label = sqlc.arg(label), seats = sqlc.arg(seats), area_id = sqlc.narg(area_id),
+    tag = sqlc.narg(tag), note = sqlc.narg(note), updated_at = now()
 WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
 RETURNING *;
 
@@ -33,6 +34,15 @@ DELETE FROM menu_group_tables WHERE table_id = sqlc.arg(table_id);
 INSERT INTO menu_group_tables (menu_group_id, table_id)
 VALUES (sqlc.arg(menu_group_id), sqlc.arg(table_id))
 ON CONFLICT DO NOTHING;
+
+-- name: ListTableMenuGroups :many
+-- The menu-group ids a table currently shows (FLAG-13), so the owner's "change menu groups" editor
+-- can pre-fill the current selection. Ordered by the group's own z_order for a stable UI.
+SELECT mgt.menu_group_id
+FROM menu_group_tables mgt
+JOIN menu_groups mg ON mg.id = mgt.menu_group_id
+WHERE mgt.table_id = sqlc.arg(table_id)
+ORDER BY mg.z_order, mgt.menu_group_id;
 
 -- ===== scans (analytics) =====
 

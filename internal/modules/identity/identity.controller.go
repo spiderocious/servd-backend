@@ -142,6 +142,28 @@ func (ct *controller) createRole(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.CreateRole(c.Request.Context(), p.BusinessID, in))
 }
 
+func (ct *controller) listStaff(c *gin.Context) {
+	p, ok := CurrentPrincipal(c)
+	if !ok {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ListStaff(c.Request.Context(), p.BusinessID))
+}
+
+func (ct *controller) createStaff(c *gin.Context) {
+	p, ok := CurrentPrincipal(c)
+	if !ok {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return
+	}
+	var in StaffInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.CreateStaff(c.Request.Context(), p.BusinessID, in))
+}
+
 func (ct *controller) updateRole(c *gin.Context) {
 	p, ok := CurrentPrincipal(c)
 	if !ok {
@@ -157,5 +179,5 @@ func (ct *controller) updateRole(c *gin.Context) {
 	if !ct.bindJSON(c, &in) {
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.UpdateRolePermissions(c.Request.Context(), p.BusinessID, roleID, in.Permissions))
+	httpx.Result(ct.ru, c, ct.svc.UpdateRole(c.Request.Context(), p.BusinessID, roleID, in))
 }

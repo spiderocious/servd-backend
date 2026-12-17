@@ -1,6 +1,7 @@
 package report
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -123,4 +124,37 @@ func (ct *controller) waiterCalls(c *gin.Context) {
 		return
 	}
 	httpx.Result(ct.ru, c, ct.svc.WaiterCalls(c.Request.Context(), biz, branchFrom(c), rangeFrom(c)))
+}
+
+// topN reads an optional ?top= cap on the per-item list (0/absent/invalid = no cap).
+func topN(c *gin.Context) int {
+	n, err := strconv.Atoi(strings.TrimSpace(c.Query("top")))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+func (ct *controller) salesItems(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.SalesByItem(c.Request.Context(), biz, branchFrom(c), rangeFrom(c), topN(c)))
+}
+
+func (ct *controller) waiterCallsBreakdown(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.WaiterCallsBreakdown(c.Request.Context(), biz, branchFrom(c), rangeFrom(c)))
+}
+
+func (ct *controller) summaryCompare(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.SummaryCompare(c.Request.Context(), biz, branchFrom(c), rangeFrom(c)))
 }

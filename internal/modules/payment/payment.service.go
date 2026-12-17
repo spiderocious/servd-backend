@@ -38,15 +38,16 @@ func isUniqueViolation(err error) bool {
 }
 
 type service struct {
-	repo     Repository
-	provider Provider
-	orders   OrderLookup
-	raw      RawCapture
-	log      *slog.Logger
+	repo        Repository
+	provider    Provider
+	orders      OrderLookup
+	guestOrders GuestOrderLookup // FLAG-23: resolves a guest's (token, ref) to an order
+	raw         RawCapture
+	log         *slog.Logger
 }
 
-func NewService(repo Repository, provider Provider, orders OrderLookup, raw RawCapture, log *slog.Logger) *service {
-	return &service{repo: repo, provider: provider, orders: orders, raw: raw, log: log}
+func NewService(repo Repository, provider Provider, orders OrderLookup, guestOrders GuestOrderLookup, raw RawCapture, log *slog.Logger) *service {
+	return &service{repo: repo, provider: provider, orders: orders, guestOrders: guestOrders, raw: raw, log: log}
 }
 
 func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
@@ -56,6 +57,11 @@ func failFields[T any](c codes.Code, f map[string]string) httpx.ServiceResult[T]
 func persist[T any](what string, err error) httpx.ServiceResult[T] {
 	return httpx.Err[T](httpx.NewFailure(CodePersist).WithDiagnostic(what + ": " + err.Error()))
 }
+
+// feeOn returns Servd's platform cut on a minor-unit amount, truncating integer division — the one
+// place the 3% (platformFeeBps) split is computed, used symmetrically by capture and refund so the
+// fee a refund reverses matches the fee the capture took to the minor unit.
+func feeOn(amountMinor int64) int64 { return amountMinor * platformFeeBps / 10000 }
 
 // captureLines builds the balanced sale post for an order total (RFC §6d.ii): debit the payment
 // source (receivable/cash), credit available (net), tax_held (VAT), platform_fee (our cut). The VAT
@@ -67,7 +73,7 @@ func captureLines(sourceAccount string, gross money.Money) []ledger.Entry {
 	if gross.Amount() <= 0 {
 		return nil
 	}
-	feeMinor := gross.Amount() * platformFeeBps / 10000
+	feeMinor := feeOn(gross.Amount())
 	net := money.New(gross.Amount()-feeMinor, gross.Currency())
 	lines := []ledger.Entry{
 		ledger.Debit(sourceAccount, gross),
@@ -83,19 +89,48 @@ func captureLines(sourceAccount string, gross money.Money) []ledger.Entry {
 	return lines
 }
 
+// refundLines builds the balanced reversal for a refund (FLAG-16), symmetric to captureLines. The
+// capture split gross into net→available + fee→platform_fee, so a refund must give the fee portion
+// BACK from platform_fee, not draw the whole refunded amount out of available (which it never fully
+// received). Left un-split, available goes permanently negative by the fee on every refunded sale.
+//
+//	Debit(platform_fee, feeForThis)   — hand the fee back
+//	Debit(available,    amt - feeForThis)  — reverse only the net that landed in available
+//	Credit(receivable,  amt)          — the full amount owed back to the payer
+//
+// feeForThis is the proportional fee on this slice for a partial refund; on the refund that COMPLETES
+// the payment it is the remaining fee (original fee − what prior partials already reversed), so the
+// cumulative fee reversed equals exactly the fee taken at capture even under truncation. For a single
+// full refund (prior == 0, amt == gross) feeForThis == the original fee exactly — the reported case.
+// When the fee truncates to 0 (tiny orders, BUG-05 — no fee line was posted at capture), the reversal
+// collapses to the original two-line post, still balanced.
+func refundLines(cur money.Currency, gross, prior, amt int64) (lines []ledger.Entry, feeForThis int64) {
+	if prior+amt >= gross {
+		feeForThis = feeOn(gross) - feeOn(prior) // completing refund: true up to the exact fee taken
+	} else {
+		feeForThis = feeOn(amt) // partial: proportional fee on this slice
+	}
+	lines = make([]ledger.Entry, 0, 3)
+	if feeForThis > 0 {
+		lines = append(lines, ledger.Debit(ledger.AccountPlatformFee, money.New(feeForThis, cur)))
+	}
+	lines = append(lines,
+		ledger.Debit(ledger.AccountAvailable, money.New(amt-feeForThis, cur)),
+		ledger.Credit(ledger.AccountReceivable, money.New(amt, cur)),
+	)
+	return lines, feeForThis
+}
+
 // ============================ initiate (pay-before / pay-at-table card|transfer) ============================
 
 // InitiateCharge creates a PENDING payment and asks the provider for a hosted link/VA (RFC §6b).
 // Money is captured later on the charge.success webhook, never here — the kitchen already cooks
-// (pay-after) or the guest is sent to the hosted page (pay-before).
+// (pay-after) or the guest is sent to the hosted page (pay-before). Staff-initiated: the caller
+// already holds the businessID + orderID.
 func (s *service) InitiateCharge(ctx context.Context, businessID uuid.UUID, req InitiateChargeReq) httpx.ServiceResult[PaymentView] {
 	orderID, err := uuid.Parse(strings.TrimSpace(req.OrderID))
 	if err != nil {
 		return failFields[PaymentView](CodeValidation, map[string]string{"orderId": "invalid"})
-	}
-	method := req.Method
-	if method != MethodCard && method != MethodTransfer {
-		method = MethodCard
 	}
 	info, found, err := s.orders.Lookup(ctx, businessID, orderID)
 	if err != nil {
@@ -104,10 +139,42 @@ func (s *service) InitiateCharge(ctx context.Context, businessID uuid.UUID, req 
 	if !found {
 		return fail[PaymentView](CodeOrderNotFound)
 	}
+	return s.initiateFor(ctx, info, req.Email, req.Method)
+}
+
+// InitiateGuestCharge is the guest-facing counterpart (FLAG-23): a guest holding their table token +
+// order ref initiates the charge themselves, so "Pay now" creates a REAL pending PaymentRow and
+// returns a real hostedUrl. The subsequent provider webhook then has a payment to find and actually
+// flips the order to paid (before this, the guest flow posted a synthetic ref the webhook no-op'd).
+// The order is guarded to the token's business + table by ResolveGuestOrder.
+func (s *service) InitiateGuestCharge(ctx context.Context, tableToken string, req GuestChargeReq) httpx.ServiceResult[PaymentView] {
+	if strings.TrimSpace(req.Ref) == "" {
+		return failFields[PaymentView](CodeValidation, map[string]string{"ref": "required"})
+	}
+	if s.guestOrders == nil {
+		return persist[PaymentView]("guest orders", errors.New("guest order lookup not configured"))
+	}
+	info, found, err := s.guestOrders.ResolveGuestOrder(ctx, tableToken, req.Ref)
+	if err != nil {
+		return persist[PaymentView]("resolve guest order", err)
+	}
+	if !found {
+		return fail[PaymentView](CodeOrderNotFound)
+	}
+	return s.initiateFor(ctx, info, req.Email, req.Method)
+}
+
+// initiateFor is the shared pending-charge path for staff + guest initiation: guard already-paid,
+// create the pending PaymentRow (so a provider failure still leaves an auditable attempt), ask the
+// provider for the hosted link, and record the provider ref + hosted URL. The capture happens later
+// on the webhook, never here.
+func (s *service) initiateFor(ctx context.Context, info OrderInfo, email, method string) httpx.ServiceResult[PaymentView] {
 	if info.PaymentState == "paid" {
 		return fail[PaymentView](CodeAlreadyPaid)
 	}
-
+	if method != MethodCard && method != MethodTransfer {
+		method = MethodCard
+	}
 	prov, err := s.provider.Payment(ctx)
 	if err != nil {
 		return persist[PaymentView]("select provider", err)
@@ -118,7 +185,7 @@ func (s *service) InitiateCharge(ctx context.Context, businessID uuid.UUID, req 
 	var created db.Payment
 	txErr := s.repo.Tx(ctx, func(tr TxRepository) error {
 		p, err := tr.CreatePayment(ctx, db.CreatePaymentParams{
-			Ref: ref, BusinessID: businessID, OrderID: pgtype.UUID{Bytes: orderID, Valid: true},
+			Ref: ref, BusinessID: info.BusinessID, OrderID: pgtype.UUID{Bytes: info.ID, Valid: true},
 			Provider: prov.Name(), Method: method, AmountMinor: info.TotalMinor, Currency: info.Currency,
 			Status: StatusPending,
 		})
@@ -133,8 +200,8 @@ func (s *service) InitiateCharge(ctx context.Context, businessID uuid.UUID, req 
 	}
 
 	init, err := prov.CreateCharge(ctx, providers.ChargeReq{
-		Reference: ref, Amount: money.New(info.TotalMinor, money.Currency(info.Currency)), Email: req.Email,
-		Metadata: map[string]string{"orderId": orderID.String(), "paymentId": created.ID.String()},
+		Reference: ref, Amount: money.New(info.TotalMinor, money.Currency(info.Currency)), Email: email,
+		Metadata: map[string]string{"orderId": info.ID.String(), "paymentId": created.ID.String()},
 	})
 	if err != nil {
 		return fail[PaymentView](CodeProviderDown)
@@ -346,6 +413,7 @@ func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundRe
 	var (
 		out        db.Payment
 		amtMinor   int64
+		feeForThis int64 // fee portion reversed by this refund (FLAG-16); threaded to reverseRefund
 		orderState string
 		orderIDOpt *uuid.UUID
 		pref       string
@@ -380,7 +448,6 @@ func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundRe
 			return errRefundTooMuch
 		}
 		cur = money.Currency(pmt.Currency)
-		amt := money.New(amtMinor, cur)
 
 		if pmt.OrderID.Valid {
 			oid := uuid.UUID(pmt.OrderID.Bytes)
@@ -390,10 +457,17 @@ func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundRe
 			pref = *pmt.ProviderRef
 		}
 
+		// FLAG-16: reverse the fee portion from platform_fee too, symmetric with the capture split —
+		// not the whole amount out of available (which only ever received the net). prior is the
+		// cumulative already-refunded minor read under the lock above, so the completing refund trues
+		// the fee up to exactly what capture took.
+		lines, fee := refundLines(cur, pmt.AmountMinor, prior, amtMinor)
+		feeForThis = fee
 		if _, err := ledger.Post(ctx, tr.Tx(), ledger.Spec{
 			BusinessID: businessID, Kind: ledger.KindRefund, IdempotencyKey: "refund:" + refundID.String(),
-			Memo: "refund " + pmt.Ref, OrderID: orderIDOpt, PaymentID: &pmt.ID,
-			Lines: []ledger.Entry{ledger.Debit(ledger.AccountAvailable, amt), ledger.Credit(ledger.AccountReceivable, amt)},
+			Memo:    "refund " + pmt.Ref,
+			OrderID: orderIDOpt, PaymentID: &pmt.ID,
+			Lines: lines,
 		}); err != nil {
 			return err
 		}
@@ -439,26 +513,36 @@ func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundRe
 	// journal we just posted (keyed to this refund id) so books match what the provider did.
 	prov, perr := s.provider.Payment(ctx)
 	if perr != nil {
-		s.reverseRefund(ctx, businessID, refundID, cur, amtMinor)
+		s.reverseRefund(ctx, businessID, refundID, cur, amtMinor, feeForThis)
 		return persist[PaymentView]("select provider", perr)
 	}
 	if _, rerr := prov.Refund(ctx, providers.RefundReq{ProviderRef: pref, Amount: money.New(amtMinor, cur)}); rerr != nil {
-		s.reverseRefund(ctx, businessID, refundID, cur, amtMinor)
+		s.reverseRefund(ctx, businessID, refundID, cur, amtMinor, feeForThis)
 		return fail[PaymentView](CodeProviderDown)
 	}
 	return httpx.Ok(toPaymentView(out), CodeRefunded)
 }
 
 // reverseRefund undoes a refund journal whose provider call failed, keyed on the refund id so it is
-// idempotent. Best-effort: a reversal failure is logged (the imbalance gauge would also surface it),
-// never masked as success to the caller — the caller already returns the provider-down failure.
-func (s *service) reverseRefund(ctx context.Context, businessID, refundID uuid.UUID, cur money.Currency, amtMinor int64) {
-	amt := money.New(amtMinor, cur)
+// idempotent. It is the exact inverse of the refundLines post (FLAG-16): it must put the fee portion
+// back onto platform_fee and the net back onto available — not credit the whole amount to available,
+// which would re-open the very imbalance the fee split exists to prevent. Best-effort: a reversal
+// failure is logged (the imbalance gauge would also surface it), never masked as success to the
+// caller — the caller already returns the provider-down failure.
+func (s *service) reverseRefund(ctx context.Context, businessID, refundID uuid.UUID, cur money.Currency, amtMinor, feeForThis int64) {
+	lines := make([]ledger.Entry, 0, 3)
+	if feeForThis > 0 {
+		lines = append(lines, ledger.Credit(ledger.AccountPlatformFee, money.New(feeForThis, cur)))
+	}
+	lines = append(lines,
+		ledger.Credit(ledger.AccountAvailable, money.New(amtMinor-feeForThis, cur)),
+		ledger.Debit(ledger.AccountReceivable, money.New(amtMinor, cur)),
+	)
 	err := s.repo.Tx(ctx, func(tr TxRepository) error {
 		_, e := ledger.Post(ctx, tr.Tx(), ledger.Spec{
 			BusinessID: businessID, Kind: ledger.KindReversal, IdempotencyKey: "refund-rev:" + refundID.String(),
-			Memo: "refund reversal " + refundID.String(),
-			Lines: []ledger.Entry{ledger.Credit(ledger.AccountAvailable, amt), ledger.Debit(ledger.AccountReceivable, amt)},
+			Memo:  "refund reversal " + refundID.String(),
+			Lines: lines,
 		})
 		return e
 	})

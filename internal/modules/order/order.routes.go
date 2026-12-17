@@ -31,6 +31,7 @@ type Deps struct {
 	RequireMarkServed   gin.HandlerFunc // mark-served  — serve an order
 	RequireCancel       gin.HandlerFunc // cancel-orders — void an order
 	RequireManageTables gin.HandlerFunc // manage-tables — open/close table sessions
+	RequireViewReports  gin.HandlerFunc // view-reports — owner sales archive (FLAG-17)
 
 	GuestLimiter gin.HandlerFunc // per-IP rate limit for the public guest order + track
 }
@@ -46,6 +47,7 @@ type Module struct {
 	requireMarkServed   gin.HandlerFunc
 	requireCancel       gin.HandlerFunc
 	requireManageTables gin.HandlerFunc
+	requireViewReports  gin.HandlerFunc
 	guestLimiter        gin.HandlerFunc
 }
 
@@ -61,6 +63,7 @@ func New(d Deps) *Module {
 		requireMarkServed:   d.RequireMarkServed,
 		requireCancel:       d.RequireCancel,
 		requireManageTables: d.RequireManageTables,
+		requireViewReports:  d.RequireViewReports,
 		guestLimiter:        d.GuestLimiter,
 	}
 }
@@ -114,5 +117,12 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	{
 		sessions.GET("/:sessionId", m.controller.getSession)
 		sessions.POST("/:sessionId/close", m.controller.closeSession)
+	}
+
+	// ---- owner: cross-branch sales archive (FLAG-17) ----
+	owner := r.Group("/owner/orders")
+	owner.Use(m.auth, m.requireViewReports)
+	{
+		owner.GET("", m.controller.ownerArchive)
 	}
 }

@@ -197,6 +197,11 @@ func (s *service) toGuestItem(it ItemRow, cur money.Currency, overlay map[availK
 	gi := GuestItem{
 		ID: it.ID.String(), Name: it.Name, Tag: it.Tag, Description: it.Description,
 		PhotoURL: it.PhotoUrl, PrepMinutes: it.PrepMinutes, Popular: it.Popular,
+		// FLAG-22: initialise to empty, non-nil slices so the wire always carries [] not null when an
+		// item has no variations/sides (the common case). A nil Go slice marshals as JSON null, which
+		// crashes any client that does item.variations.filter(...) without a null check.
+		Variations: []GuestVariation{},
+		Sides:      []GuestSide{},
 	}
 	// item-level sold-out: the definition status OR the 86-board overlay
 	if it.Status == "sold_out" || soldOut(overlay[availKey{"item", it.ID}]) {
@@ -395,6 +400,25 @@ func (s *service) CreateCategory(ctx context.Context, businessID, groupID uuid.U
 		return persist[CategoryView]("create category", err)
 	}
 	return httpx.Ok(toCategoryView(row), CodeCategorySaved)
+}
+
+// ListCategories returns a group's categories (FLAG-15). Without this a client has no way to resolve
+// an item's categoryId back to a name once it leaves the screen that created the category — the
+// name is effectively discarded and the category shows as "Uncategorized" everywhere. Mirrors
+// ListItems: tenant-scoped via mustGroup, returns the same shape the POST returns per item.
+func (s *service) ListCategories(ctx context.Context, businessID, groupID uuid.UUID) httpx.ServiceResult[[]CategoryView] {
+	if f := s.mustGroup(ctx, businessID, groupID); f != nil {
+		return httpx.Err[[]CategoryView](*f)
+	}
+	rows, err := s.repo.ListCategories(ctx, groupID)
+	if err != nil {
+		return persist[[]CategoryView]("list categories", err)
+	}
+	out := make([]CategoryView, 0, len(rows))
+	for _, c := range rows {
+		out = append(out, toCategoryView(c))
+	}
+	return httpx.Ok(out, CodeCategories)
 }
 
 func (s *service) ListItems(ctx context.Context, businessID, groupID uuid.UUID) httpx.ServiceResult[[]ItemView] {

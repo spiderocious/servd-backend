@@ -2,6 +2,8 @@ package subscription
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -21,7 +23,7 @@ import (
 // it is covered by the integration test, not here. Tx() on the fake tx-repo returns nil — only the
 // renewal path dereferences it, and no unit test here drives that path.
 type fakeRepo struct {
-	plans      map[string]db.Plan     // by code
+	plans      map[string]db.Plan // by code
 	plansByID  map[uuid.UUID]db.Plan
 	subs       map[uuid.UUID]db.Subscription // by business
 	invoices   []db.Invoice
@@ -45,7 +47,9 @@ func newFakeRepo() *fakeRepo {
 	}
 }
 
-func (f *fakeRepo) Tx(ctx context.Context, fn func(TxRepository) error) error { return fn(&fakeTx{f: f}) }
+func (f *fakeRepo) Tx(ctx context.Context, fn func(TxRepository) error) error {
+	return fn(&fakeTx{f: f})
+}
 
 func (f *fakeRepo) ListActivePlans(ctx context.Context) ([]db.Plan, error) {
 	return []db.Plan{f.plans["starter"], f.plans["pro"]}, nil
@@ -81,6 +85,7 @@ func (f *fakeRepo) CreateSubscription(ctx context.Context, p db.CreateSubscripti
 func (f *fakeRepo) SetPlan(ctx context.Context, businessID, id, planID uuid.UUID, cycle string) (db.Subscription, error) {
 	s := f.subs[businessID]
 	s.PlanID, s.Cycle = planID, cycle
+	s.CancelAtPeriodEnd = false // mirrors SetSubscriptionPlan's SQL (FLAG-18): plan change clears the scheduled cancel
 	f.subs[businessID] = s
 	return s, nil
 }
@@ -153,11 +158,13 @@ func (t *fakeTx) Enqueue(ctx context.Context, kind string, _, _ *uuid.UUID, _ an
 	return nil
 }
 
-// fakeProvider only needs to exist for the non-renewal tests; its methods are inert.
+// fakeProvider only needs to exist for the non-renewal tests; its methods are inert. It hands out a
+// MockPayment with a discard logger (not nil) — some mock methods log via logging.FromContext, which
+// dereferences the logger, so a nil one would panic (e.g. CreateCardSetup, FLAG-02).
 type fakeProvider struct{}
 
 func (fakeProvider) Payment(ctx context.Context) (providers.PaymentProvider, error) {
-	return providers.NewMockPayment(nil), nil
+	return providers.NewMockPayment(slog.New(slog.NewTextHandler(io.Discard, nil))), nil
 }
 
 // ============================ helpers ============================
@@ -272,6 +279,58 @@ func TestChangePlan(t *testing.T) {
 		f := newFakeRepo()
 		f.seed(biz, "starter", StatusCancelled, CycleMonthly, true)
 		assertFail(t, newSvc(f).ChangePlan(ctx, biz, ChangePlanReq{PlanCode: "pro", Cycle: CycleMonthly}), CodeCancelled)
+	})
+
+	// FLAG-18: an active subscription with a cancellation scheduled for period end must have that
+	// cancellation cleared when the owner changes plan — picking a plan is an unambiguous "keep it",
+	// and there is no uncancel endpoint, so otherwise the owner is stranded on the new plan still set
+	// to cancel with no way back.
+	t.Run("plan change clears a scheduled cancel", func(t *testing.T) {
+		f := newFakeRepo()
+		f.seed(biz, "starter", StatusActive, CycleMonthly, true)
+		s := f.subs[biz]
+		s.CancelAtPeriodEnd = true // owner had scheduled a cancel first
+		f.subs[biz] = s
+		assertOk(t, newSvc(f).ChangePlan(ctx, biz, ChangePlanReq{PlanCode: "pro", Cycle: CycleMonthly}), CodePlanChanged)
+		if f.subs[biz].CancelAtPeriodEnd {
+			t.Fatal("cancel_at_period_end should be cleared after a plan change, but it is still set")
+		}
+	})
+}
+
+// TestInitiateCardSetup guards FLAG-02: the hosted add-card flow returns a launch URL (and, for the
+// dev mock, a synchronous auth token) so the owner can add a card for recurring billing without the
+// raw PAN ever touching the frontend/backend.
+func TestInitiateCardSetup(t *testing.T) {
+	ctx := context.Background()
+	biz := uuid.New()
+
+	t.Run("returns a hosted url for a real subscription", func(t *testing.T) {
+		f := newFakeRepo()
+		f.seed(biz, "starter", StatusTrialing, CycleMonthly, false)
+		res := newSvc(f).InitiateCardSetup(ctx, biz, "owner@shop.com")
+		if !res.IsOk() {
+			t.Fatalf("initiate card setup failed: %s / %s", res.Failure().Code.Identity, res.Failure().Diagnostic)
+		}
+		if res.SuccessCode().Identity != CodeCardSetupInitiated.Identity {
+			t.Fatalf("want %s, got %s", CodeCardSetupInitiated.Identity, res.SuccessCode().Identity)
+		}
+		v := res.Value()
+		if v.HostedURL == "" {
+			t.Fatal("expected a hosted add-card URL")
+		}
+		// the mock tokenizes synchronously, so a reusable auth ref comes back the FE can store via /card
+		if v.AuthRef == "" {
+			t.Fatal("mock should return a synchronous auth ref")
+		}
+	})
+
+	t.Run("no subscription yet", func(t *testing.T) {
+		f := newFakeRepo() // nothing seeded for biz
+		res := newSvc(f).InitiateCardSetup(ctx, uuid.New(), "x@y.com")
+		if res.IsOk() || res.Failure().Code.Identity != CodeSubNotFound.Identity {
+			t.Fatalf("want sub-not-found, got %+v", res.Failure())
+		}
 	})
 }
 

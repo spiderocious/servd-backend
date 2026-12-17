@@ -1,6 +1,10 @@
 package order
 
 import (
+	"strconv"
+	"strings"
+	"time"
+
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
 
@@ -92,7 +96,54 @@ func (ct *controller) listOrders(c *gin.Context) {
 	if !ok {
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.ListOrders(c.Request.Context(), biz, branchID, c.Query("status")))
+	// Optional placed_at window (FLAG-24): ?from=&to= (RFC3339 or YYYY-MM-DD). Absent ⇒ live board.
+	from := optTime(c.Query("from"))
+	to := optTime(c.Query("to"))
+	httpx.Result(ct.ru, c, ct.svc.ListOrders(c.Request.Context(), biz, branchID, c.Query("status"), from, to))
+}
+
+// ownerArchive backs the owner Finance sales history (FLAG-17): cross-branch, date-filterable,
+// keyset-paginated. ?branch= (optional), ?status=, ?from=&to=, ?cursor=, ?limit=.
+func (ct *controller) ownerArchive(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	var branch *uuid.UUID
+	if b := strings.TrimSpace(c.Query("branch")); b != "" {
+		id, err := uuid.Parse(b)
+		if err != nil {
+			ct.ru.FailCode(c, codes.ReqValidation)
+			return
+		}
+		branch = &id
+	}
+	var limit int32
+	if l := strings.TrimSpace(c.Query("limit")); l != "" {
+		if n, err := strconv.Atoi(l); err == nil && n > 0 {
+			limit = int32(n)
+		}
+	}
+	httpx.Result(ct.ru, c, ct.svc.ArchiveOrders(c.Request.Context(), biz,
+		branch, c.Query("status"), optTime(c.Query("from")), optTime(c.Query("to")), c.Query("cursor"), limit))
+}
+
+// optTime parses an optional ?from=/?to= query value (RFC3339 or date-only). Returns nil when absent
+// or unparseable — an unparseable bound is treated as "no bound on that side", never an error.
+func optTime(s string) *time.Time {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		u := t.UTC()
+		return &u
+	}
+	if t, err := time.Parse("2006-01-02", s); err == nil {
+		u := t.UTC()
+		return &u
+	}
+	return nil
 }
 
 func (ct *controller) serve(c *gin.Context) {

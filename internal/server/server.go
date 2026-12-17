@@ -14,13 +14,13 @@ import (
 
 	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/modules/admin"
+	"servd/backend/internal/modules/aisnap"
 	"servd/backend/internal/modules/business"
 	"servd/backend/internal/modules/call"
 	configmod "servd/backend/internal/modules/config"
 	"servd/backend/internal/modules/identity"
 	"servd/backend/internal/modules/lead"
 	"servd/backend/internal/modules/menu"
-	"servd/backend/internal/modules/aisnap"
 	"servd/backend/internal/modules/order"
 	"servd/backend/internal/modules/payment"
 	"servd/backend/internal/modules/payout"
@@ -29,6 +29,7 @@ import (
 	"servd/backend/internal/modules/subscription"
 	tablemod "servd/backend/internal/modules/table"
 	"servd/backend/internal/modules/tax"
+	"servd/backend/internal/modules/upload"
 	"servd/backend/internal/platform/audit"
 	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/codes"
@@ -55,15 +56,15 @@ import (
 
 // Server bundles the configured engine and the resources it owns.
 type Server struct {
-	Engine   *gin.Engine
-	cfg      config.Config
-	pg       *postgres.Client
-	mongo    *mongo.Client
-	redis    *redis.Client
-	log      *slog.Logger
-	orderSvc order.Service        // exposed so the worker can drive 30s auto-advance (RFC §3d.iv)
-	subSvc   subscription.Service // worker renewal scheduler (RFC §6e)
-	payoutSvc payout.Service      // worker payout executor + verify-before-retry (RFC §6h)
+	Engine    *gin.Engine
+	cfg       config.Config
+	pg        *postgres.Client
+	mongo     *mongo.Client
+	redis     *redis.Client
+	log       *slog.Logger
+	orderSvc  order.Service        // exposed so the worker can drive 30s auto-advance (RFC §3d.iv)
+	subSvc    subscription.Service // worker renewal scheduler (RFC §6e)
+	payoutSvc payout.Service       // worker payout executor + verify-before-retry (RFC §6h)
 }
 
 // OrderService exposes the order module's worker seam (auto-advance) to cmd/worker.
@@ -101,8 +102,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 
 	// --- rate limiter for the public endpoint (per-IP fixed window, fail-open) ---
 	demoLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
-		Max:    cfg.RateLimitMax,
-		Window: cfg.RateLimitWindow,
+		Max:               cfg.RateLimitMax,
+		Window:            cfg.RateLimitWindow,
 		Prefix:            "rl:demo",
 		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
@@ -120,8 +121,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// --- auth rate limiter: the OTP/login/signup endpoints are public and abusable, so they get
 	// their own per-IP window (reusing the public-endpoint limiter policy). ---
 	authLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
-		Max:    cfg.RateLimitMax,
-		Window: cfg.RateLimitWindow,
+		Max:               cfg.AuthRateLimitMax, // FLAG-10: own budget, loosened in non-prod
+		Window:            cfg.AuthRateLimitWindow,
 		Prefix:            "rl:auth",
 		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
@@ -226,8 +227,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// Menu: guest read composition + owner authoring + kitchen 86-board. Adapts identity's
 	// table-token resolver and business's profile into its narrow seams (one-way dependency).
 	menuGuestLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
-		Max:    120, // generous: a guest refreshes the menu often while browsing
-		Window: time.Minute,
+		Max:               120, // generous: a guest refreshes the menu often while browsing
+		Window:            time.Minute,
 		Prefix:            "rl:guestmenu",
 		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
@@ -253,8 +254,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// module's ComputeForOrder seam, and resolves the guest's table token via identity — all behind
 	// narrow adapters defined at this composition root so the order module imports none of them.
 	orderGuestLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
-		Max:    40, // a guest places far fewer orders than it refreshes a menu
-		Window: time.Minute,
+		Max:               40, // a guest places far fewer orders than it refreshes a menu
+		Window:            time.Minute,
 		Prefix:            "rl:guestorder",
 		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
@@ -272,6 +273,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		RequireMarkServed:   identityMod.RequirePerm(auth.PermMarkServed),
 		RequireCancel:       identityMod.RequirePerm(auth.PermCancelOrders),
 		RequireManageTables: identityMod.RequirePerm(auth.PermManageTables),
+		RequireViewReports:  identityMod.RequirePerm(auth.PermViewReports),
 		GuestLimiter:        orderGuestLimiter.Middleware(),
 	})
 	if err := orderMod.Init(ctx); err != nil {
@@ -284,8 +286,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// token resolver yields the table's area too (via a one-row lookup on the pool) so call.created
 	// can route to the waiters covering that area.
 	callGuestLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
-		Max:    20, // the 2-min throttle is the real guard; this stops token-scan abuse
-		Window: time.Minute,
+		Max:               20, // the 2-min throttle is the real guard; this stops token-scan abuse
+		Window:            time.Minute,
 		Prefix:            "rl:guestcall",
 		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
@@ -338,11 +340,13 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Log:            log,
 		Provider:       registry,
 		Orders:         paymentOrders{svc: orderMod.Service},
+		GuestOrders:    paymentGuestOrders{svc: orderMod.Service},
 		Raw:            mongoRawCapture{mc: mc, log: log},
 		Principal:      menuPrincipal,
 		Auth:           identityMod.Authenticator(),
 		RequireCollect: identityMod.RequirePerm(auth.PermCollectPayments),
 		RequireRefund:  identityMod.RequirePerm(auth.PermIssueRefunds),
+		GuestLimiter:   orderGuestLimiter.Middleware(),
 		RequireActive:  requireActiveBusiness,
 	})
 	if err := paymentMod.Init(ctx); err != nil {
@@ -374,12 +378,12 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// with the available→payout ledger move in the same tx as the status flip and a verify-before-
 	// retry worker pass. The available balance is read from the ledger (a pure view).
 	payoutMod := payout.New(payout.Deps{
-		Pool:         pg.Pool(),
-		RU:           ru,
-		Log:          log,
-		Provider:     registry,
-		Balances:     ledger.NewReader(pg.Pool()),
-		Banks:        payout.StaticBanks{},
+		Pool:          pg.Pool(),
+		RU:            ru,
+		Log:           log,
+		Provider:      registry,
+		Balances:      ledger.NewReader(pg.Pool()),
+		Banks:         payout.StaticBanks{},
 		Principal:     menuPrincipal,
 		Auth:          identityMod.Authenticator(),
 		RequireOwner:  identityMod.RequireOwner(),
@@ -395,8 +399,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// scan analytics, plus a PUBLIC scan hit when a guest opens a table QR. The QR short-link points
 	// at the guest base host configured for this env.
 	scanLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
-		Max:    60, // a guest opening a QR; generous, just stops token-scan abuse
-		Window: time.Minute,
+		Max:               60, // a guest opening a QR; generous, just stops token-scan abuse
+		Window:            time.Minute,
 		Prefix:            "rl:scan",
 		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
@@ -438,6 +442,22 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	}
 	aisnapMod.Register(v1)
 
+	// Uploads (FLAG-14): presigned-upload endpoint that mints a target + ref for AI-Snap photos and
+	// menu/item images. Storage is the global registry selection (mock in dev, S3/R2/GCS in prod);
+	// bytes go straight to storage, never through the API. Owner + edit-menus gated, like AI-Snap.
+	uploadMod := upload.New(upload.Deps{
+		RU:          ru,
+		Log:         log,
+		Storage:     registry,
+		Principal:   menuPrincipal,
+		Auth:        identityMod.Authenticator(),
+		RequireEdit: identityMod.RequirePerm(auth.PermEditMenus),
+	})
+	if err := uploadMod.Init(); err != nil {
+		return nil, err
+	}
+	uploadMod.Register(v1)
+
 	// Reports (RFC §10i): owner read-only roll-ups over orders/payments/calls, windowed by a range
 	// (?range=today|7d|30d|90d|mtd or ?from=&to=&branch=). Owner + view-reports gated. Finance
 	// figures that must tie to the money invariant read the ledger; these are operational views.
@@ -464,23 +484,23 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		return nil, err
 	}
 	adminLoginLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
-		Max:    cfg.RateLimitMax,
-		Window: cfg.RateLimitWindow,
+		Max:               cfg.RateLimitMax,
+		Window:            cfg.RateLimitWindow,
 		Prefix:            "rl:admin-login",
 		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
 	adminMod := admin.New(admin.Deps{
-		Pool:      pg.Pool(),
-		RU:        ru,
-		Log:       log,
-		Issuer:    issuer,
-		Tokens:    adminTokens{issuer: issuer},
-		OTP:       otpStore,
-		Sender:    adminSender{reg: registry, log: log},
-		Providers: registry,
-		Flags:     adminFlags{cfg: cfgStore},
-		Money:     adminMoneyOps{payment: paymentMod, payout: payoutMod.Service},
-		Audit:     auditLog,
+		Pool:           pg.Pool(),
+		RU:             ru,
+		Log:            log,
+		Issuer:         issuer,
+		Tokens:         adminTokens{issuer: issuer},
+		OTP:            otpStore,
+		Sender:         adminSender{reg: registry, log: log},
+		Providers:      registry,
+		Flags:          adminFlags{cfg: cfgStore},
+		Money:          adminMoneyOps{payment: paymentMod, payout: payoutMod.Service},
+		Audit:          auditLog,
 		BootstrapEmail: cfg.AdminBootstrapEmail,
 		BootstrapName:  cfg.AdminBootstrapName,
 		LoginLimiter:   adminLoginLimiter.Middleware(),
@@ -532,6 +552,7 @@ func buildProviders(cfgStore *configstore.Store, cfg config.Config, log *slog.Lo
 	reg.RegisterEmail("mock", providers.NewMockEmail(log))
 	reg.RegisterPayment("mock", providers.NewMockPayment(log))
 	reg.RegisterVision("mock", providers.NewMockVision(log))
+	reg.RegisterStorage("mock", providers.NewMockStorage(log))
 	// real email via Resend when a key is present (the seeded default email provider is "resend").
 	if cfg.Mail.Enabled() {
 		reg.RegisterEmail("resend", providers.NewResendEmailer(cfg.Mail.ResendAPIKey, cfg.Mail.From, log))
@@ -698,6 +719,21 @@ type paymentOrders struct{ svc order.Service }
 
 func (p paymentOrders) Lookup(ctx context.Context, businessID, orderID uuid.UUID) (payment.OrderInfo, bool, error) {
 	info, found, err := p.svc.LookupForPayment(ctx, businessID, orderID)
+	if err != nil || !found {
+		return payment.OrderInfo{}, found, err
+	}
+	return payment.OrderInfo{
+		ID: info.ID, BusinessID: info.BusinessID, BranchID: info.BranchID,
+		TotalMinor: info.TotalMinor, Currency: info.Currency, PaymentState: info.PaymentState,
+	}, true, nil
+}
+
+// paymentGuestOrders adapts order.Service.ResolveGuestOrder to payment.GuestOrderLookup (FLAG-23):
+// a guest's (tableToken, ref) → the same OrderInfo, guarded to the token's business + table.
+type paymentGuestOrders struct{ svc order.Service }
+
+func (p paymentGuestOrders) ResolveGuestOrder(ctx context.Context, token, ref string) (payment.OrderInfo, bool, error) {
+	info, found, err := p.svc.ResolveGuestOrder(ctx, token, ref)
 	if err != nil || !found {
 		return payment.OrderInfo{}, found, err
 	}

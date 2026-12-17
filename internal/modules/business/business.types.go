@@ -23,6 +23,7 @@ type (
 type ProfileInput struct {
 	Name     string  `json:"name"`
 	Type     *string `json:"type"`
+	Cuisine  *string `json:"cuisine"` // FLAG-09: restaurant cuisine captured at onboarding
 	Timezone string  `json:"timezone"`
 }
 
@@ -56,6 +57,7 @@ type BusinessView struct {
 	Name      string    `json:"name"`
 	Slug      string    `json:"slug"`
 	Type      *string   `json:"type"`
+	Cuisine   *string   `json:"cuisine"`
 	Status    string    `json:"status"`
 	Timezone  string    `json:"timezone"`
 	Currency  string    `json:"currency"`
@@ -100,8 +102,8 @@ type SettingsView struct {
 
 func toBusinessView(b BusinessRow) BusinessView {
 	return BusinessView{
-		ID: b.ID.String(), Name: b.Name, Slug: b.Slug, Type: b.Type, Status: b.Status,
-		Timezone: b.Timezone, Currency: b.Currency, CreatedAt: b.CreatedAt,
+		ID: b.ID.String(), Name: b.Name, Slug: b.Slug, Type: b.Type, Cuisine: b.Cuisine,
+		Status: b.Status, Timezone: b.Timezone, Currency: b.Currency, CreatedAt: b.CreatedAt,
 	}
 }
 

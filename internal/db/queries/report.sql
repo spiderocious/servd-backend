@@ -63,3 +63,59 @@ FROM calls
 WHERE business_id = sqlc.arg(business_id)
   AND (sqlc.narg(branch_id)::uuid IS NULL OR branch_id = sqlc.narg(branch_id))
   AND created_at >= sqlc.arg(from_ts) AND created_at < sqlc.arg(to_ts);
+
+-- name: ReportSalesByItem :many
+-- Per-item sales breakdown (FLAG-21: top/lowest-selling items). Groups paid orders' lines by the
+-- item, using the name SNAPSHOT (so a renamed/deleted item still reads correctly). qty is units
+-- sold; gross is the summed line totals (minor units). Ordered best-selling first by revenue; the
+-- caller slices the head for "top" and the tail for "lowest". Scoped via the parent order so branch
+-- + window + paid-state all live on orders, matching the other roll-ups.
+SELECT
+    ol.item_id                                   AS item_id,
+    ol.item_name_snapshot                        AS item_name,
+    coalesce(sum(ol.qty), 0)::bigint             AS qty,
+    count(DISTINCT ol.order_id)                  AS orders,
+    coalesce(sum(ol.line_total_minor), 0)::bigint AS gross_minor
+FROM order_lines ol
+JOIN orders o ON o.id = ol.order_id
+WHERE o.business_id = sqlc.arg(business_id)
+  AND (sqlc.narg(branch_id)::uuid IS NULL OR o.branch_id = sqlc.narg(branch_id))
+  AND o.payment_state = 'paid'
+  AND o.placed_at >= sqlc.arg(from_ts) AND o.placed_at < sqlc.arg(to_ts)
+GROUP BY ol.item_id, ol.item_name_snapshot
+ORDER BY gross_minor DESC, qty DESC, item_name;
+
+-- name: ReportWaiterCallsByWaiter :many
+-- Per-waiter call breakdown (FLAG-21). Only calls that were accepted have a waiter; unaccepted calls
+-- have no accepted_by and are excluded here (they still count in the headline ReportWaiterCalls).
+-- avg_response_seconds is per waiter. Ordered by volume handled.
+SELECT
+    c.accepted_by                                                                 AS waiter_id,
+    coalesce(u.name, '')                                                          AS waiter_name,
+    count(*)                                                                      AS calls,
+    count(*) FILTER (WHERE c.status = 'done')                                     AS completed,
+    coalesce(avg(EXTRACT(EPOCH FROM (c.accepted_at - c.created_at))), 0)::float8   AS avg_response_seconds
+FROM calls c
+LEFT JOIN users u ON u.id = c.accepted_by
+WHERE c.business_id = sqlc.arg(business_id)
+  AND (sqlc.narg(branch_id)::uuid IS NULL OR c.branch_id = sqlc.narg(branch_id))
+  AND c.accepted_by IS NOT NULL
+  AND c.created_at >= sqlc.arg(from_ts) AND c.created_at < sqlc.arg(to_ts)
+GROUP BY c.accepted_by, u.name
+ORDER BY calls DESC, waiter_name;
+
+-- name: ReportWaiterCallsByReason :many
+-- Per-reason call breakdown (FLAG-21). reason_id may be NULL (guest didn't pick a reason); those
+-- roll up into one NULL bucket the caller labels "Unspecified".
+SELECT
+    c.reason_id                                   AS reason_id,
+    coalesce(cr.label, '')                        AS reason_label,
+    count(*)                                       AS calls,
+    count(*) FILTER (WHERE c.status = 'done')      AS completed
+FROM calls c
+LEFT JOIN call_reasons cr ON cr.id = c.reason_id
+WHERE c.business_id = sqlc.arg(business_id)
+  AND (sqlc.narg(branch_id)::uuid IS NULL OR c.branch_id = sqlc.narg(branch_id))
+  AND c.created_at >= sqlc.arg(from_ts) AND c.created_at < sqlc.arg(to_ts)
+GROUP BY c.reason_id, cr.label
+ORDER BY calls DESC;

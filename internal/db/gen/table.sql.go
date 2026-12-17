@@ -117,8 +117,38 @@ func (q *Queries) GetActiveTokenForTable(ctx context.Context, tableID uuid.UUID)
 	return i, err
 }
 
+const listTableMenuGroups = `-- name: ListTableMenuGroups :many
+SELECT mgt.menu_group_id
+FROM menu_group_tables mgt
+JOIN menu_groups mg ON mg.id = mgt.menu_group_id
+WHERE mgt.table_id = $1
+ORDER BY mg.z_order, mgt.menu_group_id
+`
+
+// The menu-group ids a table currently shows (FLAG-13), so the owner's "change menu groups" editor
+// can pre-fill the current selection. Ordered by the group's own z_order for a stable UI.
+func (q *Queries) ListTableMenuGroups(ctx context.Context, tableID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listTableMenuGroups, tableID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var menu_group_id uuid.UUID
+		if err := rows.Scan(&menu_group_id); err != nil {
+			return nil, err
+		}
+		items = append(items, menu_group_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTablesForBusiness = `-- name: ListTablesForBusiness :many
-SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at FROM tables WHERE business_id = $1 ORDER BY label
+SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note FROM tables WHERE business_id = $1 ORDER BY label
 `
 
 func (q *Queries) ListTablesForBusiness(ctx context.Context, businessID uuid.UUID) ([]Table, error) {
@@ -140,6 +170,8 @@ func (q *Queries) ListTablesForBusiness(ctx context.Context, businessID uuid.UUI
 			&i.Status,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Tag,
+			&i.Note,
 		); err != nil {
 			return nil, err
 		}
@@ -179,15 +211,18 @@ const updateTable = `-- name: UpdateTable :one
 
 
 UPDATE tables
-SET label = $1, seats = $2, area_id = $3, updated_at = now()
-WHERE id = $4 AND business_id = $5
-RETURNING id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at
+SET label = $1, seats = $2, area_id = $3,
+    tag = $4, note = $5, updated_at = now()
+WHERE id = $6 AND business_id = $7
+RETURNING id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note
 `
 
 type UpdateTableParams struct {
 	Label      string
 	Seats      int32
 	AreaID     pgtype.UUID
+	Tag        *string
+	Note       *string
 	ID         uuid.UUID
 	BusinessID uuid.UUID
 }
@@ -201,6 +236,8 @@ func (q *Queries) UpdateTable(ctx context.Context, arg UpdateTableParams) (Table
 		arg.Label,
 		arg.Seats,
 		arg.AreaID,
+		arg.Tag,
+		arg.Note,
 		arg.ID,
 		arg.BusinessID,
 	)
@@ -215,6 +252,8 @@ func (q *Queries) UpdateTable(ctx context.Context, arg UpdateTableParams) (Table
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Tag,
+		&i.Note,
 	)
 	return i, err
 }

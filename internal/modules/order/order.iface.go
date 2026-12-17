@@ -22,6 +22,12 @@ type Service interface {
 	// payment state). The payment module depends on this narrow read, never on the order module's
 	// wider surface. ok=false means no such order in this business.
 	LookupForPayment(ctx context.Context, businessID, orderID uuid.UUID) (PaymentLookup, bool, error)
+
+	// ResolveGuestOrder resolves a guest's (tableToken, order ref) to the same payment facts, with the
+	// order guarded to belong to the token's business AND table (FLAG-23). ok=false means a bad token
+	// or an order that isn't this table's. Lets the payment module initiate a guest charge without the
+	// guest holding a businessID/orderID — the guest only ever has their token + ref.
+	ResolveGuestOrder(ctx context.Context, token, ref string) (PaymentLookup, bool, error)
 }
 
 // PaymentLookup is the slice of an order the payment module needs (mirror of payment.OrderInfo
@@ -62,7 +68,8 @@ type Repository interface {
 	GetOrder(ctx context.Context, businessID, orderID uuid.UUID) (db.Order, bool, error)
 	GetOrderByRef(ctx context.Context, ref string) (db.Order, bool, error)
 	ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]db.OrderLine, error)
-	ListOrdersForBranch(ctx context.Context, businessID, branchID uuid.UUID, status *string, limit int32) ([]db.Order, error)
+	ListOrdersForBranch(ctx context.Context, businessID, branchID uuid.UUID, status *string, from, to *time.Time, limit int32) ([]db.Order, error)
+	ListOrdersArchive(ctx context.Context, q ArchiveQuery) ([]db.Order, error)
 	ListOrdersForSession(ctx context.Context, sessionID uuid.UUID) ([]db.Order, error)
 	SetOrderStatus(ctx context.Context, p db.SetOrderStatusParams) (db.Order, error)
 	BumpPrepTarget(ctx context.Context, businessID, orderID uuid.UUID, minutes int32) (db.Order, error)
@@ -124,7 +131,8 @@ type controllerService interface {
 	PlaceOrder(ctx context.Context, token string, req PlaceOrderReq) httpx.ServiceResult[OrderView]
 	TrackOrder(ctx context.Context, ref string) httpx.ServiceResult[OrderTrackView]
 	GetOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
-	ListOrders(ctx context.Context, businessID, branchID uuid.UUID, status string) httpx.ServiceResult[[]OrderView]
+	ListOrders(ctx context.Context, businessID, branchID uuid.UUID, status string, from, to *time.Time) httpx.ServiceResult[[]OrderView]
+	ArchiveOrders(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, status string, from, to *time.Time, cursor string, limit int32) httpx.ServiceResult[ArchiveView]
 	ServeOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
 	VoidOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
 	BumpPrep(ctx context.Context, businessID, orderID uuid.UUID, addMinutes int32) httpx.ServiceResult[OrderView]

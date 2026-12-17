@@ -108,6 +108,15 @@ func (f *fakeRepo) FindUserByEmailAnyBusiness(ctx context.Context, email string)
 	}
 	return f.users[id], true, nil
 }
+func (f *fakeRepo) ListUsers(ctx context.Context, businessID uuid.UUID) ([]UserRow, error) {
+	out := []UserRow{}
+	for _, u := range f.users {
+		if u.BusinessID == businessID {
+			out = append(out, u)
+		}
+	}
+	return out, nil
+}
 func (f *fakeRepo) GetRolePerms(ctx context.Context, businessID, roleID uuid.UUID) ([]string, error) {
 	return f.roles[roleID].Permissions, nil
 }
@@ -185,9 +194,13 @@ func (f *fakeRepo) GetRole(ctx context.Context, businessID, roleID uuid.UUID) (R
 	}
 	return r, true, nil
 }
-func (f *fakeRepo) UpdateRolePermissions(ctx context.Context, businessID, roleID uuid.UUID, perms []string) (RoleRow, error) {
+func (f *fakeRepo) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, name string, perms []string, branchOnly bool) (RoleRow, error) {
 	r := f.roles[roleID]
 	r.Permissions = perms
+	r.BranchOnly = branchOnly
+	if name != "" { // mirrors the SQL NULLIF: a blank name leaves the stored one untouched
+		r.Name = name
+	}
 	f.roles[roleID] = r
 	return r, nil
 }
@@ -439,6 +452,205 @@ func TestRoles_CapAndCatalogueSanitize(t *testing.T) {
 	r2 := svc.CreateRole(context.Background(), biz, RoleInput{Name: "Chef", Permissions: []string{auth.PermSoldOut}})
 	if r2.IsOk() || r2.Failure().Code.Identity != CodeRoleLimit.Identity {
 		t.Fatalf("want role-limit, got %+v", r2.Failure())
+	}
+}
+
+// TestUpdateRole_RenamesAndRepermissions is the FLAG-20 regression: PATCH /owner/roles/:id used to
+// bind name/branchOnly from the body and silently drop them, saving only permissions. The whole
+// RoleInput must now take effect, and a blank name must leave the stored name alone.
+func TestUpdateRole_RenamesAndRepermissions(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+
+	// rename + re-permission + flip branchOnly all at once
+	res := svc.UpdateRole(context.Background(), biz, roleID, RoleInput{
+		Name: "Head Waiter", Permissions: []string{auth.PermTakeOrders, auth.PermSoldOut}, BranchOnly: true,
+	})
+	if !res.IsOk() {
+		t.Fatalf("update role: %s", res.Failure().Code.Identity)
+	}
+	if got := res.Value(); got.Name != "Head Waiter" || !got.BranchOnly || len(got.Permissions) != 2 {
+		t.Fatalf("name/branchOnly/perms not all applied: %+v", got)
+	}
+
+	// a permissions-only update (blank name) must NOT blank the stored name
+	res2 := svc.UpdateRole(context.Background(), biz, roleID, RoleInput{
+		Name: "", Permissions: []string{auth.PermTakeOrders}, BranchOnly: false,
+	})
+	if !res2.IsOk() {
+		t.Fatalf("perms-only update: %s", res2.Failure().Code.Identity)
+	}
+	if res2.Value().Name != "Head Waiter" {
+		t.Fatalf("blank name should preserve stored name, got %q", res2.Value().Name)
+	}
+	if res2.Value().BranchOnly {
+		t.Fatalf("branchOnly should be back to false")
+	}
+}
+
+// TestUpdateRole_OwnerImmutable keeps the owner role uneditable through the new full-update path.
+func TestUpdateRole_OwnerImmutable(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz := uuid.New()
+	ownerRole, _ := repo.CreateRole(context.Background(), biz, "Owner", "owner", nil, false)
+	res := svc.UpdateRole(context.Background(), biz, ownerRole.ID, RoleInput{Name: "Hacked"})
+	if res.IsOk() || res.Failure().Code.Identity != CodeRoleLimit.Identity {
+		t.Fatalf("owner role must be immutable, got %+v", res)
+	}
+}
+
+// ======================= staff creation (FLAG-01) =======================
+
+// seedBizWithRole creates a business owner (via signup) plus one custom "Waiter" role, returning the
+// businessID and the custom role id — the state the owner is in when they open the staff-invite
+// screen.
+func seedBizWithRole(t *testing.T, svc *service, repo *fakeRepo) (uuid.UUID, uuid.UUID) {
+	t.Helper()
+	r := svc.Signup(context.Background(), SignupInputWithCode{
+		SignupInput: SignupInput{BusinessName: "Jollof Palace", OwnerName: "Ada", Email: "owner@shop.com"},
+		Code:        "111111",
+	})
+	if !r.IsOk() {
+		t.Fatalf("seed signup failed: %s", r.Failure().Code.Identity)
+	}
+	bizID := uuid.MustParse(r.Value().User.BusinessID)
+	rr := svc.CreateRole(context.Background(), bizID, RoleInput{Name: "Waiter", Permissions: []string{auth.PermTakeOrders}})
+	if !rr.IsOk() {
+		t.Fatalf("seed role failed: %s", rr.Failure().Code.Identity)
+	}
+	return bizID, uuid.MustParse(rr.Value().ID)
+}
+
+func TestCreateStaff_HappyPath(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+
+	res := svc.CreateStaff(context.Background(), biz, StaffInput{
+		Name: "Bola", Email: "bola@shop.com", RoleID: roleID.String(),
+	})
+	if !res.IsOk() {
+		t.Fatalf("create staff failed: %s / %s", res.Failure().Code.Identity, res.Failure().Diagnostic)
+	}
+	if res.SuccessCode().Identity != CodeStaffSaved.Identity {
+		t.Fatalf("want %s, got %s", CodeStaffSaved.Identity, res.SuccessCode().Identity)
+	}
+	v := res.Value()
+	if v.Email == nil || *v.Email != "bola@shop.com" || v.RoleID == nil || *v.RoleID != roleID.String() {
+		t.Fatalf("staff view wrong: %+v", v)
+	}
+	// the staff holds the role's permission set, not the owner's all-perms
+	if len(v.Permissions) != 1 || v.Permissions[0] != auth.PermTakeOrders {
+		t.Fatalf("staff should hold the role perms, got %v", v.Permissions)
+	}
+	// a staff.created event must be enqueued (the worker turns it into the invite email)
+	var sawStaff bool
+	for _, e := range repo.events {
+		if e == EventStaffCreated {
+			sawStaff = true
+		}
+	}
+	if !sawStaff {
+		t.Fatalf("expected a %s event, got %v", EventStaffCreated, repo.events)
+	}
+}
+
+func TestCreateStaff_RejectsDuplicateEmail(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+	// owner@shop.com already exists from the seed signup
+	res := svc.CreateStaff(context.Background(), biz, StaffInput{Name: "Dupe", Email: "owner@shop.com", RoleID: roleID.String()})
+	if res.IsOk() || res.Failure().Code.Identity != CodeEmailTaken.Identity {
+		t.Fatalf("want email-taken, got %+v", res.Failure())
+	}
+}
+
+func TestCreateStaff_RejectsUnknownRole(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, _ := seedBizWithRole(t, svc, repo)
+	res := svc.CreateStaff(context.Background(), biz, StaffInput{Name: "X", Email: "x@shop.com", RoleID: uuid.New().String()})
+	if res.IsOk() || res.Failure().Code.Identity != CodeRoleNotFound.Identity {
+		t.Fatalf("want role-not-found, got %+v", res.Failure())
+	}
+}
+
+func TestCreateStaff_RejectsOwnerRole(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, _ := seedBizWithRole(t, svc, repo)
+	// find the owner role that signup created
+	var ownerRoleID uuid.UUID
+	for id, r := range repo.roles {
+		if r.BusinessID == biz && r.Kind == "owner" {
+			ownerRoleID = id
+		}
+	}
+	if ownerRoleID == uuid.Nil {
+		t.Fatal("precondition: no owner role found")
+	}
+	res := svc.CreateStaff(context.Background(), biz, StaffInput{Name: "Sneaky", Email: "sneaky@shop.com", RoleID: ownerRoleID.String()})
+	if res.IsOk() || res.Failure().Code.Identity != CodeCannotAssignOwner.Identity {
+		t.Fatalf("want cannot-assign-owner, got %+v", res.Failure())
+	}
+}
+
+func TestCreateStaff_ValidationErrors(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+	for _, tc := range []struct {
+		name string
+		in   StaffInput
+	}{
+		{"blank name", StaffInput{Name: " ", Email: "a@b.com", RoleID: roleID.String()}},
+		{"bad email", StaffInput{Name: "A", Email: "not-an-email", RoleID: roleID.String()}},
+		{"bad roleId", StaffInput{Name: "A", Email: "a@b.com", RoleID: "not-a-uuid"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := svc.CreateStaff(context.Background(), biz, tc.in)
+			if res.IsOk() || res.Failure().Code.Identity != CodeValidation.Identity {
+				t.Fatalf("want validation, got %+v", res.Failure())
+			}
+		})
+	}
+}
+
+// TestCreatedStaffCanLogIn proves the "no separate acceptance flow" design: a just-created staff
+// member signs in through the same OTP-by-email path as the owner, as aud=staff.
+func TestCreatedStaffCanLogIn(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+	if r := svc.CreateStaff(context.Background(), biz, StaffInput{Name: "Bola", Email: "bola@shop.com", RoleID: roleID.String()}); !r.IsOk() {
+		t.Fatalf("create staff: %s", r.Failure().Code.Identity)
+	}
+	login := svc.Login(context.Background(), LoginInput{Email: "bola@shop.com", Code: "111111"})
+	if !login.IsOk() {
+		t.Fatalf("created staff should be able to log in by OTP: %s", login.Failure().Code.Identity)
+	}
+	if login.Value().Tokens.Access == "" {
+		t.Fatal("expected a token pair for the staff login")
+	}
+}
+
+func TestListStaff_ExcludesOwner(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+	if r := svc.CreateStaff(context.Background(), biz, StaffInput{Name: "Bola", Email: "bola@shop.com", RoleID: roleID.String()}); !r.IsOk() {
+		t.Fatalf("create staff: %s", r.Failure().Code.Identity)
+	}
+	res := svc.ListStaff(context.Background(), biz)
+	if !res.IsOk() {
+		t.Fatalf("list staff: %s", res.Failure().Code.Identity)
+	}
+	list := res.Value()
+	if len(list) != 1 || list[0].Email == nil || *list[0].Email != "bola@shop.com" {
+		t.Fatalf("roster should be the one staff member (owner excluded), got %+v", list)
 	}
 }
 

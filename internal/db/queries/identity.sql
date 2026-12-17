@@ -14,6 +14,17 @@ SELECT * FROM roles WHERE business_id = $1 ORDER BY kind, name;
 -- name: UpdateRolePermissions :one
 UPDATE roles SET permissions = $3 WHERE id = $1 AND business_id = $2 RETURNING *;
 
+-- name: UpdateRole :one
+-- Full role update (FLAG-20): permissions AND name/branch_only. name is only applied when non-empty
+-- (NULLIF), so a caller that sends just permissions doesn't blank the name. The owner role is guarded
+-- in the service, not here.
+UPDATE roles
+SET permissions = sqlc.arg(permissions),
+    name = COALESCE(NULLIF(sqlc.arg(name)::text, ''), name),
+    branch_only = sqlc.arg(branch_only)
+WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
+RETURNING *;
+
 -- name: DeleteRole :exec
 DELETE FROM roles WHERE id = $1 AND business_id = $2 AND kind = 'custom';
 

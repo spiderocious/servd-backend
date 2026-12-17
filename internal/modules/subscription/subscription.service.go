@@ -82,7 +82,10 @@ func (s *service) load(ctx context.Context, businessID uuid.UUID) (db.Subscripti
 // ============================ change plan ============================
 
 // ChangePlan switches plan/cycle. A card must be on file (the first real charge recurs on it), and
-// the subscription must not be cancelled. The new price applies from the next period.
+// the subscription must not be hard-cancelled. The new price applies from the next period. If the
+// subscription had a cancellation scheduled for period end (cancel_at_period_end), choosing a new
+// plan clears it (FLAG-18) — picking a plan is an unambiguous "keep it", and there is no separate
+// uncancel endpoint, so otherwise the owner would be stuck on the new plan still set to cancel.
 func (s *service) ChangePlan(ctx context.Context, businessID uuid.UUID, req ChangePlanReq) httpx.ServiceResult[BillingView] {
 	cycle := strings.TrimSpace(req.Cycle)
 	if !validCycle(cycle) {
@@ -153,6 +156,34 @@ func (s *service) SetCard(ctx context.Context, businessID uuid.UUID, req SetCard
 	}
 	plan, _, _ := s.repo.GetPlan(ctx, updated.PlanID)
 	return httpx.Ok(toBillingView(updated, plan), CodeCardAuthSet)
+}
+
+// InitiateCardSetup opens a hosted add-card session (FLAG-02). The owner subscription checkout needs
+// a card ON FILE for recurring renewal, not a one-time hosted charge — so the frontend launches the
+// returned hostedUrl, the owner enters their card on the provider's own tokenizing page (raw PAN/CVV
+// never touch the frontend or backend), and the provider yields a reusable auth token that is then
+// stored via SetCard (synchronously here for the dev mock; via a card-setup webhook for real PSPs).
+func (s *service) InitiateCardSetup(ctx context.Context, businessID uuid.UUID, email string) httpx.ServiceResult[CardSetupView] {
+	if _, _, found, err := s.load(ctx, businessID); err != nil {
+		return httpx.Err[CardSetupView](httpx.NewFailure(CodePersist).WithDiagnostic("load subscription: " + err.Error()))
+	} else if !found {
+		return httpx.Err[CardSetupView](httpx.NewFailure(CodeSubNotFound))
+	}
+	prov, err := s.provider.Payment(ctx)
+	if err != nil {
+		return httpx.Err[CardSetupView](httpx.NewFailure(CodeProviderDown).WithDiagnostic("select provider: " + err.Error()))
+	}
+	ref := "setup-" + businessID.String() + "-" + s.now().UTC().Format("20060102150405")
+	res, err := prov.CreateCardSetup(ctx, providers.CardSetupReq{
+		Reference: ref, Email: strings.TrimSpace(email),
+		Metadata: map[string]string{"businessId": businessID.String()},
+	})
+	if err != nil {
+		return httpx.Err[CardSetupView](httpx.NewFailure(CodeProviderDown).WithDiagnostic("card setup: " + err.Error()))
+	}
+	return httpx.Ok(CardSetupView{
+		HostedURL: res.HostedURL, Reference: res.Reference, AuthRef: res.AuthRef,
+	}, CodeCardSetupInitiated)
 }
 
 // ============================ cancel ============================
