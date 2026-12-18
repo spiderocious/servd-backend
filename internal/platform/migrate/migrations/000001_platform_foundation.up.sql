@@ -64,9 +64,12 @@ CREATE TABLE config_entries (
 CREATE INDEX idx_config_key ON config_entries (key);
 
 -- Seed the one provider-selection row the registry reads (global scope, 1g.ii).
--- Everything starts on the mock so the platform boots + demos without a vendor.
+-- Payment/vision start on the mock so the platform boots + demos without those vendors; email and
+-- OTP default to the real email sender (Resend) since login depends on a code actually arriving.
+-- (On a fresh DB this is the starting state; existing DBs are promoted from the old "mock" OTP seed
+-- by migration 000014.)
 INSERT INTO config_entries (scope, scope_id, key, value) VALUES
     ('global', NULL, 'provider.payment', '"mock"'::jsonb),
-    ('global', NULL, 'provider.otp',     '"mock"'::jsonb),
+    ('global', NULL, 'provider.otp',     '"email"'::jsonb),
     ('global', NULL, 'provider.email',   '"resend"'::jsonb),
     ('global', NULL, 'provider.vision',  '"mock"'::jsonb);

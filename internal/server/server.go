@@ -557,8 +557,14 @@ func buildProviders(cfgStore *configstore.Store, cfg config.Config, log *slog.Lo
 	reg.RegisterVision("mock", providers.NewMockVision(log))
 	reg.RegisterStorage("mock", providers.NewMockStorage(log))
 	// real email via Resend when a key is present (the seeded default email provider is "resend").
+	// The same emailer also backs the "email" OTP sender, so a login/signup code is delivered as a
+	// real email rather than only logged by the mock. Selecting provider.otp="email" activates it.
+	// (Without a mail key we can't send mail at all, so the OTP sender falls back to the mock, which
+	// logs the code — the only option in that degraded state.)
 	if cfg.Mail.Enabled() {
-		reg.RegisterEmail("resend", providers.NewResendEmailer(cfg.Mail.ResendAPIKey, cfg.Mail.From, log))
+		emailer := providers.NewResendEmailer(cfg.Mail.ResendAPIKey, cfg.Mail.From, log)
+		reg.RegisterEmail("resend", emailer)
+		reg.RegisterOtp("email", providers.NewEmailOtpSender(emailer, log))
 	}
 	return reg
 }
