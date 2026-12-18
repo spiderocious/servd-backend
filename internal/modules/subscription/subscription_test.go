@@ -212,9 +212,14 @@ func TestListPlans(t *testing.T) {
 	if len(res.Value()) != 2 {
 		t.Fatalf("want 2 plans, got %d", len(res.Value()))
 	}
-	// prices decoded from jsonb
-	if res.Value()[0].Prices["monthly"] != 500000 {
-		t.Fatalf("starter monthly price = %d", res.Value()[0].Prices["monthly"])
+	// prices decoded from jsonb, now as Money objects (FLAG-08): {amount, currency, currencyCode}
+	// per cycle, not a bare minor-unit int.
+	monthly := res.Value()[0].Prices["monthly"]
+	if monthly.Amount() != 500000 {
+		t.Fatalf("starter monthly price = %d, want 500000", monthly.Amount())
+	}
+	if string(monthly.Currency()) != res.Value()[0].Currency {
+		t.Fatalf("price currency %q should match the plan currency %q", monthly.Currency(), res.Value()[0].Currency)
 	}
 }
 

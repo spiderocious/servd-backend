@@ -68,13 +68,13 @@ type PauseReq struct {
 // PlanView is one plan in the catalogue (RFC §3f.iv). prices/limits/features are decoded from the
 // plan's jsonb so the frontend reads typed fields, not raw JSON.
 type PlanView struct {
-	ID       string           `json:"id"`
-	Code     string           `json:"code"`
-	Name     string           `json:"name"`
-	Currency string           `json:"currency"`
-	Prices   map[string]int64 `json:"prices"` // cycle -> minor units
-	Limits   map[string]int64 `json:"limits"` // -1 = unlimited
-	Features map[string]bool  `json:"features"`
+	ID       string                 `json:"id"`
+	Code     string                 `json:"code"`
+	Name     string                 `json:"name"`
+	Currency string                 `json:"currency"`
+	Prices   map[string]money.Money `json:"prices"` // cycle -> Money (FLAG-08: {amount,currency,currencyCode}, not a bare minor-unit int)
+	Limits   map[string]int64       `json:"limits"` // -1 = unlimited
+	Features map[string]bool        `json:"features"`
 }
 
 // BillingView is the owner's billing summary (RFC §3f.iii): the current plan + subscription state.
@@ -142,10 +142,24 @@ func toPlanView(p db.Plan) PlanView {
 		Code:     p.Code,
 		Name:     p.Name,
 		Currency: p.Currency,
-		Prices:   decodeInt64Map(p.Prices),
+		Prices:   decodeMoneyMap(p.Prices, p.Currency),
 		Limits:   decodeInt64Map(p.Limits),
 		Features: decodeBoolMap(p.Features),
 	}
+}
+
+// decodeMoneyMap decodes the plan's prices jsonb ({cycle -> minor units}) into a map of Money values
+// in the plan's currency (FLAG-08). The stored shape stays a bare minor-unit map — only the wire
+// shape is lifted to the standard {amount,currency,currencyCode} Money object every other price in
+// the API uses, so a client can run plan prices through the same parseMoney() as everything else.
+func decodeMoneyMap(s, currency string) map[string]money.Money {
+	raw := decodeInt64Map(s)
+	out := make(map[string]money.Money, len(raw))
+	cur := money.Currency(currency)
+	for cycle, minor := range raw {
+		out[cycle] = money.New(minor, cur)
+	}
+	return out
 }
 
 // priceForCycle reads the plan's price for a cycle; 0 if the cycle isn't priced.

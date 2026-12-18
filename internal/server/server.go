@@ -516,7 +516,10 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// the api process only subscribes. Guest streams (table/order scoped) are opened on the guest
 	// routes in later phases. ---
 	hub := sse.NewHub(rc.Raw(), log)
-	v1.GET("/stream", identityMod.Authenticator(), func(c *gin.Context) {
+	// StreamAuthenticator (not the plain Authenticator) so a browser's native EventSource — which
+	// can't set an Authorization header — can authenticate via ?token=<access> on the URL (FLAG-07).
+	// A header still wins when present.
+	v1.GET("/stream", identityMod.StreamAuthenticator(), func(c *gin.Context) {
 		p, ok := identity.CurrentPrincipal(c)
 		if !ok {
 			ru.FailCode(c, codes.Unauthorized)

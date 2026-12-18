@@ -343,6 +343,74 @@ func TestSignup_HappyPath(t *testing.T) {
 	}
 }
 
+// TestSignup_SeedsBuiltinRoles is the FLAG-25 regression: signup used to seed only the immutable
+// Owner role, so POST /owner/roles could only ever make kind:"custom" and the Staff/Roles UI had no
+// built-in presets to show. Signup must now seed Owner + the four built-ins (Manager/Cashier/
+// Kitchen/Waiter), the built-ins must be kind:"builtin" (not counted against the custom cap, not
+// editable), and their permission sets must match the frontend's SEED_ROLES spec.
+func TestSignup_SeedsBuiltinRoles(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	su := svc.Signup(context.Background(), SignupInputWithCode{
+		SignupInput: SignupInput{BusinessName: "Jollof Palace", OwnerName: "Ada", Email: "ada@shop.com"},
+		Code:        "111111",
+	})
+	if !su.IsOk() {
+		t.Fatalf("signup: %s", su.Failure().Code.Identity)
+	}
+	biz := uuid.MustParse(su.Value().User.BusinessID)
+
+	roles := svc.ListRoles(context.Background(), biz)
+	if !roles.IsOk() {
+		t.Fatalf("list roles: %s", roles.Failure().Code.Identity)
+	}
+	byName := map[string]RoleView{}
+	var owners, builtins int
+	for _, r := range roles.Value() {
+		byName[r.Name] = r
+		switch r.Kind {
+		case "owner":
+			owners++
+		case "builtin":
+			builtins++
+		}
+	}
+	if owners != 1 || builtins != 4 {
+		t.Fatalf("want 1 owner + 4 builtins, got %d owner / %d builtin (all: %+v)", owners, builtins, roles.Value())
+	}
+	// spot-check the spec: Manager has 13 perms (all but manage-branches), Kitchen is branch-only
+	// with exactly mark-served + sold-out, matching team-data.ts's SEED_ROLES.
+	mgr, ok := byName["Manager"]
+	if !ok || mgr.Kind != "builtin" {
+		t.Fatalf("Manager built-in missing/wrong kind: %+v", mgr)
+	}
+	if len(mgr.Permissions) != len(auth.AllPerms)-1 || auth.HasPerm(mgr.Permissions, auth.PermManageBranches) {
+		t.Fatalf("Manager should hold every perm except manage-branches, got %v", mgr.Permissions)
+	}
+	kit, ok := byName["Kitchen"]
+	if !ok || !kit.BranchOnly || len(kit.Permissions) != 2 ||
+		!auth.HasPerm(kit.Permissions, auth.PermMarkServed) || !auth.HasPerm(kit.Permissions, auth.PermSoldOut) {
+		t.Fatalf("Kitchen should be branch-only with mark-served+sold-out, got %+v", kit)
+	}
+
+	// built-ins must NOT count against the custom-role cap: with a flat cap of 20 and 4 built-ins
+	// already present, creating customs is still bounded by 20 customs, and the count query is
+	// kind='custom' only.
+	n, err := repo.CountCustomRoles(context.Background(), biz)
+	if err != nil {
+		t.Fatalf("count custom: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("built-ins must not count as custom roles, got %d", n)
+	}
+
+	// a built-in is immutable (the "can't be changed" badge) — UpdateRole must reject it.
+	upd := svc.UpdateRole(context.Background(), biz, uuid.MustParse(kit.ID), RoleInput{Name: "Hacked", Permissions: []string{auth.PermEditMenus}})
+	if upd.IsOk() || upd.Failure().Code.Identity != CodeRoleLimit.Identity {
+		t.Fatalf("built-in role must be immutable, got %+v", upd)
+	}
+}
+
 func TestSignup_EmailTaken(t *testing.T) {
 	repo := newFakeRepo()
 	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})

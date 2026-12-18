@@ -71,6 +71,50 @@ func (m *Module) Authenticator() gin.HandlerFunc {
 	}
 }
 
+// StreamAuthenticator is Authenticator for the SSE endpoint (FLAG-07). The browser's native
+// EventSource can only open a plain URL — it cannot set an Authorization header — so this variant
+// also accepts the access token from a `?token=` query param as a fallback to the header. It is
+// deliberately NOT the default Authenticator: a token in a URL can land in access logs and
+// Referer headers, a tradeoff only worth making for SSE, where EventSource leaves no alternative.
+// A header, when present, still wins. Everything else (admin-audience rejection, the principal it
+// attaches, the 401 shape) is identical to Authenticator.
+func (m *Module) StreamAuthenticator() gin.HandlerFunc {
+	ru := m.ru
+	issuer := m.issuer
+	return func(c *gin.Context) {
+		raw := bearer(c)
+		if raw == "" {
+			raw = strings.TrimSpace(c.Query("token"))
+		}
+		if raw == "" {
+			ru.FailCode(c, codes.Unauthorized)
+			c.Abort()
+			return
+		}
+		claims, err := issuer.Verify(raw)
+		if err != nil {
+			ru.FailCode(c, codes.Unauthorized)
+			c.Abort()
+			return
+		}
+		if claims.Audience == auth.AudAdmin {
+			ru.FailCode(c, codes.Unauthorized)
+			c.Abort()
+			return
+		}
+		c.Set(principalKey, Principal{
+			UserID:      claims.UserID,
+			BusinessID:  claims.BusinessID,
+			RoleID:      claims.RoleID,
+			Perms:       claims.Perms,
+			BranchScope: claims.BranchScope,
+			Audience:    claims.Audience,
+			SessionID:   claims.SessionID,
+		})
+		c.Next()
+	}
+}
+
 // OptionalAuthenticator attaches a Principal when a valid bearer token is present, but never
 // rejects: a missing or invalid token simply means no principal on the context. Used by endpoints
 // that serve both guests and signed-in staff (e.g. /ref/call-reasons), where an authenticated

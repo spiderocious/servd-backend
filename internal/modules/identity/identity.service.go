@@ -147,9 +147,62 @@ func (s *service) verifyOTP(ctx context.Context, addr, code string) *httpx.Failu
 	}
 }
 
+// builtinRole is one of the preset roles every business is seeded with at signup (FLAG-25),
+// alongside the immutable Owner. They carry kind "builtin" (distinct from "owner" and "custom"),
+// so the roles UI can badge them "can't be changed", they don't count against the custom-role cap
+// (CountCustomRoles is kind='custom' only), and they can't be deleted (DeleteRole is kind='custom'
+// only) or edited (UpdateRole rejects kind "builtin", below) — a business that wants a tweaked
+// variant clones one into a custom role instead.
+type builtinRole struct {
+	name       string
+	perms      []string
+	branchOnly bool
+}
+
+// builtinRoles is the preset taxonomy seeded at signup — Manager/Cashier/Kitchen/Waiter. The
+// permission sets mirror the frontend's SEED_ROLES spec (team-data.ts) exactly so the designed UI
+// (role picker, "can't be changed" badges, per-role permission lists) reads the same from real data
+// as it did from the mock. Owner is created separately (it alone is kind "owner"). Built with the
+// auth.Perm* constants so a renamed permission is a compile error here, not a silent drift.
+func builtinRoles() []builtinRole {
+	return []builtinRole{
+		{
+			// Manager: everything except managing branches (owner-only in the seed spec).
+			name: "Manager",
+			perms: []string{
+				auth.PermTakeOrders, auth.PermTableCalls, auth.PermMarkServed, auth.PermEditOrders,
+				auth.PermCancelOrders, auth.PermCollectPayments, auth.PermPrintBills, auth.PermIssueRefunds,
+				auth.PermSoldOut, auth.PermEditMenus, auth.PermManageTables, auth.PermViewReports,
+				auth.PermManageStaff,
+			},
+		},
+		{
+			name: "Cashier",
+			perms: []string{
+				auth.PermCollectPayments, auth.PermPrintBills, auth.PermIssueRefunds,
+				auth.PermMarkServed, auth.PermViewReports,
+			},
+		},
+		{
+			name:       "Kitchen",
+			perms:      []string{auth.PermMarkServed, auth.PermSoldOut},
+			branchOnly: true,
+		},
+		{
+			name: "Waiter",
+			perms: []string{
+				auth.PermTakeOrders, auth.PermTableCalls, auth.PermMarkServed,
+				auth.PermCollectPayments, auth.PermPrintBills, auth.PermSoldOut,
+			},
+			branchOnly: true,
+		},
+	}
+}
+
 // =========================================================================================
-// Signup: provision business + default branch + owner role + owner user, atomically (RFC §5f).
-// OTP for the email must have been verified in the same call (code required in the input).
+// Signup: provision business + default branch + owner role + builtin roles + owner user,
+// atomically (RFC §5f). OTP for the email must have been verified in the same call (code required
+// in the input).
 // =========================================================================================
 
 // SignupInputWithCode carries the signup fields plus the OTP code proving email ownership.
@@ -212,6 +265,14 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 		role, err := r.CreateRole(ctx, b.ID, "Owner", "owner", perms, false)
 		if err != nil {
 			return fmt.Errorf("create role: %w", err)
+		}
+		// Seed the built-in preset roles (FLAG-25) in the same tx as Owner, so a new business starts
+		// with Manager/Cashier/Kitchen/Waiter rather than only Owner — the taxonomy the Staff/Roles
+		// UI (and its "invite staff" role picker) is designed around.
+		for _, br := range builtinRoles() {
+			if _, err := r.CreateRole(ctx, b.ID, br.name, "builtin", sanitizePerms(br.perms), br.branchOnly); err != nil {
+				return fmt.Errorf("create builtin role %q: %w", br.name, err)
+			}
 		}
 		rid := role.ID
 		bid := branch.ID
@@ -600,8 +661,11 @@ func (s *service) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, 
 	if !found {
 		return fail[RoleView](CodeUserNotFound)
 	}
-	if role.Kind == "owner" {
-		return fail[RoleView](CodeRoleLimit) // the owner role is immutable (holds every permission)
+	// The owner role is immutable (holds every permission), and the seeded built-in presets (FLAG-25)
+	// are immutable too — they're the "can't be changed" roles in the UI. Editing a preset means
+	// cloning it into a custom role, not mutating the shared baseline.
+	if role.Kind == "owner" || role.Kind == "builtin" {
+		return fail[RoleView](CodeRoleLimit)
 	}
 	row, err := s.repo.UpdateRole(ctx, businessID, roleID, strings.TrimSpace(in.Name), sanitizePerms(in.Permissions), in.BranchOnly)
 	if err != nil {
