@@ -76,10 +76,15 @@ func (m *Module) Init(ctx context.Context) error {
 func (m *Module) Register(r *gin.RouterGroup, publicMW ...gin.HandlerFunc) {
 	ag := r.Group("/auth")
 	{
-		// public: OTP challenge, signup, login, refresh. Rate-limited via publicMW.
+		// public: signup, login, refresh. Rate-limited via publicMW.
+		// /signup and /login are the auth INTENTS: called with just {email} they INITIATE (issue the
+		// OTP challenge, returning a ChallengeView); called with a `code` they verify (login → tokens,
+		// signup → create). See auth-method-negotiation-design.md.
+		// /otp is the OLD client-driven primitive — kept working but DEPRECATED: clients should move to
+		// initiating via /login or /signup. Retire it once no client calls it (confirm via logs).
 		pub := ag.Group("")
 		pub.Use(publicMW...)
-		pub.POST("/otp", m.controller.requestOTP)
+		pub.POST("/otp", m.controller.requestOTP) // deprecated — see note above
 		pub.POST("/signup", m.controller.signup)
 		pub.POST("/login", m.controller.login)
 		pub.POST("/refresh", m.controller.refresh)

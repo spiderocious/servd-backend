@@ -125,6 +125,73 @@ func (s *service) RequestOTP(ctx context.Context, in OTPRequestInput) httpx.Serv
 	return httpx.Ok(OTPChallengeView{Address: addr, ExpiresIn: 600}, CodeOTPSent)
 }
 
+// =========================================================================================
+// Auth-method negotiation (design: auth-method-negotiation-design.md). The client calls the
+// high-level INTENT (/auth/login or /auth/signup) with just {email} to START a flow; the server
+// decides the credential step and returns a ChallengeView. The OTP code is NOT requested by the
+// client as a separate primitive — issuing/sending it is an internal consequence of the intent.
+// Submitting the code to the SAME endpoint (with `code` present) runs the verify path below.
+// =========================================================================================
+
+const otpTTLSeconds = 600
+
+// issueChallenge issues an OTP into the store for addr, and — only when `send` is true — delivers it
+// over email. The store write (code + resend cooldown) ALWAYS happens regardless of `send`, so the
+// cooldown/resend-too-soon behaviour is identical whether or not we actually mail the code. That is
+// what keeps login-initiate byte-identical for a known vs unknown account (no enumeration): the sole
+// difference between the two is whether an email left the building, never the response or the timing
+// of a second request. Returns a ChallengeView on success, or a mapped failure.
+func (s *service) issueChallenge(ctx context.Context, addr string, send bool) httpx.ServiceResult[ChallengeView] {
+	code, err := s.otp.Issue(ctx, addr)
+	if errors.Is(err, auth.ErrResendTooSoon) {
+		return fail[ChallengeView](CodeOTPResendTooSoon)
+	}
+	if err != nil {
+		return httpx.Err[ChallengeView](httpx.NewFailure(CodePersist).WithDiagnostic("otp issue: " + err.Error()))
+	}
+	if send {
+		sender, err := s.providers.OTP(ctx)
+		if err != nil {
+			return httpx.Err[ChallengeView](httpx.NewFailure(CodeOTPSendFailed).WithDiagnostic("resolve otp provider: " + err.Error()))
+		}
+		if err := sender.SendOTP(ctx, providers.Recipient{Channel: "email", Address: addr}, code); err != nil {
+			return httpx.Err[ChallengeView](httpx.NewFailure(CodeOTPSendFailed).WithDiagnostic("send otp: " + err.Error()))
+		}
+	}
+	return httpx.Ok(ChallengeView{Challenge: "otp", Channel: "email", ExpiresIn: otpTTLSeconds}, CodeChallengeIssued)
+}
+
+// LoginInitiate starts a login: look up the account and issue the OTP challenge. The email is sent
+// ONLY when the account exists — a login attempt against an unknown email gets the identical
+// ChallengeView but no email (we won't mail a login code to someone with no account). The response
+// reveals nothing either way; a client surfaces a GENERIC post-countdown hint ("check spam, or this
+// account may not exist"), never a definite signal, since the API never confirms existence.
+func (s *service) LoginInitiate(ctx context.Context, email string) httpx.ServiceResult[ChallengeView] {
+	addr := strings.TrimSpace(strings.ToLower(email))
+	if !validEmail(addr) {
+		return failFields[ChallengeView](CodeValidation, map[string]string{"email": "a valid email is required"})
+	}
+	// Does an account exist for this email? We send only if so. The lookup result never changes the
+	// response shape — it only gates the actual email send.
+	_, exists, err := s.repo.FindUserByEmailAnyBusiness(ctx, addr)
+	if err != nil {
+		return httpx.Err[ChallengeView](httpx.NewFailure(CodePersist).WithDiagnostic("find user: " + err.Error()))
+	}
+	return s.issueChallenge(ctx, addr, exists)
+}
+
+// SignupInitiate starts a signup: always issue AND send the OTP. A signup email is new by
+// definition, so there is nothing to leak by sending; an email that happens to already have an
+// account still just gets a code (it is their address) and is rejected later at the create step with
+// email_taken, after the OTP is verified.
+func (s *service) SignupInitiate(ctx context.Context, email string) httpx.ServiceResult[ChallengeView] {
+	addr := strings.TrimSpace(strings.ToLower(email))
+	if !validEmail(addr) {
+		return failFields[ChallengeView](CodeValidation, map[string]string{"email": "a valid email is required"})
+	}
+	return s.issueChallenge(ctx, addr, true)
+}
+
 // verifyOTP consumes a challenge, mapping store errors to codes. Returns a failure result (zero T)
 // on any problem, or an OK sentinel the caller discards.
 func (s *service) verifyOTP(ctx context.Context, addr, code string) *httpx.Failure {

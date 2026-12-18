@@ -1,6 +1,8 @@
 package identity
 
 import (
+	"strings"
+
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
 
@@ -41,17 +43,31 @@ func (ct *controller) requestOTP(c *gin.Context) {
 
 // --- signup / login / refresh / logout ---
 
+// signup is the signup INTENT (auth-method negotiation). With no `code` in the body it INITIATES —
+// issues + sends the signup OTP and returns a ChallengeView. With a `code` present it is the verify/
+// create step (existing behaviour). Dispatching on the presence of `code` keeps this a single intent
+// endpoint; the empty-code branch no longer requires the client to have called /auth/otp first.
 func (ct *controller) signup(c *gin.Context) {
 	var in SignupInputWithCode
 	if !ct.bindJSON(c, &in) {
 		return
 	}
+	if strings.TrimSpace(in.Code) == "" {
+		httpx.Result(ct.ru, c, ct.svc.SignupInitiate(c.Request.Context(), in.Email))
+		return
+	}
 	httpx.Result(ct.ru, c, ct.svc.Signup(c.Request.Context(), in))
 }
 
+// login is the login INTENT. No `code` → INITIATE (issue the challenge; email sent only if the
+// account exists — see LoginInitiate); `code` present → verify and mint tokens (existing behaviour).
 func (ct *controller) login(c *gin.Context) {
 	var in LoginInput
 	if !ct.bindJSON(c, &in) {
+		return
+	}
+	if strings.TrimSpace(in.Code) == "" {
+		httpx.Result(ct.ru, c, ct.svc.LoginInitiate(c.Request.Context(), in.Email))
 		return
 	}
 	httpx.Result(ct.ru, c, ct.svc.Login(c.Request.Context(), in))

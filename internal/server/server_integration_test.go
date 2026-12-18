@@ -10,7 +10,9 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -100,3 +102,76 @@ func TestBuildWorkerProviders(t *testing.T) {
 type discard struct{}
 
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
+
+// envelope is the minimal shape of the API response envelope the auth-intent test asserts on.
+type envelope struct {
+	OK   bool `json:"ok"`
+	Code string `json:"code"`
+	Data struct {
+		Challenge string `json:"challenge"`
+		Channel   string `json:"channel"`
+		ExpiresIn int    `json:"expiresInSeconds"`
+	} `json:"data"`
+}
+
+// postJSON drives one request through the fully-assembled engine and decodes the envelope.
+func postJSON(t *testing.T, srv *Server, path, body string) (int, envelope) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	srv.Engine.ServeHTTP(rec, req)
+	var env envelope
+	_ = json.Unmarshal(rec.Body.Bytes(), &env)
+	return rec.Code, env
+}
+
+// TestAuthIntentDispatch_HTTP drives the auth-method-negotiation flow through the REAL engine +
+// datastores: /auth/login and /auth/signup with just {email} must INITIATE (return the challenge
+// descriptor, SV-AUTH-OK-0011), and a login-initiate for an unknown vs known email must be
+// byte-identical at the wire (no enumeration). This is the end-to-end proof the dispatch and the
+// response contract hold once every module is mounted and the config/provider wiring is live.
+func TestAuthIntentDispatch_HTTP(t *testing.T) {
+	h := testinfra.New(t)
+	log := slog.New(slog.NewTextHandler(discard{}, nil))
+	srv, err := New(context.Background(), testConfig(), h.PG, h.Mongo, h.Redis, log)
+	if err != nil {
+		t.Fatalf("boot: %v", err)
+	}
+
+	// 1) login-initiate for an unknown account → challenge issued, 200, no enumeration signal.
+	code, env := postJSON(t, srv, "/api/v1/auth/login", `{"email":"ghost@shop.test"}`)
+	if code != http.StatusOK {
+		t.Fatalf("login initiate (unknown) status = %d, want 200", code)
+	}
+	if !env.OK || env.Code != "SV-AUTH-OK-0011" {
+		t.Fatalf("login initiate should be SV-AUTH-OK-0011, got ok=%v code=%s", env.OK, env.Code)
+	}
+	if env.Data.Challenge != "otp" || env.Data.Channel != "email" || env.Data.ExpiresIn <= 0 {
+		t.Fatalf("challenge descriptor wrong: %+v", env.Data)
+	}
+
+	// 2) signup-initiate → same challenge descriptor + code.
+	code2, env2 := postJSON(t, srv, "/api/v1/auth/signup", `{"email":"brandnew@shop.test"}`)
+	if code2 != http.StatusOK || env2.Code != "SV-AUTH-OK-0011" {
+		t.Fatalf("signup initiate: status=%d code=%s", code2, env2.Code)
+	}
+	if env2.Data.Challenge != "otp" {
+		t.Fatalf("signup challenge wrong: %+v", env2.Data)
+	}
+
+	// 3) no-enumeration at the wire: a DIFFERENT unknown email returns the identical envelope shape.
+	//    (We can't easily seed a known account here without an OTP round-trip, so we assert the two
+	//    unknown responses are identical to each other and to the documented shape — the service-level
+	//    known-vs-unknown identity is covered by TestLoginInitiate_NoEnumeration in the identity pkg.)
+	_, envB := postJSON(t, srv, "/api/v1/auth/login", `{"email":"another-ghost@shop.test"}`)
+	if envB.Code != env.Code || envB.Data != env.Data {
+		t.Fatalf("two unknown login-initiates must be identical: %+v vs %+v", env, envB)
+	}
+
+	// 4) a validation error still comes back as the envelope, not a panic (bad email).
+	codeBad, envBad := postJSON(t, srv, "/api/v1/auth/login", `{"email":"not-an-email"}`)
+	if codeBad != http.StatusUnprocessableEntity || envBad.Code != "SV-AUTH-ERR-0109" {
+		t.Fatalf("bad email should be 422 SV-AUTH-ERR-0109, got status=%d code=%s", codeBad, envBad.Code)
+	}
+}

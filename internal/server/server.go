@@ -551,21 +551,26 @@ func BuildWorkerProviders(pool *pgxpool.Pool, rdb *goredis.Client, cfg config.Co
 func buildProviders(cfgStore *configstore.Store, cfg config.Config, log *slog.Logger) *providers.Registry {
 	reg := providers.NewRegistry(cfgStore)
 	// mocks — always available, selected by default in dev
+	mockEmail := providers.NewMockEmail(log)
 	reg.RegisterOtp("mock", providers.NewMockOtp(log))
-	reg.RegisterEmail("mock", providers.NewMockEmail(log))
+	reg.RegisterEmail("mock", mockEmail)
 	reg.RegisterPayment("mock", providers.NewMockPayment(log))
 	reg.RegisterVision("mock", providers.NewMockVision(log))
 	reg.RegisterStorage("mock", providers.NewMockStorage(log))
-	// real email via Resend when a key is present (the seeded default email provider is "resend").
-	// The same emailer also backs the "email" OTP sender, so a login/signup code is delivered as a
-	// real email rather than only logged by the mock. Selecting provider.otp="email" activates it.
-	// (Without a mail key we can't send mail at all, so the OTP sender falls back to the mock, which
-	// logs the code — the only option in that degraded state.)
+
+	// The "email" OTP sender delivers the login/signup code as a real email, reusing whichever
+	// Emailer is active rather than a second integration. It is ALWAYS registered (the seeded default
+	// is provider.otp="email") so that selection always resolves — backed by the real Resend emailer
+	// when a mail key is present, otherwise by the mock emailer, which logs the send. This means a
+	// missing mail key degrades OTP to a logged (dev) send instead of failing auth outright by leaving
+	// "email" unregistered.
+	var otpEmailer providers.Emailer = mockEmail
 	if cfg.Mail.Enabled() {
-		emailer := providers.NewResendEmailer(cfg.Mail.ResendAPIKey, cfg.Mail.From, log)
-		reg.RegisterEmail("resend", emailer)
-		reg.RegisterOtp("email", providers.NewEmailOtpSender(emailer, log))
+		resend := providers.NewResendEmailer(cfg.Mail.ResendAPIKey, cfg.Mail.From, log)
+		reg.RegisterEmail("resend", resend)
+		otpEmailer = resend
 	}
+	reg.RegisterOtp("email", providers.NewEmailOtpSender(otpEmailer, log))
 	return reg
 }
 

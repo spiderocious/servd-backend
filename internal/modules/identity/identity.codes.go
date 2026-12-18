@@ -26,6 +26,10 @@ var (
 	CodeStaffSaved = codes.New("SV-AUTH-OK-0009", "auth.staff_saved", codes.SevOK, http.StatusCreated)
 	// CodeStaffList — the business's staff roster (FLAG-01).
 	CodeStaffList = codes.New("SV-AUTH-OK-0010", "auth.staff_list", codes.SevOK, http.StatusOK)
+	// CodeChallengeIssued — a login/signup intent initiated a credential step (auth-method
+	// negotiation). Carries a ChallengeView {challenge, channel, expiresIn}. Returned identically for a
+	// known or unknown login email (no enumeration) — only whether an email actually went out differs.
+	CodeChallengeIssued = codes.New("SV-AUTH-OK-0011", "auth.challenge_issued", codes.SevOK, http.StatusOK)
 
 	// failures — each a distinct branch; module band starts at 0100.
 	CodeOTPResendTooSoon = codes.New("SV-AUTH-ERR-0100", "auth.otp_resend_too_soon", codes.SevRateLimited, http.StatusTooManyRequests)
@@ -58,6 +62,7 @@ func init() {
 		"auth.role_saved":           "Role saved.",
 		"auth.staff_saved":          "Staff member saved.",
 		"auth.staff_list":           "OK",
+		"auth.challenge_issued":     "We've sent you a code.",
 		"auth.role_not_found":       "We couldn't find that role.",
 		"auth.cannot_assign_owner_role": "You can't assign the owner role to a staff member.",
 		"auth.otp_resend_too_soon":  "Please wait a moment before requesting another code.",
@@ -82,6 +87,7 @@ func requiredMessageKeys() []string {
 	return []string{
 		"auth.signed_up", "auth.otp_sent", "auth.logged_in", "auth.refreshed", "auth.pin_ok",
 		"auth.signed_out", "auth.me", "auth.role_saved", "auth.staff_saved", "auth.staff_list",
+		"auth.challenge_issued",
 		"auth.otp_resend_too_soon", "auth.otp_no_challenge", "auth.otp_wrong", "auth.otp_too_many",
 		"auth.invalid_refresh", "auth.pin_wrong", "auth.pin_locked", "auth.user_not_found",
 		"auth.email_taken", "auth.validation", "auth.role_limit", "auth.otp_send_failed", "auth.persist",

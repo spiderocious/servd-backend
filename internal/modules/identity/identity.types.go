@@ -52,6 +52,18 @@ type OTPRequestInput struct {
 	Address string `json:"address"` // email or phone
 }
 
+// ChallengeView is the descriptor returned when a login/signup intent initiates a credential step
+// (auth-method-negotiation design). Today the only challenge is "otp" over "email"; the shape is
+// built so future methods (password, passkey, totp, or "none" for a trusted device) slot in without
+// changing the client's control flow — it renders whatever challenge comes back and submits the
+// proof to the same intent endpoint. Deliberately carries NO account-existence signal: a login
+// initiate for a known vs unknown email returns a byte-identical ChallengeView (no enumeration).
+type ChallengeView struct {
+	Challenge string `json:"challenge"` // "otp" (future: "password" | "passkey" | "totp" | "none")
+	Channel   string `json:"channel"`   // "email" (future: "sms" | "whatsapp")
+	ExpiresIn int    `json:"expiresInSeconds"`
+}
+
 type OTPVerifyInput struct {
 	Address string `json:"address"`
 	Code    string `json:"code"`
