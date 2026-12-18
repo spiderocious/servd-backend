@@ -180,6 +180,24 @@ func (ct *controller) createStaff(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.CreateStaff(c.Request.Context(), p.BusinessID, in))
 }
 
+func (ct *controller) updateStaff(c *gin.Context) {
+	p, ok := CurrentPrincipal(c)
+	if !ok {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return
+	}
+	userID, err := uuid.Parse(c.Param("staffId"))
+	if err != nil {
+		ct.ru.FailCode(c, CodeValidation)
+		return
+	}
+	var in StaffUpdateInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.UpdateStaff(c.Request.Context(), p.BusinessID, userID, in))
+}
+
 func (ct *controller) updateRole(c *gin.Context) {
 	p, ok := CurrentPrincipal(c)
 	if !ok {

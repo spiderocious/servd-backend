@@ -79,6 +79,21 @@ func (s *service) List(ctx context.Context, businessID uuid.UUID) httpx.ServiceR
 	return httpx.Ok(out, CodeTableList)
 }
 
+// ListForBranch (GAP 3) is the staff-reachable table list for one branch: labels, areas, seats, so
+// the kitchen/waiter floor views can show real table names. Tenant-scoped on business + branch. Does
+// not include menuGroupIds (not needed on the floor) to avoid an N+1.
+func (s *service) ListForBranch(ctx context.Context, businessID, branchID uuid.UUID) httpx.ServiceResult[[]TableView] {
+	rows, err := s.repo.ListForBranch(ctx, businessID, branchID)
+	if err != nil {
+		return persist[[]TableView]("list branch tables", err)
+	}
+	out := make([]TableView, 0, len(rows))
+	for _, t := range rows {
+		out = append(out, toTableView(t))
+	}
+	return httpx.Ok(out, CodeTableList)
+}
+
 func (s *service) Get(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[TableView] {
 	t, found, err := s.repo.Get(ctx, businessID, id)
 	if err != nil {

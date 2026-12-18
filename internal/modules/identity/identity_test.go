@@ -21,6 +21,7 @@ type fakeRepo struct {
 	users     map[uuid.UUID]UserRow
 	emails    map[string]uuid.UUID // lower(email) -> user id
 	roles     map[uuid.UUID]RoleRow
+	branches  map[uuid.UUID]BranchRow
 	creds     map[uuid.UUID]CredentialRow
 	sessions  map[uuid.UUID]SessionRow
 	byRefresh map[string]uuid.UUID
@@ -34,6 +35,7 @@ func newFakeRepo() *fakeRepo {
 	return &fakeRepo{
 		users: map[uuid.UUID]UserRow{}, emails: map[string]uuid.UUID{},
 		roles: map[uuid.UUID]RoleRow{}, creds: map[uuid.UUID]CredentialRow{},
+		branches: map[uuid.UUID]BranchRow{},
 		sessions: map[uuid.UUID]SessionRow{}, byRefresh: map[string]uuid.UUID{},
 		tokens: map[string]TableTokenRow{},
 	}
@@ -55,7 +57,40 @@ func (f *fakeRepo) CreateBusiness(ctx context.Context, name, slug string, typ *s
 	return BusinessRow{ID: uuid.New(), Name: name, Slug: slug, Type: typ, Status: "active", Timezone: tz, Currency: currency}, nil
 }
 func (f *fakeRepo) CreateBranch(ctx context.Context, businessID uuid.UUID, name string, isDefault bool) (BranchRow, error) {
-	return BranchRow{ID: uuid.New(), BusinessID: businessID, Name: name, IsDefault: isDefault, Status: "active"}, nil
+	b := BranchRow{ID: uuid.New(), BusinessID: businessID, Name: name, IsDefault: isDefault, Status: "active"}
+	f.branches[b.ID] = b
+	return b, nil
+}
+
+func (f *fakeRepo) GetDefaultBranch(ctx context.Context, businessID uuid.UUID) (BranchRow, bool, error) {
+	for _, b := range f.branches {
+		if b.BusinessID == businessID && b.IsDefault {
+			return b, true, nil
+		}
+	}
+	return BranchRow{}, false, nil
+}
+
+func (f *fakeRepo) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID, p StaffPatch) (UserRow, bool, error) {
+	u, ok := f.users[userID]
+	if !ok || u.BusinessID != businessID {
+		return UserRow{}, false, nil
+	}
+	if p.Name != nil {
+		u.Name = *p.Name
+	}
+	if p.Phone != nil {
+		ph := *p.Phone
+		u.Phone = &ph
+	}
+	if p.RoleID != nil {
+		u.RoleID = pgtype.UUID{Bytes: *p.RoleID, Valid: true}
+	}
+	if p.HomeBranchID != nil {
+		u.HomeBranchID = pgtype.UUID{Bytes: *p.HomeBranchID, Valid: true}
+	}
+	f.users[userID] = u
+	return u, true, nil
 }
 func (f *fakeRepo) CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool) (RoleRow, error) {
 	r := RoleRow{ID: uuid.New(), BusinessID: businessID, Name: name, Kind: kind, Permissions: perms, BranchOnly: branchOnly}
@@ -387,10 +422,13 @@ func TestSignup_SeedsBuiltinRoles(t *testing.T) {
 	if len(mgr.Permissions) != len(auth.AllPerms)-1 || auth.HasPerm(mgr.Permissions, auth.PermManageBranches) {
 		t.Fatalf("Manager should hold every perm except manage-branches, got %v", mgr.Permissions)
 	}
+	// Kitchen is branch-only and holds take-orders + table-calls (so it can actually view/run the
+	// kitchen ticket board and call a waiter from the pass — GAP 1/4) on top of mark-served + sold-out.
 	kit, ok := byName["Kitchen"]
-	if !ok || !kit.BranchOnly || len(kit.Permissions) != 2 ||
+	if !ok || !kit.BranchOnly || len(kit.Permissions) != 4 ||
+		!auth.HasPerm(kit.Permissions, auth.PermTakeOrders) || !auth.HasPerm(kit.Permissions, auth.PermTableCalls) ||
 		!auth.HasPerm(kit.Permissions, auth.PermMarkServed) || !auth.HasPerm(kit.Permissions, auth.PermSoldOut) {
-		t.Fatalf("Kitchen should be branch-only with mark-served+sold-out, got %+v", kit)
+		t.Fatalf("Kitchen should be branch-only with take-orders+table-calls+mark-served+sold-out, got %+v", kit)
 	}
 
 	// built-ins must NOT count against the custom-role cap: with a flat cap of 20 and 4 built-ins
@@ -622,6 +660,94 @@ func TestCreateStaff_HappyPath(t *testing.T) {
 	}
 	if !sawStaff {
 		t.Fatalf("expected a %s event, got %v", EventStaffCreated, repo.events)
+	}
+}
+
+// GAP 12: an invite that omits homeBranchId must still land the staff member on the business's
+// default branch, not NULL — otherwise every branch-scoped staff screen silently shows nothing.
+func TestCreateStaff_DefaultsHomeBranchWhenOmitted(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+
+	res := svc.CreateStaff(context.Background(), biz, StaffInput{
+		Name: "Chidi", Email: "chidi@shop.com", RoleID: roleID.String(), // no HomeBranchID
+	})
+	if !res.IsOk() {
+		t.Fatalf("create staff failed: %s / %s", res.Failure().Code.Identity, res.Failure().Diagnostic)
+	}
+	v := res.Value()
+	if v.HomeBranchID == nil || *v.HomeBranchID == "" {
+		t.Fatalf("staff home branch should default to the business branch, got %+v", v.HomeBranchID)
+	}
+	def, ok, _ := repo.GetDefaultBranch(context.Background(), biz)
+	if !ok || *v.HomeBranchID != def.ID.String() {
+		t.Fatalf("staff home branch %v should be the default branch %v", v.HomeBranchID, def.ID)
+	}
+	// the view also carries the role name now (so the FE routes by role, not by permission heuristic)
+	if v.RoleName != "Waiter" {
+		t.Fatalf("staff view should carry roleName, got %q", v.RoleName)
+	}
+}
+
+// GAP 12 (second half): PATCH /owner/staff/:id reassigns a staff member's home branch / role, the
+// only way to fix a wrong assignment once an account exists (there was no PATCH at all before).
+func TestUpdateStaff_ReassignsBranchAndRole(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+
+	created := svc.CreateStaff(context.Background(), biz, StaffInput{Name: "Ngozi", Email: "ngozi@shop.com", RoleID: roleID.String()})
+	if !created.IsOk() {
+		t.Fatalf("create staff: %s", created.Failure().Code.Identity)
+	}
+	staffID := uuid.MustParse(created.Value().ID)
+
+	// a second branch + a second role to move them to
+	otherBranch, _ := repo.CreateBranch(context.Background(), biz, "Lekki", false)
+	newRole := svc.CreateRole(context.Background(), biz, RoleInput{Name: "Cashier2", Permissions: []string{auth.PermCollectPayments}})
+	newRoleID := newRole.Value().ID
+	branchStr := otherBranch.ID.String()
+
+	upd := svc.UpdateStaff(context.Background(), biz, staffID, StaffUpdateInput{HomeBranchID: &branchStr, RoleID: &newRoleID})
+	if !upd.IsOk() {
+		t.Fatalf("update staff failed: %s / %s", upd.Failure().Code.Identity, upd.Failure().Diagnostic)
+	}
+	if upd.SuccessCode().Identity != CodeStaffUpdated.Identity {
+		t.Fatalf("want %s, got %s", CodeStaffUpdated.Identity, upd.SuccessCode().Identity)
+	}
+	v := upd.Value()
+	if v.HomeBranchID == nil || *v.HomeBranchID != otherBranch.ID.String() {
+		t.Fatalf("home branch not reassigned, got %+v", v.HomeBranchID)
+	}
+	if v.RoleID == nil || *v.RoleID != newRoleID {
+		t.Fatalf("role not reassigned, got %+v", v.RoleID)
+	}
+}
+
+func TestUpdateStaff_RejectsUnknownUserAndOwnerRole(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+
+	// unknown user id
+	ghost := svc.UpdateStaff(context.Background(), biz, uuid.New(), StaffUpdateInput{})
+	if ghost.IsOk() || ghost.Failure().Code.Identity != CodeUserNotFound.Identity {
+		t.Fatalf("want user-not-found for a ghost id, got %+v", ghost.Failure())
+	}
+
+	// reassigning an existing staff member TO the owner role is rejected
+	created := svc.CreateStaff(context.Background(), biz, StaffInput{Name: "Tobi", Email: "tobi@shop.com", RoleID: roleID.String()})
+	staffID := uuid.MustParse(created.Value().ID)
+	var ownerRoleID string
+	for id, r := range repo.roles {
+		if r.BusinessID == biz && r.Kind == "owner" {
+			ownerRoleID = id.String()
+		}
+	}
+	upd := svc.UpdateStaff(context.Background(), biz, staffID, StaffUpdateInput{RoleID: &ownerRoleID})
+	if upd.IsOk() || upd.Failure().Code.Identity != CodeCannotAssignOwner.Identity {
+		t.Fatalf("want cannot-assign-owner, got %+v", upd.Failure())
 	}
 }
 

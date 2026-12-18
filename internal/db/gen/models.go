@@ -434,6 +434,8 @@ type Shift struct {
 	EndsAt         *time.Time
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	BreakMinutes   *int32
+	HandoverUserID pgtype.UUID
 }
 
 type Side struct {
@@ -450,6 +452,16 @@ type SideSet struct {
 	BusinessID  uuid.UUID
 	Name        string
 	CreatedAt   time.Time
+}
+
+type Station struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+	Name       string
+	SortOrder  int32
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 type Subscription struct {

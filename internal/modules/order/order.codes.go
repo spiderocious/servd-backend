@@ -28,6 +28,16 @@ var (
 	CodeSessionOpened = codes.New("SV-ORD-OK-0020", "order.session_opened", codes.SevOK, http.StatusCreated)
 	CodeSessionDetail = codes.New("SV-ORD-OK-0021", "order.session_detail", codes.SevOK, http.StatusOK)
 	CodeSessionClosed = codes.New("SV-ORD-OK-0022", "order.session_closed", codes.SevOK, http.StatusOK)
+	// GAP 9: the waiter floor plan + seating updates.
+	CodeFloor         = codes.New("SV-ORD-OK-0023", "order.floor", codes.SevOK, http.StatusOK)
+	CodeSessionUpdated = codes.New("SV-ORD-OK-0024", "order.session_updated", codes.SevOK, http.StatusOK)
+
+	// ---- success: stations (GAP 7) ----
+	CodeStationList    = codes.New("SV-ORD-OK-0050", "order.station_list", codes.SevOK, http.StatusOK)
+	CodeStationSaved   = codes.New("SV-ORD-OK-0051", "order.station_saved", codes.SevOK, http.StatusCreated)
+	CodeStationUpdated = codes.New("SV-ORD-OK-0052", "order.station_updated", codes.SevOK, http.StatusOK)
+	CodeStationRemoved = codes.New("SV-ORD-OK-0053", "order.station_removed", codes.SevOK, http.StatusOK)
+	CodeTicketRouted   = codes.New("SV-ORD-OK-0054", "order.ticket_routed", codes.SevOK, http.StatusOK)
 
 	// ---- success: kitchen tickets ----
 	CodeTicketList    = codes.New("SV-ORD-OK-0040", "order.ticket_list", codes.SevOK, http.StatusOK)
@@ -46,6 +56,7 @@ var (
 	CodeTicketNotFound  = codes.New("SV-ORD-ERR-0011", "order.ticket_not_found", codes.SevNotFound, http.StatusNotFound)
 	CodeSessionNotFound = codes.New("SV-ORD-ERR-0012", "order.session_not_found", codes.SevNotFound, http.StatusNotFound)
 	CodeLineNotFound    = codes.New("SV-ORD-ERR-0013", "order.line_not_found", codes.SevNotFound, http.StatusNotFound)
+	CodeStationNotFound = codes.New("SV-ORD-ERR-0014", "order.station_not_found", codes.SevNotFound, http.StatusNotFound)
 
 	// ---- failures: menu composition (guest order can't be priced) ----
 	CodeItemUnavailable = codes.New("SV-ORD-ERR-0020", "order.item_unavailable", codes.SevConflict, http.StatusConflict)
@@ -79,6 +90,14 @@ func init() {
 		"order.session_opened":         "Table session opened.",
 		"order.session_detail":         "OK",
 		"order.session_closed":         "Table session closed.",
+		"order.floor":                  "OK",
+		"order.session_updated":        "Table updated.",
+		"order.station_list":           "OK",
+		"order.station_saved":          "Station saved.",
+		"order.station_updated":        "Station updated.",
+		"order.station_removed":        "Station removed.",
+		"order.ticket_routed":          "Ticket routed.",
+		"order.station_not_found":      "We couldn't find that station.",
 		"order.ticket_list":            "OK",
 		"order.ticket_detail":          "OK",
 		"order.ticket_started":         "Ticket started.",
@@ -115,6 +134,9 @@ func requiredMessageKeys() []string {
 		"order.placed", "order.track", "order.detail", "order.list", "order.advanced",
 		"order.served", "order.voided", "order.prep_bumped",
 		"order.session_opened", "order.session_detail", "order.session_closed",
+		"order.floor", "order.session_updated",
+		"order.station_list", "order.station_saved", "order.station_updated", "order.station_removed",
+		"order.ticket_routed", "order.station_not_found",
 		"order.ticket_list", "order.ticket_detail", "order.ticket_started", "order.ticket_ready", "order.line_done",
 		"order.validation", "order.empty", "order.bad_qty",
 		"order.not_found", "order.ticket_not_found", "order.session_not_found", "order.line_not_found",

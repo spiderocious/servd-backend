@@ -176,6 +176,31 @@ type KitchenBoardItem struct {
 	Until   *time.Time `json:"until"`
 }
 
+// --- GAP 2: the kitchen items list ---
+// The 86-board (KitchenBoardItem) only carries the overlay rows a kitchen user has already toggled,
+// so a kitchen screen had no reachable source for dish names or individual size/add-on ids. Kitchen
+// ItemView is the full, sold-out-reachable list: every live item for the branch with its name, its
+// current availability state, and its sizes (variations) and add-ons (sides) each with their own id
+// and state — so the kitchen can see named dishes and 86 an individual size or add-on by real id.
+type KitchenItemView struct {
+	ItemID     string               `json:"itemId"`
+	Name       string               `json:"name"`
+	GroupID    string               `json:"groupId"`
+	GroupName  string               `json:"groupName"`
+	State      string               `json:"state"` // available | sold_out | unavailable
+	Until      *time.Time           `json:"until"`
+	Variations []KitchenOptionView  `json:"variations"` // sizes; [] when none
+	Sides      []KitchenOptionView  `json:"sides"`       // add-ons; [] when none
+}
+
+// KitchenOptionView is a size (variation) or add-on (side) with its own availability toggle.
+type KitchenOptionView struct {
+	ID    string     `json:"id"`
+	Label string     `json:"label"`
+	State string     `json:"state"` // available | sold_out | unavailable
+	Until *time.Time `json:"until"`
+}
+
 type AvailabilityInput struct {
 	TargetKind string     `json:"targetKind"` // item | variation | side
 	TargetID   string     `json:"targetId"`

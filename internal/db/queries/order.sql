@@ -24,6 +24,46 @@ UPDATE table_sessions SET owner_user_id = sqlc.narg(owner_user_id) WHERE id = sq
 -- name: MoveSessionOrders :exec
 UPDATE orders SET table_id = sqlc.arg(table_id), updated_at = now() WHERE session_id = sqlc.arg(session_id);
 
+-- name: ListOpenSessionsForBranch :many
+-- GAP 9: every currently-open (not closed) table session for a branch — the occupancy signal behind
+-- the waiter floor plan (which tables are seated, by whom, how many guests).
+SELECT * FROM table_sessions
+WHERE business_id = sqlc.arg(business_id) AND branch_id = sqlc.arg(branch_id) AND closed_at IS NULL
+ORDER BY opened_at;
+
+-- name: SetSessionSeatedCount :exec
+UPDATE table_sessions SET seated_count = sqlc.narg(seated_count) WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
+
+-- ===== stations (GAP 7) =====
+
+-- name: CreateStation :one
+INSERT INTO stations (business_id, branch_id, name, sort_order)
+VALUES (sqlc.arg(business_id), sqlc.arg(branch_id), sqlc.arg(name), sqlc.arg(sort_order))
+RETURNING *;
+
+-- name: ListStationsForBranch :many
+SELECT * FROM stations WHERE business_id = sqlc.arg(business_id) AND branch_id = sqlc.arg(branch_id)
+ORDER BY sort_order, name;
+
+-- name: GetStation :one
+SELECT * FROM stations WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
+
+-- name: UpdateStation :one
+UPDATE stations
+SET name = COALESCE(NULLIF(sqlc.arg(name)::text, ''), name),
+    sort_order = sqlc.arg(sort_order),
+    updated_at = now()
+WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
+RETURNING *;
+
+-- name: DeleteStation :exec
+DELETE FROM stations WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
+
+-- name: SetTicketStation :exec
+-- Route a ticket to a station (GAP 7). The FK (ON DELETE SET NULL) guarantees a real station or NULL.
+UPDATE tickets SET station_id = sqlc.narg(station_id), updated_at = now()
+WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
+
 -- ===== orders =====
 
 -- name: CreateOrder :one

@@ -36,6 +36,21 @@ INSERT INTO users (business_id, name, email, phone, role_id, home_branch_id)
 VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING *;
 
+-- name: UpdateStaff :one
+-- Partial staff update (GAP 12): name/phone/role_id/home_branch_id, each applied only when a value
+-- is supplied so a caller that sends just one field doesn't blank the rest. name uses NULLIF (blank
+-- ⇒ unchanged); phone/role_id/home_branch_id use COALESCE on a nullable arg (NULL ⇒ unchanged). The
+-- owner guard and "role belongs to this business / isn't the owner role" checks live in the service.
+-- Email is intentionally not updatable here (identity is keyed on it; changing it is a separate flow).
+UPDATE users
+SET name           = COALESCE(NULLIF(sqlc.arg(name)::text, ''), name),
+    phone          = COALESCE(sqlc.narg(phone), phone),
+    role_id        = COALESCE(sqlc.narg(role_id), role_id),
+    home_branch_id = COALESCE(sqlc.narg(home_branch_id), home_branch_id),
+    updated_at     = now()
+WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
+RETURNING *;
+
 -- name: GetUser :one
 SELECT * FROM users WHERE id = $1 AND business_id = $2;
 

@@ -52,10 +52,10 @@ func (f *fakeRepo) ListForBusiness(ctx context.Context, businessID uuid.UUID) ([
 	}
 	return out, nil
 }
-func (f *fakeRepo) ListForBranch(ctx context.Context, branchID uuid.UUID) ([]db.Table, error) {
+func (f *fakeRepo) ListForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.Table, error) {
 	var out []db.Table
 	for _, t := range f.tables {
-		if t.BranchID == branchID {
+		if t.BusinessID == businessID && t.BranchID == branchID {
 			out = append(out, t)
 		}
 	}

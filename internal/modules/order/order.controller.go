@@ -195,7 +195,7 @@ func (ct *controller) listTickets(c *gin.Context) {
 	if !ok {
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.ListTickets(c.Request.Context(), biz, branchID))
+	httpx.Result(ct.ru, c, ct.svc.ListTickets(c.Request.Context(), biz, branchID, c.Query("status")))
 }
 
 func (ct *controller) getTicket(c *gin.Context) {
@@ -267,6 +267,144 @@ func (ct *controller) openSession(c *gin.Context) {
 		return
 	}
 	httpx.Result(ct.ru, c, ct.svc.OpenSession(c.Request.Context(), biz, branchID, req))
+}
+
+// --- floor / occupancy (GAP 9) ---
+
+func (ct *controller) floor(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	branchID, ok := ct.idParam(c, "branchId")
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.Floor(c.Request.Context(), biz, branchID))
+}
+
+func (ct *controller) assignSession(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	sessionID, ok := ct.idParam(c, "sessionId")
+	if !ok {
+		return
+	}
+	var req AssignSessionReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	var owner *uuid.UUID
+	if req.OwnerUserID != nil && strings.TrimSpace(*req.OwnerUserID) != "" {
+		id, err := uuid.Parse(strings.TrimSpace(*req.OwnerUserID))
+		if err != nil {
+			ct.ru.FailCode(c, CodeValidation)
+			return
+		}
+		owner = &id
+	}
+	httpx.Result(ct.ru, c, ct.svc.AssignSession(c.Request.Context(), biz, sessionID, owner))
+}
+
+func (ct *controller) setSeated(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	sessionID, ok := ct.idParam(c, "sessionId")
+	if !ok {
+		return
+	}
+	var req SetSeatedReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.SetSeatedCount(c.Request.Context(), biz, sessionID, req.SeatedCount))
+}
+
+// --- stations (GAP 7) ---
+
+func (ct *controller) listStations(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	branchID, ok := ct.idParam(c, "branchId")
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ListStations(c.Request.Context(), biz, branchID))
+}
+
+func (ct *controller) createStation(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	branchID, ok := ct.idParam(c, "branchId")
+	if !ok {
+		return
+	}
+	var req StationInput
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.CreateStation(c.Request.Context(), biz, branchID, req.Name, req.SortOrder))
+}
+
+func (ct *controller) updateStation(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	stationID, ok := ct.idParam(c, "stationId")
+	if !ok {
+		return
+	}
+	var req StationInput
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.UpdateStation(c.Request.Context(), biz, stationID, req.Name, req.SortOrder))
+}
+
+func (ct *controller) deleteStation(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	stationID, ok := ct.idParam(c, "stationId")
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.DeleteStation(c.Request.Context(), biz, stationID))
+}
+
+func (ct *controller) routeTicket(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	ticketID, ok := ct.idParam(c, "ticketId")
+	if !ok {
+		return
+	}
+	var req RouteTicketReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	var station *uuid.UUID
+	if req.StationID != nil && strings.TrimSpace(*req.StationID) != "" {
+		id, err := uuid.Parse(strings.TrimSpace(*req.StationID))
+		if err != nil {
+			ct.ru.FailCode(c, CodeValidation)
+			return
+		}
+		station = &id
+	}
+	httpx.Result(ct.ru, c, ct.svc.RouteTicket(c.Request.Context(), biz, ticketID, station))
 }
 
 func (ct *controller) getSession(c *gin.Context) {

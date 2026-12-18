@@ -3,6 +3,7 @@ package menu
 import (
 	"context"
 	"strings"
+	"time"
 
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
@@ -504,6 +505,91 @@ func (s *service) KitchenBoard(ctx context.Context, businessID uuid.UUID, branch
 		out = append(out, KitchenBoardItem{ItemID: a.TargetID.String(), State: a.State, Until: a.Until})
 	}
 	return httpx.Ok(out, CodeKitchenBoard)
+}
+
+// KitchenItems (GAP 2) returns the branch's live items — name, group, current availability state,
+// and each item's sizes (variations) and add-ons (sides) with their own id + state — so a kitchen
+// screen can show named dishes and 86 an individual size/add-on by real id. Sold-out-reachable
+// (same gate as the board). The item's effective state is its definition status folded with the
+// 86-board overlay; options take their state from the overlay alone (they have no definition status).
+func (s *service) KitchenItems(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID) httpx.ServiceResult[[]KitchenItemView] {
+	groups, err := s.repo.LiveGroupsForBranch(ctx, businessID, branchID)
+	if err != nil {
+		return persist[[]KitchenItemView]("live groups", err)
+	}
+	// overlay keyed by target, carrying state + until so the kitchen can show "sold out until 6pm".
+	rows, err := s.repo.ListAvailability(ctx, businessID, branchID)
+	if err != nil {
+		return persist[[]KitchenItemView]("availability", err)
+	}
+	type avail struct {
+		state string
+		until *time.Time
+	}
+	ov := map[availKey]avail{}
+	for _, a := range rows {
+		ov[availKey{a.TargetKind, a.TargetID}] = avail{a.State, a.Until}
+	}
+	stateOf := func(kind string, id uuid.UUID, defStatus string) (string, *time.Time) {
+		if a, ok := ov[availKey{kind, id}]; ok {
+			return a.state, a.until
+		}
+		if defStatus == "sold_out" || defStatus == "unavailable" {
+			return defStatus, nil
+		}
+		return "available", nil
+	}
+
+	out := []KitchenItemView{}
+	for _, g := range groups {
+		items, err := s.repo.ListItems(ctx, g.ID)
+		if err != nil {
+			return persist[[]KitchenItemView]("list items", err)
+		}
+		if len(items) == 0 {
+			continue
+		}
+		// variations/sides are per group; fetch once per group and index by set id.
+		vars, err := s.repo.ListVariationsForGroup(ctx, g.ID)
+		if err != nil {
+			return persist[[]KitchenItemView]("variations", err)
+		}
+		sides, err := s.repo.ListSidesForGroup(ctx, g.ID)
+		if err != nil {
+			return persist[[]KitchenItemView]("sides", err)
+		}
+		varsBySet := map[uuid.UUID][]VariationRow{}
+		for _, v := range vars {
+			varsBySet[v.VariationSetID] = append(varsBySet[v.VariationSetID], v)
+		}
+		sidesBySet := map[uuid.UUID][]SideRow{}
+		for _, sd := range sides {
+			sidesBySet[sd.SideSetID] = append(sidesBySet[sd.SideSetID], sd)
+		}
+
+		for _, it := range items {
+			state, until := stateOf("item", it.ID, it.Status)
+			kv := KitchenItemView{
+				ItemID: it.ID.String(), Name: it.Name, GroupID: g.ID.String(), GroupName: g.Name,
+				State: state, Until: until,
+				Variations: []KitchenOptionView{}, Sides: []KitchenOptionView{},
+			}
+			if it.VariationSetID.Valid {
+				for _, v := range varsBySet[uuid.UUID(it.VariationSetID.Bytes)] {
+					st, un := stateOf("variation", v.ID, "")
+					kv.Variations = append(kv.Variations, KitchenOptionView{ID: v.ID.String(), Label: v.Label, State: st, Until: un})
+				}
+			}
+			if it.SideSetID.Valid {
+				for _, sd := range sidesBySet[uuid.UUID(it.SideSetID.Bytes)] {
+					st, un := stateOf("side", sd.ID, "")
+					kv.Sides = append(kv.Sides, KitchenOptionView{ID: sd.ID.String(), Label: sd.Label, State: st, Until: un})
+				}
+			}
+			out = append(out, kv)
+		}
+	}
+	return httpx.Ok(out, CodeKitchenItems)
 }
 
 func (s *service) SetAvailability(ctx context.Context, businessID uuid.UUID, in AvailabilityInput, setBy *uuid.UUID) httpx.ServiceResult[struct{}] {

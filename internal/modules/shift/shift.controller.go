@@ -153,5 +153,19 @@ func (ct *controller) end(c *gin.Context) {
 	if !ok {
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.End(c.Request.Context(), biz, user))
+	var req EndReq
+	_ = c.ShouldBindJSON(&req) // body optional (no hand-off target is fine)
+	httpx.Result(ct.ru, c, ct.svc.End(c.Request.Context(), biz, user, req))
+}
+
+func (ct *controller) roster(c *gin.Context) {
+	biz, _, ok := ct.principals(c)
+	if !ok {
+		return
+	}
+	branchID, ok := ct.idParam(c, "branchId")
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.Roster(c.Request.Context(), biz, branchID))
 }

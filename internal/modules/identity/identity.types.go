@@ -89,6 +89,26 @@ type StaffInput struct {
 	PIN          string `json:"pin"` // optional, for passcode-only staff
 }
 
+// StaffUpdateInput is the PATCH /owner/staff/:id body (GAP 12): reassign a staff member's role or
+// home branch, or fix their name/phone. Every field is a pointer so an omitted field is left
+// unchanged (JSON null and absent both decode to nil here); only fields the caller sends are
+// applied. Email is not updatable (identity is keyed on it).
+type StaffUpdateInput struct {
+	Name         *string `json:"name"`
+	Phone        *string `json:"phone"`
+	RoleID       *string `json:"roleId"`
+	HomeBranchID *string `json:"homeBranchId"`
+}
+
+// StaffPatch is the resolved, repo-facing form of a staff update: strings parsed to typed ids, nil
+// meaning "leave unchanged".
+type StaffPatch struct {
+	Name         *string
+	Phone        *string
+	RoleID       *uuid.UUID
+	HomeBranchID *uuid.UUID
+}
+
 // --- wire responses ---
 
 // TokenView is the auth response the client stores.
@@ -106,6 +126,7 @@ type UserView struct {
 	Phone        *string   `json:"phone"`
 	Status       string    `json:"status"`
 	RoleID       *string   `json:"roleId"`
+	RoleName     string    `json:"roleName"` // role's display name ("Owner"/"Manager"/"Kitchen"/…); "" if unassigned
 	Permissions  []string  `json:"permissions"`
 	HomeBranchID *string   `json:"homeBranchId"`
 	CreatedAt    time.Time `json:"createdAt"`
@@ -167,7 +188,7 @@ type NewSession struct {
 
 // --- mappers (row → wire) ---
 
-func toUserView(u db.User, perms []string) UserView {
+func toUserView(u db.User, perms []string, roleName string) UserView {
 	v := UserView{
 		ID:          u.ID.String(),
 		BusinessID:  u.BusinessID.String(),
@@ -175,6 +196,7 @@ func toUserView(u db.User, perms []string) UserView {
 		Email:       u.Email,
 		Phone:       u.Phone,
 		Status:      u.Status,
+		RoleName:    roleName,
 		Permissions: perms,
 		CreatedAt:   u.CreatedAt,
 	}

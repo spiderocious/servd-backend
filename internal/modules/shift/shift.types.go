@@ -34,9 +34,17 @@ type StartReq struct {
 	AreasTonight []string `json:"areasTonight"`
 }
 
-// BreakReq optionally names who's covering during the break.
+// BreakReq optionally names who's covering during the break, and how long the break is (GAP 11).
+// Minutes drives the waiter UI countdown; nil minutes = an open-ended "until I'm back" break.
 type BreakReq struct {
 	CoverUserID *string `json:"coverUserId"`
+	Minutes     *int32  `json:"minutes"`
+}
+
+// EndReq optionally names the colleague who takes over this waiter's open tables at end of shift
+// (GAP 8) — recorded on the shift and applied as the new owner of the waiter's open table sessions.
+type EndReq struct {
+	HandoverUserID *string `json:"handoverUserId"`
 }
 
 // --- wire responses ---
@@ -52,8 +60,20 @@ type ShiftView struct {
 	AreasTonight   []string `json:"areasTonight"`
 	StartedAt      *string  `json:"startedAt"`
 	BreakStartedAt *string  `json:"breakStartedAt"`
+	BreakMinutes   *int32   `json:"breakMinutes"` // GAP 11: planned break length; null = open-ended
 	CoverUserID    *string  `json:"coverUserId"`
+	HandoverUserID *string  `json:"handoverUserId"` // GAP 8: who took over at end of shift
 	EndsAt         *string  `json:"endsAt"`
+}
+
+// RosterEntryView is one teammate currently on shift at a branch (GAP 10) — who's working, their
+// state (on/break), and the areas they're covering — for the break-cover and hand-off pickers.
+type RosterEntryView struct {
+	UserID       string   `json:"userId"`
+	Name         string   `json:"name"`
+	State        string   `json:"state"` // on | break
+	AreasTonight []string `json:"areasTonight"`
+	StartedAt    *string  `json:"startedAt"`
 }
 
 // MeView is the waiter "Me" screen: the current live shift (if any) + the next scheduled one.
@@ -84,11 +104,16 @@ func toView(s db.Shift) ShiftView {
 		AreasTonight:   nonNil(s.AreasTonight),
 		StartedAt:      isoPtr(s.StartedAt),
 		BreakStartedAt: isoPtr(s.BreakStartedAt),
+		BreakMinutes:   s.BreakMinutes,
 		EndsAt:         isoPtr(s.EndsAt),
 	}
 	if s.CoverUserID.Valid {
 		cu := uuid.UUID(s.CoverUserID.Bytes).String()
 		v.CoverUserID = &cu
+	}
+	if s.HandoverUserID.Valid {
+		hu := uuid.UUID(s.HandoverUserID.Bytes).String()
+		v.HandoverUserID = &hu
 	}
 	return v
 }

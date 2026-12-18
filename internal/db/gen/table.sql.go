@@ -147,6 +147,52 @@ func (q *Queries) ListTableMenuGroups(ctx context.Context, tableID uuid.UUID) ([
 	return items, nil
 }
 
+const listTablesForBranch = `-- name: ListTablesForBranch :many
+SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note FROM tables
+WHERE business_id = $1 AND branch_id = $2
+ORDER BY label
+`
+
+type ListTablesForBranchParams struct {
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+}
+
+// GAP 3: the floor staff (kitchen/waiter) need table labels/areas/seats for their branch, which the
+// owner-only ListTablesForBusiness didn't give them. Branch-scoped so a staff token sees only its
+// own branch's tables.
+func (q *Queries) ListTablesForBranch(ctx context.Context, arg ListTablesForBranchParams) ([]Table, error) {
+	rows, err := q.db.Query(ctx, listTablesForBranch, arg.BusinessID, arg.BranchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Table{}
+	for rows.Next() {
+		var i Table
+		if err := rows.Scan(
+			&i.ID,
+			&i.BusinessID,
+			&i.BranchID,
+			&i.AreaID,
+			&i.Label,
+			&i.Seats,
+			&i.Status,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Tag,
+			&i.Note,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTablesForBusiness = `-- name: ListTablesForBusiness :many
 SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note FROM tables WHERE business_id = $1 ORDER BY label
 `

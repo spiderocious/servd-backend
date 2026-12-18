@@ -21,6 +21,7 @@ type Deps struct {
 	Principal          PrincipalFunc
 	Auth               gin.HandlerFunc
 	RequireManageTables gin.HandlerFunc
+	RequireTakeOrders  gin.HandlerFunc // GAP 3: staff floor read of table labels
 	ScanLimiter        gin.HandlerFunc // optional public-hit limiter
 }
 
@@ -29,6 +30,7 @@ type Module struct {
 	Service             controllerService
 	auth                gin.HandlerFunc
 	requireManageTables gin.HandlerFunc
+	requireTakeOrders   gin.HandlerFunc
 	scanLimiter         gin.HandlerFunc
 }
 
@@ -39,6 +41,7 @@ func New(d Deps) *Module {
 		Service:             svc,
 		auth:                d.Auth,
 		requireManageTables: d.RequireManageTables,
+		requireTakeOrders:   d.RequireTakeOrders,
 		scanLimiter:         d.ScanLimiter,
 	}
 }
@@ -61,6 +64,15 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		owner.PATCH("/:id/menu-groups", m.controller.setMenuGroups)
 		owner.GET("/:id/qr", m.controller.qr)
 		owner.GET("/:id/scans", m.controller.scans)
+	}
+
+	// GAP 3: staff-reachable table labels for a branch — the kitchen/waiter floor needs real names,
+	// and the owner-only list above (manage-tables) didn't give floor staff access. take-orders gates
+	// it (waiters/managers/kitchen have it); returns labels/areas/seats only, scoped to the branch.
+	if m.requireTakeOrders != nil {
+		staff := r.Group("/staff/branches/:branchId")
+		staff.Use(m.auth, m.requireTakeOrders)
+		staff.GET("/tables", m.controller.listForBranch)
 	}
 
 	// public scan hit — a guest opening a table QR. The guest app calls this once on load; the

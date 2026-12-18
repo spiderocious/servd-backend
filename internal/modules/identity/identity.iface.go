@@ -38,6 +38,7 @@ type Repository interface {
 
 	CreateBusiness(ctx context.Context, name, slug string, typ *string, tz, currency string) (BusinessRow, error)
 	CreateBranch(ctx context.Context, businessID uuid.UUID, name string, isDefault bool) (BranchRow, error)
+	GetDefaultBranch(ctx context.Context, businessID uuid.UUID) (BranchRow, bool, error)
 	CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool) (RoleRow, error)
 	CreateUser(ctx context.Context, p NewUser) (UserRow, error)
 	UpsertCredentials(ctx context.Context, userID uuid.UUID, passwordHash, pinHash *string) error
@@ -46,6 +47,7 @@ type Repository interface {
 	GetUserByEmail(ctx context.Context, businessID uuid.UUID, email string) (UserRow, bool, error)
 	FindUserByEmailAnyBusiness(ctx context.Context, email string) (UserRow, bool, error)
 	ListUsers(ctx context.Context, businessID uuid.UUID) ([]UserRow, error)
+	UpdateStaff(ctx context.Context, businessID, userID uuid.UUID, p StaffPatch) (UserRow, bool, error)
 	GetRolePerms(ctx context.Context, businessID, roleID uuid.UUID) ([]string, error)
 
 	GetCredentials(ctx context.Context, userID uuid.UUID) (CredentialRow, bool, error)

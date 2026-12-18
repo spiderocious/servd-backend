@@ -110,6 +110,10 @@ func (m *Module) Register(r *gin.RouterGroup, publicMW ...gin.HandlerFunc) {
 		// so creating the user is the whole invite — no separate password-set/acceptance flow.
 		owner.GET("/staff", m.controller.listStaff)
 		owner.POST("/staff", m.controller.createStaff)
+		// GAP 12: reassign a staff member's home branch/role (or fix name/phone). The invite can't
+		// set a home branch, so CreateStaff defaults it to the business's branch; this is how an owner
+		// moves a teammate or corrects a wrong assignment once multi-branch exists.
+		owner.PATCH("/staff/:staffId", m.controller.updateStaff)
 	}
 }
 

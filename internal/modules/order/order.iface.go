@@ -83,6 +83,7 @@ type Repository interface {
 	GetTicket(ctx context.Context, businessID, ticketID uuid.UUID) (db.Ticket, bool, error)
 	GetTicketByOrder(ctx context.Context, orderID uuid.UUID) (db.Ticket, bool, error)
 	ListTicketsForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.Ticket, error)
+	ListReadyTicketsForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.Ticket, error)
 	SetTicketStatus(ctx context.Context, businessID, ticketID uuid.UUID, status string, started, ready bool) (db.Ticket, error)
 	ListTicketLineStates(ctx context.Context, ticketID uuid.UUID) ([]db.TicketLineState, error)
 	SetTicketLineDone(ctx context.Context, ticketID, orderLineID uuid.UUID, done bool) error
@@ -92,6 +93,17 @@ type Repository interface {
 	GetTableSession(ctx context.Context, businessID, sessionID uuid.UUID) (db.TableSession, bool, error)
 	GetOpenSessionForTable(ctx context.Context, tableID uuid.UUID) (db.TableSession, bool, error)
 	CloseTableSession(ctx context.Context, businessID, sessionID uuid.UUID) (db.TableSession, error)
+	ListOpenSessionsForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.TableSession, error)
+	SetSessionSeatedCount(ctx context.Context, businessID, sessionID uuid.UUID, seated *int32) error
+	SetSessionOwner(ctx context.Context, businessID, sessionID uuid.UUID, ownerUserID *uuid.UUID) error
+
+	// stations (GAP 7)
+	CreateStation(ctx context.Context, businessID, branchID uuid.UUID, name string, sort int32) (db.Station, error)
+	ListStationsForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.Station, error)
+	GetStation(ctx context.Context, businessID, stationID uuid.UUID) (db.Station, bool, error)
+	UpdateStation(ctx context.Context, businessID, stationID uuid.UUID, name string, sort int32) (db.Station, bool, error)
+	DeleteStation(ctx context.Context, businessID, stationID uuid.UUID) error
+	SetTicketStation(ctx context.Context, businessID, ticketID uuid.UUID, stationID *uuid.UUID) error
 }
 
 // Pricer is the slice of menu.Service the order module needs: resolve + price + snapshot a line.
@@ -137,7 +149,7 @@ type controllerService interface {
 	VoidOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
 	BumpPrep(ctx context.Context, businessID, orderID uuid.UUID, addMinutes int32) httpx.ServiceResult[OrderView]
 
-	ListTickets(ctx context.Context, businessID, branchID uuid.UUID) httpx.ServiceResult[[]TicketView]
+	ListTickets(ctx context.Context, businessID, branchID uuid.UUID, status string) httpx.ServiceResult[[]TicketView]
 	GetTicket(ctx context.Context, businessID, ticketID uuid.UUID) httpx.ServiceResult[TicketView]
 	StartTicket(ctx context.Context, businessID, ticketID uuid.UUID) httpx.ServiceResult[TicketView]
 	ReadyTicket(ctx context.Context, businessID, ticketID uuid.UUID) httpx.ServiceResult[TicketView]
@@ -146,4 +158,16 @@ type controllerService interface {
 	OpenSession(ctx context.Context, businessID, branchID uuid.UUID, req OpenSessionReq) httpx.ServiceResult[SessionView]
 	GetSession(ctx context.Context, businessID, sessionID uuid.UUID) httpx.ServiceResult[SessionView]
 	CloseSession(ctx context.Context, businessID, sessionID uuid.UUID) httpx.ServiceResult[SessionView]
+
+	// GAP 9: floor / occupancy
+	Floor(ctx context.Context, businessID, branchID uuid.UUID) httpx.ServiceResult[[]FloorTableView]
+	AssignSession(ctx context.Context, businessID, sessionID uuid.UUID, ownerUserID *uuid.UUID) httpx.ServiceResult[SessionView]
+	SetSeatedCount(ctx context.Context, businessID, sessionID uuid.UUID, seated *int32) httpx.ServiceResult[SessionView]
+
+	// GAP 7: stations
+	ListStations(ctx context.Context, businessID, branchID uuid.UUID) httpx.ServiceResult[[]StationView]
+	CreateStation(ctx context.Context, businessID, branchID uuid.UUID, name string, sort int32) httpx.ServiceResult[StationView]
+	UpdateStation(ctx context.Context, businessID, stationID uuid.UUID, name string, sort int32) httpx.ServiceResult[StationView]
+	DeleteStation(ctx context.Context, businessID, stationID uuid.UUID) httpx.ServiceResult[struct{}]
+	RouteTicket(ctx context.Context, businessID, ticketID uuid.UUID, stationID *uuid.UUID) httpx.ServiceResult[TicketView]
 }

@@ -30,6 +30,7 @@ type fakeRepo struct {
 	lineState map[uuid.UUID]map[uuid.UUID]bool
 	sessions  map[uuid.UUID]db.TableSession
 	openByTbl map[uuid.UUID]uuid.UUID
+	stations  map[uuid.UUID]db.Station
 
 	events   []event
 	failNext error // if set, the next write returns it (to test rollback paths)
@@ -50,6 +51,7 @@ func newFakeRepo() *fakeRepo {
 		lineState: map[uuid.UUID]map[uuid.UUID]bool{},
 		sessions:  map[uuid.UUID]db.TableSession{},
 		openByTbl: map[uuid.UUID]uuid.UUID{},
+		stations:  map[uuid.UUID]db.Station{},
 	}
 }
 
@@ -262,6 +264,16 @@ func (f *fakeRepo) ListTicketsForBranch(ctx context.Context, businessID, branchI
 	return out, nil
 }
 
+func (f *fakeRepo) ListReadyTicketsForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.Ticket, error) {
+	out := []db.Ticket{}
+	for _, t := range f.tickets {
+		if t.BusinessID == businessID && t.BranchID == branchID && t.Status == TicketReady {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeRepo) SetTicketStatus(ctx context.Context, biz, id uuid.UUID, status string, started, ready bool) (db.Ticket, error) {
 	t := f.tickets[id]
 	t.Status = status
@@ -326,6 +338,87 @@ func (f *fakeRepo) CloseTableSession(ctx context.Context, biz, id uuid.UUID) (db
 	f.sessions[id] = s
 	delete(f.openByTbl, s.TableID)
 	return s, nil
+}
+
+func (f *fakeRepo) ListOpenSessionsForBranch(ctx context.Context, biz, branch uuid.UUID) ([]db.TableSession, error) {
+	out := []db.TableSession{}
+	for _, s := range f.sessions {
+		if s.BusinessID == biz && s.BranchID == branch && s.ClosedAt == nil {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) SetSessionSeatedCount(ctx context.Context, biz, id uuid.UUID, seated *int32) error {
+	s := f.sessions[id]
+	s.SeatedCount = seated
+	f.sessions[id] = s
+	return nil
+}
+
+func (f *fakeRepo) SetSessionOwner(ctx context.Context, biz, id uuid.UUID, owner *uuid.UUID) error {
+	s := f.sessions[id]
+	if owner != nil {
+		s.OwnerUserID = pgtype.UUID{Bytes: *owner, Valid: true}
+	} else {
+		s.OwnerUserID = pgtype.UUID{}
+	}
+	f.sessions[id] = s
+	return nil
+}
+
+func (f *fakeRepo) CreateStation(ctx context.Context, biz, branch uuid.UUID, name string, sort int32) (db.Station, error) {
+	st := db.Station{ID: uuid.New(), BusinessID: biz, BranchID: branch, Name: name, SortOrder: sort}
+	f.stations[st.ID] = st
+	return st, nil
+}
+
+func (f *fakeRepo) ListStationsForBranch(ctx context.Context, biz, branch uuid.UUID) ([]db.Station, error) {
+	out := []db.Station{}
+	for _, st := range f.stations {
+		if st.BusinessID == biz && st.BranchID == branch {
+			out = append(out, st)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) GetStation(ctx context.Context, biz, id uuid.UUID) (db.Station, bool, error) {
+	st, ok := f.stations[id]
+	if !ok || st.BusinessID != biz {
+		return db.Station{}, false, nil
+	}
+	return st, true, nil
+}
+
+func (f *fakeRepo) UpdateStation(ctx context.Context, biz, id uuid.UUID, name string, sort int32) (db.Station, bool, error) {
+	st, ok := f.stations[id]
+	if !ok || st.BusinessID != biz {
+		return db.Station{}, false, nil
+	}
+	if name != "" {
+		st.Name = name
+	}
+	st.SortOrder = sort
+	f.stations[id] = st
+	return st, true, nil
+}
+
+func (f *fakeRepo) DeleteStation(ctx context.Context, biz, id uuid.UUID) error {
+	delete(f.stations, id)
+	return nil
+}
+
+func (f *fakeRepo) SetTicketStation(ctx context.Context, biz, ticketID uuid.UUID, stationID *uuid.UUID) error {
+	t := f.tickets[ticketID]
+	if stationID != nil {
+		t.StationID = pgtype.UUID{Bytes: *stationID, Valid: true}
+	} else {
+		t.StationID = pgtype.UUID{}
+	}
+	f.tickets[ticketID] = t
+	return nil
 }
 
 // ============================ fake seams ============================
@@ -745,6 +838,34 @@ func TestTicketLifecycle_StartReady_CascadesOrderAndEmits(t *testing.T) {
 	assertEvent(t, repo, EventTicketUpdated)
 }
 
+// GAP 5: a ready ticket must still be fetchable. The default board excludes it (by design — it
+// leaves the active board once plated), "ready" returns only ready tickets, and "all" returns both.
+func TestListTickets_StatusFilter_IncludesReady(t *testing.T) {
+	svc, repo, scope, itemID := build(t)
+	placed := svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}})
+	orderID := repo.byRef[placed.Value().Ref]
+	ticketID := repo.byOrder[orderID]
+	branchID := repo.orders[orderID].BranchID
+	svc.StartTicket(context.Background(), scope.BusinessID, ticketID)
+	svc.ReadyTicket(context.Background(), scope.BusinessID, ticketID)
+
+	// default: the ready ticket is gone from the active board
+	def := svc.ListTickets(context.Background(), scope.BusinessID, branchID, "")
+	if !def.IsOk() || len(def.Value()) != 0 {
+		t.Fatalf("default board should exclude ready tickets, got %d", len(def.Value()))
+	}
+	// "ready": the ticket comes back
+	ready := svc.ListTickets(context.Background(), scope.BusinessID, branchID, "ready")
+	if !ready.IsOk() || len(ready.Value()) != 1 || ready.Value()[0].Status != TicketReady {
+		t.Fatalf("ready filter should return the ready ticket, got %+v", ready.Value())
+	}
+	// "all": active + ready (here just the one ready ticket)
+	all := svc.ListTickets(context.Background(), scope.BusinessID, branchID, "all")
+	if !all.IsOk() || len(all.Value()) != 1 {
+		t.Fatalf("all should include the ready ticket, got %d", len(all.Value()))
+	}
+}
+
 func TestTicket_BackwardsTransition_IsConflict(t *testing.T) {
 	svc, repo, scope, itemID := build(t)
 	placed := svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}})
@@ -833,6 +954,84 @@ func TestPlaceOrder_AttachesToOpenSession(t *testing.T) {
 	o := repo.orders[repo.byRef[placed.Value().Ref]]
 	if !o.SessionID.Valid {
 		t.Fatalf("order not attached to open session")
+	}
+}
+
+// ============================ floor / occupancy (GAP 9) ============================
+
+func TestFloor_ListsOccupiedTablesWithOwnerAndOrders(t *testing.T) {
+	svc, _, scope, itemID := build(t)
+	opened := svc.OpenSession(context.Background(), scope.BusinessID, scope.BranchID, OpenSessionReq{TableID: scope.TableID.String()})
+	sessionID := uuid.MustParse(opened.Value().ID)
+	// place an order at the table so openOrders > 0
+	svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}})
+	// assign a waiter
+	waiter := uuid.New()
+	if r := svc.AssignSession(context.Background(), scope.BusinessID, sessionID, &waiter); !r.IsOk() {
+		t.Fatalf("assign failed: %+v", r)
+	}
+
+	fl := svc.Floor(context.Background(), scope.BusinessID, scope.BranchID)
+	if !fl.IsOk() || len(fl.Value()) != 1 {
+		t.Fatalf("floor should list the one occupied table, got %d", len(fl.Value()))
+	}
+	ft := fl.Value()[0]
+	if ft.TableID != scope.TableID.String() || ft.OwnerUserID == nil || *ft.OwnerUserID != waiter.String() {
+		t.Fatalf("floor table missing owner: %+v", ft)
+	}
+	if ft.OpenOrders < 1 {
+		t.Fatalf("floor table should show the open order, got %d", ft.OpenOrders)
+	}
+}
+
+func TestSetSeatedCount_Updates(t *testing.T) {
+	svc, _, scope, _ := build(t)
+	opened := svc.OpenSession(context.Background(), scope.BusinessID, scope.BranchID, OpenSessionReq{TableID: scope.TableID.String()})
+	sessionID := uuid.MustParse(opened.Value().ID)
+	n := int32(4)
+	r := svc.SetSeatedCount(context.Background(), scope.BusinessID, sessionID, &n)
+	if !r.IsOk() || r.Value().SeatedCount == nil || *r.Value().SeatedCount != 4 {
+		t.Fatalf("seated count not set: %+v", r.Value())
+	}
+}
+
+// ============================ stations (GAP 7) ============================
+
+func TestStations_CRUDAndRouteTicket(t *testing.T) {
+	svc, repo, scope, itemID := build(t)
+	// create
+	cr := svc.CreateStation(context.Background(), scope.BusinessID, scope.BranchID, "Grill", 1)
+	if !cr.IsOk() {
+		t.Fatalf("create station failed: %+v", cr)
+	}
+	stationID := uuid.MustParse(cr.Value().ID)
+	// list
+	ls := svc.ListStations(context.Background(), scope.BusinessID, scope.BranchID)
+	if !ls.IsOk() || len(ls.Value()) != 1 || ls.Value()[0].Name != "Grill" {
+		t.Fatalf("list stations wrong: %+v", ls.Value())
+	}
+	// update
+	up := svc.UpdateStation(context.Background(), scope.BusinessID, stationID, "Grill Station", 2)
+	if !up.IsOk() || up.Value().Name != "Grill Station" {
+		t.Fatalf("update station failed: %+v", up)
+	}
+	// route a real ticket to it
+	placed := svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}})
+	ticketID := repo.byOrder[repo.byRef[placed.Value().Ref]]
+	rt := svc.RouteTicket(context.Background(), scope.BusinessID, ticketID, &stationID)
+	if !rt.IsOk() || rt.Value().StationID == nil || *rt.Value().StationID != stationID.String() {
+		t.Fatalf("route ticket failed: %+v", rt.Value())
+	}
+	// routing to a non-existent station is a clean 404
+	ghost := uuid.New()
+	bad := svc.RouteTicket(context.Background(), scope.BusinessID, ticketID, &ghost)
+	if bad.IsOk() || bad.Failure().Code.Identity != CodeStationNotFound.Identity {
+		t.Fatalf("want station-not-found, got %+v", bad.Failure())
+	}
+	// delete
+	del := svc.DeleteStation(context.Background(), scope.BusinessID, stationID)
+	if !del.IsOk() {
+		t.Fatalf("delete station failed: %+v", del)
 	}
 }
 

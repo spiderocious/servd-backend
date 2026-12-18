@@ -82,6 +82,19 @@ func (r *pgRepo) CreateBranch(ctx context.Context, businessID uuid.UUID, name st
 	})
 }
 
+// GetDefaultBranch returns the business's default ("Main") branch — the one Signup creates with
+// is_default=true. Used to default a staff member's home branch when an invite omits one (GAP 12).
+func (r *pgRepo) GetDefaultBranch(ctx context.Context, businessID uuid.UUID) (BranchRow, bool, error) {
+	row, err := r.q.GetDefaultBranch(ctx, businessID)
+	if isNoRows(err) {
+		return BranchRow{}, false, nil
+	}
+	if err != nil {
+		return BranchRow{}, false, err
+	}
+	return row, true, nil
+}
+
 // --- roles ---
 
 func (r *pgRepo) CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool) (RoleRow, error) {
@@ -134,6 +147,28 @@ func (r *pgRepo) CreateUser(ctx context.Context, p NewUser) (UserRow, error) {
 		RoleID:       optUUID(p.RoleID),
 		HomeBranchID: optUUID(p.HomeBranchID),
 	})
+}
+
+func (r *pgRepo) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID, p StaffPatch) (UserRow, bool, error) {
+	name := ""
+	if p.Name != nil {
+		name = *p.Name
+	}
+	row, err := r.q.UpdateStaff(ctx, db.UpdateStaffParams{
+		ID:           userID,
+		BusinessID:   businessID,
+		Name:         name,
+		Phone:        p.Phone,
+		RoleID:       optUUID(p.RoleID),
+		HomeBranchID: optUUID(p.HomeBranchID),
+	})
+	if isNoRows(err) {
+		return UserRow{}, false, nil
+	}
+	if err != nil {
+		return UserRow{}, false, err
+	}
+	return row, true, nil
 }
 
 func (r *pgRepo) ListUsers(ctx context.Context, businessID uuid.UUID) ([]UserRow, error) {

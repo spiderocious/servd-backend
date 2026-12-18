@@ -74,6 +74,27 @@ type OpenSessionReq struct {
 	SeatedCount *int32 `json:"seatedCount"`
 }
 
+// AssignSessionReq sets or clears the waiter who owns a table (GAP 9). A nil/empty ownerUserId clears it.
+type AssignSessionReq struct {
+	OwnerUserID *string `json:"ownerUserId"`
+}
+
+// SetSeatedReq updates a table's guest count (GAP 9).
+type SetSeatedReq struct {
+	SeatedCount *int32 `json:"seatedCount"`
+}
+
+// StationInput is the create/update body for a kitchen station (GAP 7).
+type StationInput struct {
+	Name      string `json:"name"`
+	SortOrder int32  `json:"sortOrder"`
+}
+
+// RouteTicketReq routes a ticket to a station, or clears it with a nil/empty stationId (GAP 7).
+type RouteTicketReq struct {
+	StationID *string `json:"stationId"`
+}
+
 // ============================ wire responses ============================
 
 // OrderView is the full order as staff see it (money included).
@@ -170,6 +191,7 @@ type TicketView struct {
 	OrderID   string           `json:"orderId"`
 	OrderRef  string           `json:"orderRef"`
 	TableID   *string          `json:"tableId"`
+	StationID *string          `json:"stationId"` // GAP 7: the kitchen station this ticket is routed to, if any
 	Status    string           `json:"status"`
 	Late      bool             `json:"late"`
 	Note      *string          `json:"note"`
@@ -189,6 +211,7 @@ type TicketLineView struct {
 	Qty            int32    `json:"qty"`
 	Note           *string  `json:"note"`
 	Done           bool     `json:"done"`
+	DoneAt         *string  `json:"doneAt"` // ISO; null until the line is ticked done (GAP 6: per-dish prep timing)
 }
 
 // SessionView is a table session (RFC §3e).
@@ -197,8 +220,30 @@ type SessionView struct {
 	BranchID    string  `json:"branchId"`
 	TableID     string  `json:"tableId"`
 	SeatedCount *int32  `json:"seatedCount"`
+	OwnerUserID *string `json:"ownerUserId"` // GAP 9: the waiter who owns this table, if assigned
 	OpenedAt    string  `json:"openedAt"`
 	ClosedAt    *string `json:"closedAt"`
+}
+
+// StationView is a kitchen station (GAP 7).
+type StationView struct {
+	ID        string `json:"id"`
+	BranchID  string `json:"branchId"`
+	Name      string `json:"name"`
+	SortOrder int32  `json:"sortOrder"`
+}
+
+// FloorTableView is one occupied table on the waiter floor plan (GAP 9). A table appears here when
+// it has an open session; occupancy/ownership/guest-count come from that session. "calling" state is
+// overlaid by the client from the calls board (per-area), which it already consumes — the floor view
+// stays within the order domain and doesn't reach into calls.
+type FloorTableView struct {
+	TableID     string  `json:"tableId"`
+	SessionID   string  `json:"sessionId"`
+	OwnerUserID *string `json:"ownerUserId"` // the waiter who owns it, if assigned
+	SeatedCount *int32  `json:"seatedCount"`
+	OpenedAt    string  `json:"openedAt"`
+	OpenOrders  int     `json:"openOrders"` // count of this table's not-served/not-voided orders
 }
 
 // ============================ mappers (row → wire) ============================
@@ -299,7 +344,7 @@ func toTrackView(o db.Order, lines []db.OrderLine) OrderTrackView {
 }
 
 // toTicketView maps a ticket + its order (for ref/placed/target) + line states to the kitchen view.
-func toTicketView(t db.Ticket, o db.Order, lines []db.OrderLine, states map[uuid.UUID]bool) TicketView {
+func toTicketView(t db.Ticket, o db.Order, lines []db.OrderLine, states map[uuid.UUID]db.TicketLineState) TicketView {
 	target := o.PlacedAt.Add(time.Duration(o.PrepTargetMinutes) * time.Minute)
 	v := TicketView{
 		ID:        t.ID.String(),
@@ -318,7 +363,12 @@ func toTicketView(t db.Ticket, o db.Order, lines []db.OrderLine, states map[uuid
 		s := uuid.UUID(o.TableID.Bytes).String()
 		v.TableID = &s
 	}
+	if t.StationID.Valid {
+		s := uuid.UUID(t.StationID.Bytes).String()
+		v.StationID = &s
+	}
 	for _, l := range lines {
+		st := states[l.ID]
 		v.Lines = append(v.Lines, TicketLineView{
 			OrderLineID:    l.ID.String(),
 			ItemName:       l.ItemNameSnapshot,
@@ -326,14 +376,15 @@ func toTicketView(t db.Ticket, o db.Order, lines []db.OrderLine, states map[uuid
 			SideLabels:     nonNilStrings(l.SideLabelsSnapshot),
 			Qty:            l.Qty,
 			Note:           l.Note,
-			Done:           states[l.ID],
+			Done:           st.Done,
+			DoneAt:         isoPtr(st.DoneAt), // GAP 6: when the line was ticked done, for per-dish prep timing
 		})
 	}
 	return v
 }
 
 func toSessionView(s db.TableSession) SessionView {
-	return SessionView{
+	v := SessionView{
 		ID:          s.ID.String(),
 		BranchID:    s.BranchID.String(),
 		TableID:     s.TableID.String(),
@@ -341,6 +392,15 @@ func toSessionView(s db.TableSession) SessionView {
 		OpenedAt:    iso(s.OpenedAt),
 		ClosedAt:    isoPtr(s.ClosedAt),
 	}
+	if s.OwnerUserID.Valid {
+		id := uuid.UUID(s.OwnerUserID.Bytes).String()
+		v.OwnerUserID = &id
+	}
+	return v
+}
+
+func toStationView(s db.Station) StationView {
+	return StationView{ID: s.ID.String(), BranchID: s.BranchID.String(), Name: s.Name, SortOrder: s.SortOrder}
 }
 
 // decodeTaxLines parses the frozen jsonb tax_lines back to typed lines for the wire. A bad/empty

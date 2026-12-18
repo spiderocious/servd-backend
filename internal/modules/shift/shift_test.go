@@ -10,6 +10,7 @@ import (
 	"servd/backend/internal/platform/httpx"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // fakeRepo is an in-memory shift Repository. It models the one-live-shift-per-user invariant: a
@@ -107,13 +108,16 @@ func (f *fakeRepo) StartAdhoc(ctx context.Context, biz, user, branch uuid.UUID, 
 	f.shifts[s.ID] = s
 	return s, true, nil
 }
-func (f *fakeRepo) Break(ctx context.Context, biz, id uuid.UUID, cover *uuid.UUID) (db.Shift, bool, error) {
+func (f *fakeRepo) Break(ctx context.Context, biz, id uuid.UUID, cover *uuid.UUID, minutes *int32) (db.Shift, bool, error) {
 	s, ok := f.shifts[id]
 	if !ok || s.BusinessID != biz || s.State != StateOn {
 		return db.Shift{}, false, nil
 	}
 	now := time.Now().UTC()
-	s.State, s.BreakStartedAt = StateBreak, &now
+	s.State, s.BreakStartedAt, s.BreakMinutes = StateBreak, &now, minutes
+	if cover != nil {
+		s.CoverUserID = pgtype.UUID{Bytes: *cover, Valid: true}
+	}
 	f.shifts[id] = s
 	return s, true, nil
 }
@@ -122,19 +126,35 @@ func (f *fakeRepo) Resume(ctx context.Context, biz, id uuid.UUID) (db.Shift, boo
 	if !ok || s.BusinessID != biz || s.State != StateBreak {
 		return db.Shift{}, false, nil
 	}
-	s.State, s.BreakStartedAt = StateOn, nil
+	s.State, s.BreakStartedAt, s.BreakMinutes, s.CoverUserID = StateOn, nil, nil, pgtype.UUID{}
 	f.shifts[id] = s
 	return s, true, nil
 }
-func (f *fakeRepo) End(ctx context.Context, biz, id uuid.UUID) (db.Shift, bool, error) {
+func (f *fakeRepo) End(ctx context.Context, biz, id uuid.UUID, handover *uuid.UUID) (db.Shift, bool, error) {
 	s, ok := f.shifts[id]
 	if !ok || s.BusinessID != biz || (s.State != StateOn && s.State != StateBreak) {
 		return db.Shift{}, false, nil
 	}
 	now := time.Now().UTC()
 	s.State, s.EndsAt = StateOff, &now
+	if handover != nil {
+		s.HandoverUserID = pgtype.UUID{Bytes: *handover, Valid: true}
+	}
 	f.shifts[id] = s
 	return s, true, nil
+}
+
+func (f *fakeRepo) ListActiveForBranch(ctx context.Context, biz, branch uuid.UUID) ([]db.ListActiveShiftsForBranchRow, error) {
+	out := []db.ListActiveShiftsForBranchRow{}
+	for _, s := range f.shifts {
+		if s.BusinessID == biz && s.BranchID == branch && (s.State == StateOn || s.State == StateBreak) {
+			out = append(out, db.ListActiveShiftsForBranchRow{
+				ID: s.ID, BusinessID: s.BusinessID, UserID: s.UserID, BranchID: s.BranchID,
+				State: s.State, AreasTonight: s.AreasTonight, StartedAt: s.StartedAt, UserName: "Teammate",
+			})
+		}
+	}
+	return out, nil
 }
 
 func assertFail[T any](t *testing.T, r httpx.ServiceResult[T], want codes.Code) {
@@ -206,13 +226,70 @@ func TestBreakResumeEnd_Flow(t *testing.T) {
 	if r := svc.Resume(context.Background(), biz, user); !r.IsOk() || r.Value().State != StateOn {
 		t.Fatalf("resume failed: %+v", r)
 	}
-	if r := svc.End(context.Background(), biz, user); !r.IsOk() || r.Value().State != StateOff {
+	if r := svc.End(context.Background(), biz, user, EndReq{}); !r.IsOk() || r.Value().State != StateOff {
 		t.Fatalf("end failed: %+v", r)
 	}
 	// nothing live now → me.current is nil
 	me := svc.Me(context.Background(), user)
 	if !me.IsOk() || me.Value().Current != nil {
 		t.Fatalf("expected no current shift after end: %+v", me.Value())
+	}
+}
+
+// GAP 11: a break can carry a duration, surfaced on the view for the client countdown; a
+// non-positive duration is rejected.
+func TestBreak_WithMinutes(t *testing.T) {
+	svc := NewService(newFake(), nil)
+	biz, user, branch := uuid.New(), uuid.New(), uuid.New()
+	b := branch.String()
+	svc.Start(context.Background(), biz, user, StartReq{BranchID: &b})
+
+	mins := int32(15)
+	r := svc.Break(context.Background(), biz, user, BreakReq{Minutes: &mins})
+	if !r.IsOk() || r.Value().BreakMinutes == nil || *r.Value().BreakMinutes != 15 {
+		t.Fatalf("break minutes not carried: %+v", r.Value())
+	}
+	// resume clears the duration
+	rr := svc.Resume(context.Background(), biz, user)
+	if !rr.IsOk() || rr.Value().BreakMinutes != nil {
+		t.Fatalf("resume should clear break minutes: %+v", rr.Value())
+	}
+	// a zero/negative duration is rejected
+	svc.Break(context.Background(), biz, user, BreakReq{}) // back on break (no minutes)
+	svc.Resume(context.Background(), biz, user)
+	bad := int32(0)
+	assertFail(t, svc.Break(context.Background(), biz, user, BreakReq{Minutes: &bad}), CodeValidation)
+}
+
+// GAP 8: ending a shift can record a hand-off colleague, surfaced on the view.
+func TestEnd_WithHandover(t *testing.T) {
+	svc := NewService(newFake(), nil)
+	biz, user, branch := uuid.New(), uuid.New(), uuid.New()
+	colleague := uuid.New().String()
+	b := branch.String()
+	svc.Start(context.Background(), biz, user, StartReq{BranchID: &b})
+
+	r := svc.End(context.Background(), biz, user, EndReq{HandoverUserID: &colleague})
+	if !r.IsOk() || r.Value().HandoverUserID == nil || *r.Value().HandoverUserID != colleague {
+		t.Fatalf("handover not recorded: %+v", r.Value())
+	}
+}
+
+// GAP 10: the roster lists everyone currently on shift at a branch.
+func TestRoster_ListsActiveStaff(t *testing.T) {
+	svc := NewService(newFake(), nil)
+	biz, branch := uuid.New(), uuid.New()
+	b := branch.String()
+	u1, u2, u3 := uuid.New(), uuid.New(), uuid.New()
+	svc.Start(context.Background(), biz, u1, StartReq{BranchID: &b})
+	svc.Start(context.Background(), biz, u2, StartReq{BranchID: &b})
+	// u3 starts then ends — must NOT appear
+	svc.Start(context.Background(), biz, u3, StartReq{BranchID: &b})
+	svc.End(context.Background(), biz, u3, EndReq{})
+
+	r := svc.Roster(context.Background(), biz, branch)
+	if !r.IsOk() || len(r.Value()) != 2 {
+		t.Fatalf("roster should list the 2 active staff, got %d", len(r.Value()))
 	}
 }
 

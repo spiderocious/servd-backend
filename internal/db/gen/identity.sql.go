@@ -753,6 +753,56 @@ func (q *Queries) UpdateRolePermissions(ctx context.Context, arg UpdateRolePermi
 	return i, err
 }
 
+const updateStaff = `-- name: UpdateStaff :one
+UPDATE users
+SET name           = COALESCE(NULLIF($1::text, ''), name),
+    phone          = COALESCE($2, phone),
+    role_id        = COALESCE($3, role_id),
+    home_branch_id = COALESCE($4, home_branch_id),
+    updated_at     = now()
+WHERE id = $5 AND business_id = $6
+RETURNING id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at
+`
+
+type UpdateStaffParams struct {
+	Name         string
+	Phone        *string
+	RoleID       pgtype.UUID
+	HomeBranchID pgtype.UUID
+	ID           uuid.UUID
+	BusinessID   uuid.UUID
+}
+
+// Partial staff update (GAP 12): name/phone/role_id/home_branch_id, each applied only when a value
+// is supplied so a caller that sends just one field doesn't blank the rest. name uses NULLIF (blank
+// ⇒ unchanged); phone/role_id/home_branch_id use COALESCE on a nullable arg (NULL ⇒ unchanged). The
+// owner guard and "role belongs to this business / isn't the owner role" checks live in the service.
+// Email is intentionally not updatable here (identity is keyed on it; changing it is a separate flow).
+func (q *Queries) UpdateStaff(ctx context.Context, arg UpdateStaffParams) (User, error) {
+	row := q.db.QueryRow(ctx, updateStaff,
+		arg.Name,
+		arg.Phone,
+		arg.RoleID,
+		arg.HomeBranchID,
+		arg.ID,
+		arg.BusinessID,
+	)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.Name,
+		&i.Email,
+		&i.Phone,
+		&i.Status,
+		&i.RoleID,
+		&i.HomeBranchID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const upsertCredentials = `-- name: UpsertCredentials :one
 INSERT INTO credentials (user_id, password_hash, totp_secret, backup_codes, pin_hash)
 VALUES ($1, $2, $3, $4, $5)

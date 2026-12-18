@@ -17,6 +17,14 @@ DELETE FROM tables WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_i
 -- name: ListTablesForBusiness :many
 SELECT * FROM tables WHERE business_id = sqlc.arg(business_id) ORDER BY label;
 
+-- name: ListTablesForBranch :many
+-- GAP 3: the floor staff (kitchen/waiter) need table labels/areas/seats for their branch, which the
+-- owner-only ListTablesForBusiness didn't give them. Branch-scoped so a staff token sees only its
+-- own branch's tables.
+SELECT * FROM tables
+WHERE business_id = sqlc.arg(business_id) AND branch_id = sqlc.arg(branch_id)
+ORDER BY label;
+
 -- ===== QR tokens (one active token per table, baked into the QR) =====
 
 -- name: GetActiveTokenForTable :one

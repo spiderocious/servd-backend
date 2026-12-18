@@ -23,6 +23,8 @@ var (
 	CodeBreak   = codes.New("SV-SHIFT-OK-0012", "shift.break", codes.SevOK, http.StatusOK)
 	CodeResumed = codes.New("SV-SHIFT-OK-0013", "shift.resumed", codes.SevOK, http.StatusOK)
 	CodeEnded   = codes.New("SV-SHIFT-OK-0014", "shift.ended", codes.SevOK, http.StatusOK)
+	// CodeRoster — everyone currently on shift at a branch (GAP 10).
+	CodeRoster  = codes.New("SV-SHIFT-OK-0015", "shift.roster", codes.SevOK, http.StatusOK)
 
 	// validation
 	CodeValidation = codes.New("SV-SHIFT-ERR-0001", "shift.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
@@ -52,6 +54,7 @@ func init() {
 		"shift.break":            "You're on break.",
 		"shift.resumed":          "Welcome back.",
 		"shift.ended":            "Shift ended.",
+		"shift.roster":           "OK",
 		"shift.validation":       "Some fields need attention.",
 		"shift.bad_window":       "The shift's end must be after its start.",
 		"shift.not_found":        "We couldn't find that shift.",
@@ -68,7 +71,7 @@ func init() {
 func requiredMessageKeys() []string {
 	return []string{
 		"shift.scheduled", "shift.schedule_list", "shift.schedule_updated", "shift.schedule_deleted",
-		"shift.me", "shift.started", "shift.break", "shift.resumed", "shift.ended",
+		"shift.me", "shift.started", "shift.break", "shift.resumed", "shift.ended", "shift.roster",
 		"shift.validation", "shift.bad_window", "shift.not_found",
 		"shift.already_on", "shift.not_on", "shift.not_on_break", "shift.not_scheduled", "shift.persist",
 	}

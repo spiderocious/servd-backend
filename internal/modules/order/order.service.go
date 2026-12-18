@@ -545,11 +545,40 @@ func (s *service) ResolveGuestOrder(ctx context.Context, token, ref string) (Pay
 
 // ============================ KITCHEN TICKETS ============================
 
-// ListTickets is the kitchen display (GET /branches/:id/tickets): active tickets only (not ready).
-func (s *service) ListTickets(ctx context.Context, businessID, branchID uuid.UUID) httpx.ServiceResult[[]TicketView] {
-	rows, err := s.repo.ListTicketsForBranch(ctx, businessID, branchID)
-	if err != nil {
-		return persist[[]TicketView]("list tickets", err)
+// ListTickets is the kitchen display (GET /branches/:id/tickets). The optional status filter controls
+// which tickets come back (GAP 5 — a ready ticket was previously unfetchable at the ticket level):
+//
+//	"" / "active" — the live board: new + preparing, NOT ready (default; unchanged behaviour).
+//	"ready"       — only plated/ready tickets (wires the previously-dead ListReadyTicketsForBranch).
+//	"all"         — active + ready, so a client can build a full Kanban (new/preparing/ready) in one call.
+//
+// A ticket leaves the active board once it's marked ready; "ready"/"all" are how the Ready column and
+// per-dish prep timing (GAP 6) get the ready rows back.
+func (s *service) ListTickets(ctx context.Context, businessID, branchID uuid.UUID, status string) httpx.ServiceResult[[]TicketView] {
+	var rows []db.Ticket
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "ready":
+		r, err := s.repo.ListReadyTicketsForBranch(ctx, businessID, branchID)
+		if err != nil {
+			return persist[[]TicketView]("list ready tickets", err)
+		}
+		rows = r
+	case "all":
+		active, err := s.repo.ListTicketsForBranch(ctx, businessID, branchID)
+		if err != nil {
+			return persist[[]TicketView]("list tickets", err)
+		}
+		ready, err := s.repo.ListReadyTicketsForBranch(ctx, businessID, branchID)
+		if err != nil {
+			return persist[[]TicketView]("list ready tickets", err)
+		}
+		rows = append(active, ready...)
+	default: // "" / "active" / anything else → the live board, unchanged
+		r, err := s.repo.ListTicketsForBranch(ctx, businessID, branchID)
+		if err != nil {
+			return persist[[]TicketView]("list tickets", err)
+		}
+		rows = r
 	}
 	out := make([]TicketView, 0, len(rows))
 	for _, t := range rows {
@@ -738,6 +767,169 @@ func (s *service) CloseSession(ctx context.Context, businessID, sessionID uuid.U
 	return httpx.Ok(toSessionView(closed), CodeSessionClosed)
 }
 
+// ============================ floor / occupancy (GAP 9) ============================
+
+// Floor is the waiter floor plan (GET /staff/branches/:id/floor): every table with an open session,
+// carrying its owner (assigned waiter), guest count, and how many open orders it has. Table labels
+// are joined client-side from the staff tables endpoint (GAP 3); the "calling" state is overlaid from
+// the calls board the client already consumes — the order module owns occupancy/ownership only.
+func (s *service) Floor(ctx context.Context, businessID, branchID uuid.UUID) httpx.ServiceResult[[]FloorTableView] {
+	sessions, err := s.repo.ListOpenSessionsForBranch(ctx, businessID, branchID)
+	if err != nil {
+		return persist[[]FloorTableView]("open sessions", err)
+	}
+	// Count open (not served/voided) orders per table in one branch read.
+	orders, err := s.repo.ListOrdersForBranch(ctx, businessID, branchID, nil, nil, nil, 500)
+	if err != nil {
+		return persist[[]FloorTableView]("branch orders", err)
+	}
+	openByTable := map[uuid.UUID]int{}
+	for _, o := range orders {
+		if o.Status == StatusServed || o.Status == StatusVoided || !o.TableID.Valid {
+			continue
+		}
+		openByTable[uuid.UUID(o.TableID.Bytes)]++
+	}
+	out := make([]FloorTableView, 0, len(sessions))
+	for _, sess := range sessions {
+		ft := FloorTableView{
+			TableID:     sess.TableID.String(),
+			SessionID:   sess.ID.String(),
+			SeatedCount: sess.SeatedCount,
+			OpenedAt:    iso(sess.OpenedAt),
+			OpenOrders:  openByTable[sess.TableID],
+		}
+		if sess.OwnerUserID.Valid {
+			id := uuid.UUID(sess.OwnerUserID.Bytes).String()
+			ft.OwnerUserID = &id
+		}
+		out = append(out, ft)
+	}
+	return httpx.Ok(out, CodeFloor)
+}
+
+// AssignSession sets (or clears) the waiter who owns a table session — "this is Blessing's table"
+// and end-of-shift hand-off both write through here. A nil ownerUserID clears ownership.
+func (s *service) AssignSession(ctx context.Context, businessID, sessionID uuid.UUID, ownerUserID *uuid.UUID) httpx.ServiceResult[SessionView] {
+	sess, found, err := s.repo.GetTableSession(ctx, businessID, sessionID)
+	if err != nil {
+		return persist[SessionView]("get session", err)
+	}
+	if !found {
+		return fail[SessionView](CodeSessionNotFound)
+	}
+	if sess.ClosedAt != nil {
+		return fail[SessionView](CodeSessionClosedErr)
+	}
+	if err := s.repo.SetSessionOwner(ctx, businessID, sessionID, ownerUserID); err != nil {
+		return persist[SessionView]("set owner", err)
+	}
+	sess, _, _ = s.repo.GetTableSession(ctx, businessID, sessionID)
+	return httpx.Ok(toSessionView(sess), CodeSessionUpdated)
+}
+
+// SetSeatedCount updates how many guests are at a table (GAP 9 — the seat-a-walk-in flow).
+func (s *service) SetSeatedCount(ctx context.Context, businessID, sessionID uuid.UUID, seated *int32) httpx.ServiceResult[SessionView] {
+	sess, found, err := s.repo.GetTableSession(ctx, businessID, sessionID)
+	if err != nil {
+		return persist[SessionView]("get session", err)
+	}
+	if !found {
+		return fail[SessionView](CodeSessionNotFound)
+	}
+	if sess.ClosedAt != nil {
+		return fail[SessionView](CodeSessionClosedErr)
+	}
+	if err := s.repo.SetSessionSeatedCount(ctx, businessID, sessionID, seated); err != nil {
+		return persist[SessionView]("set seated", err)
+	}
+	sess, _, _ = s.repo.GetTableSession(ctx, businessID, sessionID)
+	return httpx.Ok(toSessionView(sess), CodeSessionUpdated)
+}
+
+// ============================ stations (GAP 7) ============================
+
+func (s *service) ListStations(ctx context.Context, businessID, branchID uuid.UUID) httpx.ServiceResult[[]StationView] {
+	rows, err := s.repo.ListStationsForBranch(ctx, businessID, branchID)
+	if err != nil {
+		return persist[[]StationView]("list stations", err)
+	}
+	out := make([]StationView, 0, len(rows))
+	for _, st := range rows {
+		out = append(out, toStationView(st))
+	}
+	return httpx.Ok(out, CodeStationList)
+}
+
+func (s *service) CreateStation(ctx context.Context, businessID, branchID uuid.UUID, name string, sort int32) httpx.ServiceResult[StationView] {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return failFields[StationView](CodeValidation, map[string]string{"name": "required"})
+	}
+	st, err := s.repo.CreateStation(ctx, businessID, branchID, name, sort)
+	if err != nil {
+		return persist[StationView]("create station", err)
+	}
+	return httpx.Ok(toStationView(st), CodeStationSaved)
+}
+
+func (s *service) UpdateStation(ctx context.Context, businessID, stationID uuid.UUID, name string, sort int32) httpx.ServiceResult[StationView] {
+	st, found, err := s.repo.UpdateStation(ctx, businessID, stationID, strings.TrimSpace(name), sort)
+	if err != nil {
+		return persist[StationView]("update station", err)
+	}
+	if !found {
+		return fail[StationView](CodeStationNotFound)
+	}
+	return httpx.Ok(toStationView(st), CodeStationUpdated)
+}
+
+func (s *service) DeleteStation(ctx context.Context, businessID, stationID uuid.UUID) httpx.ServiceResult[struct{}] {
+	if _, found, err := s.repo.GetStation(ctx, businessID, stationID); err != nil {
+		return persist[struct{}]("get station", err)
+	} else if !found {
+		return fail[struct{}](CodeStationNotFound)
+	}
+	if err := s.repo.DeleteStation(ctx, businessID, stationID); err != nil {
+		return persist[struct{}]("delete station", err)
+	}
+	return httpx.Ok(struct{}{}, CodeStationRemoved)
+}
+
+// RouteTicket assigns a ticket to a station (or clears it with a nil stationID). A given stationID is
+// validated to exist in this business first, so a bad id is a clean 404, not a silent SET NULL.
+func (s *service) RouteTicket(ctx context.Context, businessID, ticketID uuid.UUID, stationID *uuid.UUID) httpx.ServiceResult[TicketView] {
+	t, found, err := s.repo.GetTicket(ctx, businessID, ticketID)
+	if err != nil {
+		return persist[TicketView]("get ticket", err)
+	}
+	if !found {
+		return fail[TicketView](CodeTicketNotFound)
+	}
+	if stationID != nil {
+		if _, ok, serr := s.repo.GetStation(ctx, businessID, *stationID); serr != nil {
+			return persist[TicketView]("get station", serr)
+		} else if !ok {
+			return fail[TicketView](CodeStationNotFound)
+		}
+	}
+	if err := s.repo.SetTicketStation(ctx, businessID, ticketID, stationID); err != nil {
+		return persist[TicketView]("route ticket", err)
+	}
+	v, err := s.ticketView(ctx, t)
+	if err != nil {
+		return persist[TicketView]("compose ticket", err)
+	}
+	// reflect the new station in the returned view (ticketView re-reads line states, not the ticket row)
+	if stationID != nil {
+		sid := stationID.String()
+		v.StationID = &sid
+	} else {
+		v.StationID = nil
+	}
+	return httpx.Ok(v, CodeTicketRouted)
+}
+
 // ============================ helpers ============================
 
 func (s *service) orderViewOf(ctx context.Context, o db.Order, okCode codes.Code) httpx.ServiceResult[OrderView] {
@@ -782,9 +974,9 @@ func (s *service) ticketViewTx(ctx context.Context, r Repository, t db.Ticket) (
 	if err != nil {
 		return TicketView{}, err
 	}
-	stateMap := make(map[uuid.UUID]bool, len(states))
+	stateMap := make(map[uuid.UUID]db.TicketLineState, len(states))
 	for _, st := range states {
-		stateMap[st.OrderLineID] = st.Done
+		stateMap[st.OrderLineID] = st
 	}
 	return toTicketView(t, o, lines, stateMap), nil
 }

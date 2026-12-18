@@ -99,6 +99,14 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		branch.GET("/orders", m.requireTakeOrders, m.controller.listOrders)   // register board
 		branch.GET("/tickets", m.requireTakeOrders, m.controller.listTickets) // kitchen display
 		branch.POST("/sessions", m.requireManageTables, m.controller.openSession)
+		// GAP 9: the waiter floor plan — occupancy/ownership of the branch's open tables. take-orders
+		// (waiters + managers + kitchen) rather than manage-tables (owner-only), since the floor is
+		// run by staff, not the owner.
+		branch.GET("/floor", m.requireTakeOrders, m.controller.floor)
+		// GAP 7: kitchen stations for the branch — list + create. take-orders gates the kitchen board,
+		// so the same staff that run tickets can see/define stations.
+		branch.GET("/stations", m.requireTakeOrders, m.controller.listStations)
+		branch.POST("/stations", m.requireTakeOrders, m.controller.createStation)
 	}
 
 	// ---- staff: kitchen tickets ----
@@ -109,14 +117,27 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		tickets.POST("/:ticketId/start", m.controller.startTicket)
 		tickets.POST("/:ticketId/ready", m.controller.readyTicket)
 		tickets.POST("/:ticketId/lines/:lineId/done", m.controller.lineDone)
+		tickets.POST("/:ticketId/station", m.controller.routeTicket) // GAP 7: route a ticket to a station
+	}
+
+	// ---- staff: kitchen stations (GAP 7) — update/delete by id ----
+	stations := r.Group("/staff/stations")
+	stations.Use(m.auth, m.requireTakeOrders)
+	{
+		stations.PATCH("/:stationId", m.controller.updateStation)
+		stations.DELETE("/:stationId", m.controller.deleteStation)
 	}
 
 	// ---- staff: table sessions ----
 	sessions := r.Group("/staff/sessions")
-	sessions.Use(m.auth, m.requireManageTables)
+	sessions.Use(m.auth)
 	{
-		sessions.GET("/:sessionId", m.controller.getSession)
-		sessions.POST("/:sessionId/close", m.controller.closeSession)
+		sessions.GET("/:sessionId", m.requireManageTables, m.controller.getSession)
+		sessions.POST("/:sessionId/close", m.requireManageTables, m.controller.closeSession)
+		// GAP 9: floor actions a waiter performs — assign/clear the owning waiter, set the guest count.
+		// take-orders (waiters) not manage-tables (owner-only).
+		sessions.POST("/:sessionId/assign", m.requireTakeOrders, m.controller.assignSession)
+		sessions.POST("/:sessionId/seated", m.requireTakeOrders, m.controller.setSeated)
 	}
 
 	// ---- owner: cross-branch sales archive (FLAG-17) ----

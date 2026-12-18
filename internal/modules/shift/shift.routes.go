@@ -52,6 +52,10 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		me.POST("/end", m.controller.end)
 	}
 
+	// GAP 10: the colleague roster for a branch — who else is on shift right now — for the break-cover
+	// and end-of-shift hand-off pickers. Any signed-in staff may read it (same as their own Me shift).
+	r.GET("/staff/branches/:branchId/roster", m.auth, m.controller.roster)
+
 	// owner schedule — auth + manage-staff
 	sched := r.Group("/owner/schedule")
 	sched.Use(m.auth, m.requireManageStaff)

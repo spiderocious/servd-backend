@@ -55,19 +55,32 @@ VALUES (sqlc.arg(business_id), sqlc.arg(user_id), sqlc.arg(branch_id), 'on', now
 RETURNING *;
 
 -- name: BreakShift :one
+-- GAP 11: break_minutes carries the planned break length (nullable = open-ended) so the client can
+-- render a real countdown, not just "on break since …".
 UPDATE shifts
-SET state = 'break', break_started_at = now(), cover_user_id = sqlc.narg(cover_user_id), updated_at = now()
+SET state = 'break', break_started_at = now(), cover_user_id = sqlc.narg(cover_user_id),
+    break_minutes = sqlc.narg(break_minutes), updated_at = now()
 WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id) AND state = 'on'
 RETURNING *;
 
 -- name: ResumeShift :one
 UPDATE shifts
-SET state = 'on', break_started_at = NULL, cover_user_id = NULL, updated_at = now()
+SET state = 'on', break_started_at = NULL, cover_user_id = NULL, break_minutes = NULL, updated_at = now()
 WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id) AND state = 'break'
 RETURNING *;
 
 -- name: EndShift :one
+-- GAP 8: handover_user_id records the colleague who inherited this waiter's open tables at clock-out.
 UPDATE shifts
-SET state = 'off', ends_at = now(), updated_at = now()
+SET state = 'off', ends_at = now(), handover_user_id = sqlc.narg(handover_user_id), updated_at = now()
 WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id) AND state IN ('on','break')
 RETURNING *;
+
+-- name: ListActiveShiftsForBranch :many
+-- GAP 10: everyone currently on shift (on|break) at a branch — the colleague roster behind the
+-- break-cover and end-of-shift hand-off pickers. Joined to users for the display name.
+SELECT s.*, u.name AS user_name
+FROM shifts s JOIN users u ON u.id = s.user_id
+WHERE s.business_id = sqlc.arg(business_id) AND s.branch_id = sqlc.arg(branch_id)
+  AND s.state IN ('on','break')
+ORDER BY u.name;

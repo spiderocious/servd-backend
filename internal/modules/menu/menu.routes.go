@@ -102,6 +102,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	kitchen.Use(m.auth, m.requireSoldOut)
 	{
 		kitchen.GET("/menu", m.controller.kitchenBoard)
+		kitchen.GET("/items", m.controller.kitchenItems) // GAP 2: full named item list + per-size/add-on state
 		kitchen.POST("/availability", m.controller.setAvailability)
 	}
 }

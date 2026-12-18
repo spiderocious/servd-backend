@@ -100,8 +100,8 @@ func (r *pgRepo) StartAdhoc(ctx context.Context, businessID, userID, branchID uu
 	return s, true, nil
 }
 
-func (r *pgRepo) Break(ctx context.Context, businessID, id uuid.UUID, coverUserID *uuid.UUID) (db.Shift, bool, error) {
-	s, err := r.q.BreakShift(ctx, db.BreakShiftParams{CoverUserID: optUUID(coverUserID), ID: id, BusinessID: businessID})
+func (r *pgRepo) Break(ctx context.Context, businessID, id uuid.UUID, coverUserID *uuid.UUID, minutes *int32) (db.Shift, bool, error) {
+	s, err := r.q.BreakShift(ctx, db.BreakShiftParams{CoverUserID: optUUID(coverUserID), BreakMinutes: minutes, ID: id, BusinessID: businessID})
 	if noRows(err) {
 		return db.Shift{}, false, nil
 	}
@@ -116,10 +116,16 @@ func (r *pgRepo) Resume(ctx context.Context, businessID, id uuid.UUID) (db.Shift
 	return s, err == nil, err
 }
 
-func (r *pgRepo) End(ctx context.Context, businessID, id uuid.UUID) (db.Shift, bool, error) {
-	s, err := r.q.EndShift(ctx, db.EndShiftParams{ID: id, BusinessID: businessID})
+func (r *pgRepo) End(ctx context.Context, businessID, id uuid.UUID, handoverUserID *uuid.UUID) (db.Shift, bool, error) {
+	s, err := r.q.EndShift(ctx, db.EndShiftParams{HandoverUserID: optUUID(handoverUserID), ID: id, BusinessID: businessID})
 	if noRows(err) {
 		return db.Shift{}, false, nil
 	}
 	return s, err == nil, err
+}
+
+// ListActiveForBranch (GAP 10) returns everyone currently on shift at a branch, with display names,
+// for the roster/cover/hand-off pickers.
+func (r *pgRepo) ListActiveForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.ListActiveShiftsForBranchRow, error) {
+	return r.q.ListActiveShiftsForBranch(ctx, db.ListActiveShiftsForBranchParams{BusinessID: businessID, BranchID: branchID})
 }

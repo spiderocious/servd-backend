@@ -72,6 +72,18 @@ func (ct *controller) list(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.List(c.Request.Context(), biz))
 }
 
+func (ct *controller) listForBranch(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	branchID, ok := ct.idParam(c, "branchId")
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ListForBranch(c.Request.Context(), biz, branchID))
+}
+
 func (ct *controller) get(c *gin.Context) {
 	biz, ok := ct.biz(c)
 	if !ok {

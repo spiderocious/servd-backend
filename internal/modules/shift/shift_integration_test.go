@@ -56,7 +56,7 @@ func TestIntegration_ScheduleStartBreakResumeEnd(t *testing.T) {
 	if rs := svc.Resume(ctx, x.biz, x.user); !rs.IsOk() || rs.Value().State != StateOn {
 		t.Fatalf("resume failed: %+v", rs)
 	}
-	if en := svc.End(ctx, x.biz, x.user); !en.IsOk() || en.Value().State != StateOff {
+	if en := svc.End(ctx, x.biz, x.user, EndReq{}); !en.IsOk() || en.Value().State != StateOff {
 		t.Fatalf("end failed: %+v", en)
 	}
 	// DB confirms off

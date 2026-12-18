@@ -33,6 +33,8 @@ type Querier interface {
 	// come back ≤0 under the debit-positive convention; the caller negates to get spendable funds.
 	// Pair with LockBusinessLedger in the same tx to serialise concurrent holds for one business.
 	AvailableBalanceMinor(ctx context.Context, arg AvailableBalanceMinorParams) (int64, error)
+	// GAP 11: break_minutes carries the planned break length (nullable = open-ended) so the client can
+	// render a real countdown, not just "on break since …".
 	BreakShift(ctx context.Context, arg BreakShiftParams) (Shift, error)
 	BumpPinFail(ctx context.Context, userID uuid.UUID) (BumpPinFailRow, error)
 	BumpPrepTarget(ctx context.Context, arg BumpPrepTargetParams) (Order, error)
@@ -93,6 +95,8 @@ type Querier interface {
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
 	CreateSide(ctx context.Context, arg CreateSideParams) (Side, error)
 	CreateSideSet(ctx context.Context, arg CreateSideSetParams) (SideSet, error)
+	// ===== stations (GAP 7) =====
+	CreateStation(ctx context.Context, arg CreateStationParams) (Station, error)
 	// ===== subscriptions =====
 	CreateSubscription(ctx context.Context, arg CreateSubscriptionParams) (Subscription, error)
 	CreateTable(ctx context.Context, arg CreateTableParams) (Table, error)
@@ -113,9 +117,11 @@ type Querier interface {
 	DeleteMenuGroup(ctx context.Context, arg DeleteMenuGroupParams) error
 	DeleteRole(ctx context.Context, arg DeleteRoleParams) error
 	DeleteScheduledShift(ctx context.Context, arg DeleteScheduledShiftParams) error
+	DeleteStation(ctx context.Context, arg DeleteStationParams) error
 	DeleteTable(ctx context.Context, arg DeleteTableParams) error
 	DisableUser(ctx context.Context, arg DisableUserParams) error
 	DoneCall(ctx context.Context, arg DoneCallParams) (Call, error)
+	// GAP 8: handover_user_id records the colleague who inherited this waiter's open tables at clock-out.
 	EndShift(ctx context.Context, arg EndShiftParams) (Shift, error)
 	// Platform queries: outbox, idempotency keys, runtime config store.
 	EnqueueOutbox(ctx context.Context, arg EnqueueOutboxParams) (OutboxEvent, error)
@@ -188,6 +194,7 @@ type Querier interface {
 	GetSessionByRefresh(ctx context.Context, refreshHash string) (Session, error)
 	GetShift(ctx context.Context, arg GetShiftParams) (Shift, error)
 	GetSide(ctx context.Context, id uuid.UUID) (Side, error)
+	GetStation(ctx context.Context, arg GetStationParams) (Station, error)
 	GetSubscription(ctx context.Context, id uuid.UUID) (Subscription, error)
 	GetSubscriptionForBusiness(ctx context.Context, businessID uuid.UUID) (Subscription, error)
 	GetTable(ctx context.Context, arg GetTableParams) (Table, error)
@@ -208,6 +215,9 @@ type Querier interface {
 	// so the worker selects due subscriptions by (status, current_period_end).
 	// ===== plans (read-only catalogue) =====
 	ListActivePlans(ctx context.Context) ([]Plan, error)
+	// GAP 10: everyone currently on shift (on|break) at a branch — the colleague roster behind the
+	// break-cover and end-of-shift hand-off pickers. Joined to users for the display name.
+	ListActiveShiftsForBranch(ctx context.Context, arg ListActiveShiftsForBranchParams) ([]ListActiveShiftsForBranchRow, error)
 	// Active rules for a branch scope: rules scoped to this branch OR to all branches (branch_id NULL).
 	ListActiveTaxRules(ctx context.Context, arg ListActiveTaxRulesParams) ([]TaxRule, error)
 	ListAdminUsers(ctx context.Context) ([]AdminUser, error)
@@ -245,6 +255,9 @@ type Querier interface {
 	// their variation/side sets and the availability overlay. Owner authoring is CRUD on the same rows.
 	// ===== menu groups =====
 	ListMenuGroups(ctx context.Context, businessID uuid.UUID) ([]MenuGroup, error)
+	// GAP 9: every currently-open (not closed) table session for a branch — the occupancy signal behind
+	// the waiter floor plan (which tables are seated, by whom, how many guests).
+	ListOpenSessionsForBranch(ctx context.Context, arg ListOpenSessionsForBranchParams) ([]TableSession, error)
 	ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]OrderLine, error)
 	// Owner-facing cross-branch sales archive (FLAG-17): business-scoped (NOT branch-pinned, unlike the
 	// staff register board), optional branch/status filters, optional placed_at window, and KEYSET
@@ -280,11 +293,16 @@ type Querier interface {
 	ListSideSets(ctx context.Context, menuGroupID uuid.UUID) ([]SideSet, error)
 	ListSides(ctx context.Context, sideSetID uuid.UUID) ([]Side, error)
 	ListSidesForGroup(ctx context.Context, menuGroupID uuid.UUID) ([]Side, error)
+	ListStationsForBranch(ctx context.Context, arg ListStationsForBranchParams) ([]Station, error)
 	// The menu-group ids a table currently shows (FLAG-13), so the owner's "change menu groups" editor
 	// can pre-fill the current selection. Ordered by the group's own z_order for a stable UI.
 	ListTableMenuGroups(ctx context.Context, tableID uuid.UUID) ([]uuid.UUID, error)
 	// ===== tables (for QR + menu-group assignment) =====
 	ListTables(ctx context.Context, branchID uuid.UUID) ([]Table, error)
+	// GAP 3: the floor staff (kitchen/waiter) need table labels/areas/seats for their branch, which the
+	// owner-only ListTablesForBusiness didn't give them. Branch-scoped so a staff token sees only its
+	// own branch's tables.
+	ListTablesForBranch(ctx context.Context, arg ListTablesForBranchParams) ([]Table, error)
 	ListTablesForBusiness(ctx context.Context, businessID uuid.UUID) ([]Table, error)
 	// Tax rule queries (RFC §3f.vi). Active rules are read at order time and frozen onto the order.
 	ListTaxRules(ctx context.Context, businessID uuid.UUID) ([]TaxRule, error)
@@ -392,6 +410,7 @@ type Querier interface {
 	SetPayoutProviderRef(ctx context.Context, arg SetPayoutProviderRefParams) error
 	SetPinHash(ctx context.Context, arg SetPinHashParams) error
 	SetSessionOwner(ctx context.Context, arg SetSessionOwnerParams) error
+	SetSessionSeatedCount(ctx context.Context, arg SetSessionSeatedCountParams) error
 	SetSubscriptionCardAuth(ctx context.Context, arg SetSubscriptionCardAuthParams) (Subscription, error)
 	// Switching plan/cycle also clears any scheduled cancellation (FLAG-18): picking a new plan is an
 	// unambiguous "I'm keeping this subscription" signal, and there is no separate uncancel endpoint, so
@@ -403,6 +422,8 @@ type Querier interface {
 	SetTableStatus(ctx context.Context, arg SetTableStatusParams) error
 	SetTaxRuleActive(ctx context.Context, arg SetTaxRuleActiveParams) error
 	SetTicketLineDone(ctx context.Context, arg SetTicketLineDoneParams) error
+	// Route a ticket to a station (GAP 7). The FK (ON DELETE SET NULL) guarantees a real station or NULL.
+	SetTicketStation(ctx context.Context, arg SetTicketStationParams) error
 	SetTicketStatus(ctx context.Context, arg SetTicketStatusParams) (Ticket, error)
 	// Sign in with no pre-assignment: create an already-on shift.
 	StartAdhocShift(ctx context.Context, arg StartAdhocShiftParams) (Shift, error)
@@ -429,6 +450,13 @@ type Querier interface {
 	UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, error)
 	UpdateRolePermissions(ctx context.Context, arg UpdateRolePermissionsParams) (Role, error)
 	UpdateScheduledShift(ctx context.Context, arg UpdateScheduledShiftParams) (Shift, error)
+	// Partial staff update (GAP 12): name/phone/role_id/home_branch_id, each applied only when a value
+	// is supplied so a caller that sends just one field doesn't blank the rest. name uses NULLIF (blank
+	// ⇒ unchanged); phone/role_id/home_branch_id use COALESCE on a nullable arg (NULL ⇒ unchanged). The
+	// owner guard and "role belongs to this business / isn't the owner role" checks live in the service.
+	// Email is intentionally not updatable here (identity is keyed on it; changing it is a separate flow).
+	UpdateStaff(ctx context.Context, arg UpdateStaffParams) (User, error)
+	UpdateStation(ctx context.Context, arg UpdateStationParams) (Station, error)
 	// Table + QR queries for the owner tables module (RFC §10h, ui-detail §4.5). Table create/list/get/
 	// status already exist (menu.sql); these add update/delete, QR token management, menu-group
 	// assignment, and scan analytics. Tenant-scoped on business_id throughout.

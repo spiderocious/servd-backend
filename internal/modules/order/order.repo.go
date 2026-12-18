@@ -154,6 +154,14 @@ func (r *pgRepo) ListTicketsForBranch(ctx context.Context, businessID, branchID 
 	return r.q.ListTicketsForBranch(ctx, db.ListTicketsForBranchParams{BusinessID: businessID, BranchID: branchID})
 }
 
+// ListReadyTicketsForBranch returns only the branch's ready tickets (status = 'ready'). The default
+// kitchen board (ListTicketsForBranch) excludes ready tickets by design — a ticket leaves the board
+// once it's plated — so this is the one way to fetch a ready ticket back (GAP 5: previously the
+// query existed but no route called it, making a ready ticket unfetchable at the ticket level).
+func (r *pgRepo) ListReadyTicketsForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.Ticket, error) {
+	return r.q.ListReadyTicketsForBranch(ctx, db.ListReadyTicketsForBranchParams{BusinessID: businessID, BranchID: branchID})
+}
+
 func (r *pgRepo) SetTicketStatus(ctx context.Context, businessID, ticketID uuid.UUID, status string, started, ready bool) (db.Ticket, error) {
 	now := time.Now().UTC()
 	p := db.SetTicketStatusParams{Status: status, ID: ticketID, BusinessID: businessID}
@@ -200,4 +208,58 @@ func (r *pgRepo) GetOpenSessionForTable(ctx context.Context, tableID uuid.UUID) 
 
 func (r *pgRepo) CloseTableSession(ctx context.Context, businessID, sessionID uuid.UUID) (db.TableSession, error) {
 	return r.q.CloseTableSession(ctx, db.CloseTableSessionParams{ID: sessionID, BusinessID: businessID})
+}
+
+func (r *pgRepo) ListOpenSessionsForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.TableSession, error) {
+	return r.q.ListOpenSessionsForBranch(ctx, db.ListOpenSessionsForBranchParams{BusinessID: businessID, BranchID: branchID})
+}
+
+func (r *pgRepo) SetSessionOwner(ctx context.Context, businessID, sessionID uuid.UUID, ownerUserID *uuid.UUID) error {
+	var owner pgtype.UUID
+	if ownerUserID != nil {
+		owner = pgtype.UUID{Bytes: *ownerUserID, Valid: true}
+	}
+	return r.q.SetSessionOwner(ctx, db.SetSessionOwnerParams{OwnerUserID: owner, ID: sessionID, BusinessID: businessID})
+}
+
+func (r *pgRepo) SetSessionSeatedCount(ctx context.Context, businessID, sessionID uuid.UUID, seated *int32) error {
+	return r.q.SetSessionSeatedCount(ctx, db.SetSessionSeatedCountParams{SeatedCount: seated, ID: sessionID, BusinessID: businessID})
+}
+
+// --- stations (GAP 7) ---
+
+func (r *pgRepo) CreateStation(ctx context.Context, businessID, branchID uuid.UUID, name string, sort int32) (db.Station, error) {
+	return r.q.CreateStation(ctx, db.CreateStationParams{BusinessID: businessID, BranchID: branchID, Name: name, SortOrder: sort})
+}
+
+func (r *pgRepo) ListStationsForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.Station, error) {
+	return r.q.ListStationsForBranch(ctx, db.ListStationsForBranchParams{BusinessID: businessID, BranchID: branchID})
+}
+
+func (r *pgRepo) GetStation(ctx context.Context, businessID, stationID uuid.UUID) (db.Station, bool, error) {
+	s, err := r.q.GetStation(ctx, db.GetStationParams{ID: stationID, BusinessID: businessID})
+	if isNoRows(err) {
+		return db.Station{}, false, nil
+	}
+	return s, err == nil, err
+}
+
+func (r *pgRepo) UpdateStation(ctx context.Context, businessID, stationID uuid.UUID, name string, sort int32) (db.Station, bool, error) {
+	s, err := r.q.UpdateStation(ctx, db.UpdateStationParams{ID: stationID, BusinessID: businessID, Name: name, SortOrder: sort})
+	if isNoRows(err) {
+		return db.Station{}, false, nil
+	}
+	return s, err == nil, err
+}
+
+func (r *pgRepo) DeleteStation(ctx context.Context, businessID, stationID uuid.UUID) error {
+	return r.q.DeleteStation(ctx, db.DeleteStationParams{ID: stationID, BusinessID: businessID})
+}
+
+func (r *pgRepo) SetTicketStation(ctx context.Context, businessID, ticketID uuid.UUID, stationID *uuid.UUID) error {
+	var sid pgtype.UUID
+	if stationID != nil {
+		sid = pgtype.UUID{Bytes: *stationID, Valid: true}
+	}
+	return r.q.SetTicketStation(ctx, db.SetTicketStationParams{StationID: sid, ID: ticketID, BusinessID: businessID})
 }

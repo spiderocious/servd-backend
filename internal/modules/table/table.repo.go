@@ -36,8 +36,8 @@ func (r *pgRepo) Get(ctx context.Context, businessID, id uuid.UUID) (db.Table, b
 func (r *pgRepo) ListForBusiness(ctx context.Context, businessID uuid.UUID) ([]db.Table, error) {
 	return r.q.ListTablesForBusiness(ctx, businessID)
 }
-func (r *pgRepo) ListForBranch(ctx context.Context, branchID uuid.UUID) ([]db.Table, error) {
-	return r.q.ListTables(ctx, branchID)
+func (r *pgRepo) ListForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.Table, error) {
+	return r.q.ListTablesForBranch(ctx, db.ListTablesForBranchParams{BusinessID: businessID, BranchID: branchID})
 }
 func (r *pgRepo) Update(ctx context.Context, p db.UpdateTableParams) (db.Table, error) {
 	return r.q.UpdateTable(ctx, p)

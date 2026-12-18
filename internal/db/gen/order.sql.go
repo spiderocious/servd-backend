@@ -258,6 +258,41 @@ func (q *Queries) CreateOrderLine(ctx context.Context, arg CreateOrderLineParams
 	return i, err
 }
 
+const createStation = `-- name: CreateStation :one
+
+INSERT INTO stations (business_id, branch_id, name, sort_order)
+VALUES ($1, $2, $3, $4)
+RETURNING id, business_id, branch_id, name, sort_order, created_at, updated_at
+`
+
+type CreateStationParams struct {
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+	Name       string
+	SortOrder  int32
+}
+
+// ===== stations (GAP 7) =====
+func (q *Queries) CreateStation(ctx context.Context, arg CreateStationParams) (Station, error) {
+	row := q.db.QueryRow(ctx, createStation,
+		arg.BusinessID,
+		arg.BranchID,
+		arg.Name,
+		arg.SortOrder,
+	)
+	var i Station
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.BranchID,
+		&i.Name,
+		&i.SortOrder,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const createTicket = `-- name: CreateTicket :one
 
 INSERT INTO tickets (order_id, business_id, branch_id, station_id, status, note)
@@ -311,6 +346,20 @@ type CreateTicketLineStateParams struct {
 
 func (q *Queries) CreateTicketLineState(ctx context.Context, arg CreateTicketLineStateParams) error {
 	_, err := q.db.Exec(ctx, createTicketLineState, arg.TicketID, arg.OrderLineID)
+	return err
+}
+
+const deleteStation = `-- name: DeleteStation :exec
+DELETE FROM stations WHERE id = $1 AND business_id = $2
+`
+
+type DeleteStationParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+func (q *Queries) DeleteStation(ctx context.Context, arg DeleteStationParams) error {
+	_, err := q.db.Exec(ctx, deleteStation, arg.ID, arg.BusinessID)
 	return err
 }
 
@@ -459,6 +508,30 @@ func (q *Queries) GetOrderForUpdate(ctx context.Context, arg GetOrderForUpdatePa
 	return i, err
 }
 
+const getStation = `-- name: GetStation :one
+SELECT id, business_id, branch_id, name, sort_order, created_at, updated_at FROM stations WHERE id = $1 AND business_id = $2
+`
+
+type GetStationParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+func (q *Queries) GetStation(ctx context.Context, arg GetStationParams) (Station, error) {
+	row := q.db.QueryRow(ctx, getStation, arg.ID, arg.BusinessID)
+	var i Station
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.BranchID,
+		&i.Name,
+		&i.SortOrder,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getTableSession = `-- name: GetTableSession :one
 SELECT id, business_id, branch_id, table_id, opened_at, closed_at, seated_count, owner_user_id, created_at FROM table_sessions WHERE id = $1 AND business_id = $2
 `
@@ -536,6 +609,49 @@ func (q *Queries) GetTicketByOrder(ctx context.Context, orderID uuid.UUID) (Tick
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const listOpenSessionsForBranch = `-- name: ListOpenSessionsForBranch :many
+SELECT id, business_id, branch_id, table_id, opened_at, closed_at, seated_count, owner_user_id, created_at FROM table_sessions
+WHERE business_id = $1 AND branch_id = $2 AND closed_at IS NULL
+ORDER BY opened_at
+`
+
+type ListOpenSessionsForBranchParams struct {
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+}
+
+// GAP 9: every currently-open (not closed) table session for a branch — the occupancy signal behind
+// the waiter floor plan (which tables are seated, by whom, how many guests).
+func (q *Queries) ListOpenSessionsForBranch(ctx context.Context, arg ListOpenSessionsForBranchParams) ([]TableSession, error) {
+	rows, err := q.db.Query(ctx, listOpenSessionsForBranch, arg.BusinessID, arg.BranchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TableSession{}
+	for rows.Next() {
+		var i TableSession
+		if err := rows.Scan(
+			&i.ID,
+			&i.BusinessID,
+			&i.BranchID,
+			&i.TableID,
+			&i.OpenedAt,
+			&i.ClosedAt,
+			&i.SeatedCount,
+			&i.OwnerUserID,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listOrderLines = `-- name: ListOrderLines :many
@@ -831,6 +947,44 @@ func (q *Queries) ListReadyTicketsForBranch(ctx context.Context, arg ListReadyTi
 	return items, nil
 }
 
+const listStationsForBranch = `-- name: ListStationsForBranch :many
+SELECT id, business_id, branch_id, name, sort_order, created_at, updated_at FROM stations WHERE business_id = $1 AND branch_id = $2
+ORDER BY sort_order, name
+`
+
+type ListStationsForBranchParams struct {
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+}
+
+func (q *Queries) ListStationsForBranch(ctx context.Context, arg ListStationsForBranchParams) ([]Station, error) {
+	rows, err := q.db.Query(ctx, listStationsForBranch, arg.BusinessID, arg.BranchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Station{}
+	for rows.Next() {
+		var i Station
+		if err := rows.Scan(
+			&i.ID,
+			&i.BusinessID,
+			&i.BranchID,
+			&i.Name,
+			&i.SortOrder,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTicketLineStates = `-- name: ListTicketLineStates :many
 SELECT ticket_id, order_line_id, done, done_at FROM ticket_line_states WHERE ticket_id = $1
 `
@@ -1053,6 +1207,21 @@ func (q *Queries) SetSessionOwner(ctx context.Context, arg SetSessionOwnerParams
 	return err
 }
 
+const setSessionSeatedCount = `-- name: SetSessionSeatedCount :exec
+UPDATE table_sessions SET seated_count = $1 WHERE id = $2 AND business_id = $3
+`
+
+type SetSessionSeatedCountParams struct {
+	SeatedCount *int32
+	ID          uuid.UUID
+	BusinessID  uuid.UUID
+}
+
+func (q *Queries) SetSessionSeatedCount(ctx context.Context, arg SetSessionSeatedCountParams) error {
+	_, err := q.db.Exec(ctx, setSessionSeatedCount, arg.SeatedCount, arg.ID, arg.BusinessID)
+	return err
+}
+
 const setTicketLineDone = `-- name: SetTicketLineDone :exec
 UPDATE ticket_line_states SET done = $1, done_at = CASE WHEN $1 THEN now() ELSE NULL END
 WHERE ticket_id = $2 AND order_line_id = $3
@@ -1066,6 +1235,23 @@ type SetTicketLineDoneParams struct {
 
 func (q *Queries) SetTicketLineDone(ctx context.Context, arg SetTicketLineDoneParams) error {
 	_, err := q.db.Exec(ctx, setTicketLineDone, arg.Done, arg.TicketID, arg.OrderLineID)
+	return err
+}
+
+const setTicketStation = `-- name: SetTicketStation :exec
+UPDATE tickets SET station_id = $1, updated_at = now()
+WHERE id = $2 AND business_id = $3
+`
+
+type SetTicketStationParams struct {
+	StationID  pgtype.UUID
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+// Route a ticket to a station (GAP 7). The FK (ON DELETE SET NULL) guarantees a real station or NULL.
+func (q *Queries) SetTicketStation(ctx context.Context, arg SetTicketStationParams) error {
+	_, err := q.db.Exec(ctx, setTicketStation, arg.StationID, arg.ID, arg.BusinessID)
 	return err
 }
 
@@ -1106,6 +1292,42 @@ func (q *Queries) SetTicketStatus(ctx context.Context, arg SetTicketStatusParams
 		&i.NewAt,
 		&i.StartedAt,
 		&i.ReadyAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updateStation = `-- name: UpdateStation :one
+UPDATE stations
+SET name = COALESCE(NULLIF($1::text, ''), name),
+    sort_order = $2,
+    updated_at = now()
+WHERE id = $3 AND business_id = $4
+RETURNING id, business_id, branch_id, name, sort_order, created_at, updated_at
+`
+
+type UpdateStationParams struct {
+	Name       string
+	SortOrder  int32
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+func (q *Queries) UpdateStation(ctx context.Context, arg UpdateStationParams) (Station, error) {
+	row := q.db.QueryRow(ctx, updateStation,
+		arg.Name,
+		arg.SortOrder,
+		arg.ID,
+		arg.BusinessID,
+	)
+	var i Station
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.BranchID,
+		&i.Name,
+		&i.SortOrder,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)

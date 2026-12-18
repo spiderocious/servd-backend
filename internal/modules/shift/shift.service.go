@@ -248,7 +248,12 @@ func (s *service) Break(ctx context.Context, businessID, userID uuid.UUID, req B
 		}
 		cover = &cu
 	}
-	row, ok, err := s.repo.Break(ctx, businessID, cur.ID, cover)
+	// GAP 11: optional break length. Reject a non-positive duration rather than storing a nonsense
+	// countdown; nil stays an open-ended break.
+	if req.Minutes != nil && *req.Minutes <= 0 {
+		return failFields[ShiftView](CodeValidation, map[string]string{"minutes": "must be positive"})
+	}
+	row, ok, err := s.repo.Break(ctx, businessID, cur.ID, cover, req.Minutes)
 	if err != nil {
 		return persist[ShiftView]("break shift", err)
 	}
@@ -276,7 +281,7 @@ func (s *service) Resume(ctx context.Context, businessID, userID uuid.UUID) http
 	return httpx.Ok(toView(row), CodeResumed)
 }
 
-func (s *service) End(ctx context.Context, businessID, userID uuid.UUID) httpx.ServiceResult[ShiftView] {
+func (s *service) End(ctx context.Context, businessID, userID uuid.UUID, req EndReq) httpx.ServiceResult[ShiftView] {
 	cur, found, err := s.repo.CurrentForUser(ctx, userID)
 	if err != nil {
 		return persist[ShiftView]("current shift", err)
@@ -284,7 +289,18 @@ func (s *service) End(ctx context.Context, businessID, userID uuid.UUID) httpx.S
 	if !found {
 		return fail[ShiftView](CodeNotOnShift)
 	}
-	row, ok, err := s.repo.End(ctx, businessID, cur.ID)
+	// GAP 8: optional end-of-shift hand-off target. Recorded on the shift here; the actual transfer
+	// of the waiter's open tables to this colleague is an order-domain action (the floor assign
+	// endpoint), kept there so the shift module doesn't reach across the module seam into orders.
+	var handover *uuid.UUID
+	if req.HandoverUserID != nil && strings.TrimSpace(*req.HandoverUserID) != "" {
+		hu, err := uuid.Parse(strings.TrimSpace(*req.HandoverUserID))
+		if err != nil {
+			return failFields[ShiftView](CodeValidation, map[string]string{"handoverUserId": "invalid"})
+		}
+		handover = &hu
+	}
+	row, ok, err := s.repo.End(ctx, businessID, cur.ID, handover)
 	if err != nil {
 		return persist[ShiftView]("end shift", err)
 	}
@@ -292,4 +308,24 @@ func (s *service) End(ctx context.Context, businessID, userID uuid.UUID) httpx.S
 		return fail[ShiftView](CodeNotOnShift)
 	}
 	return httpx.Ok(toView(row), CodeEnded)
+}
+
+// Roster (GAP 10) lists everyone currently on shift at a branch — the colleague picker behind break
+// cover and end-of-shift hand-off.
+func (s *service) Roster(ctx context.Context, businessID, branchID uuid.UUID) httpx.ServiceResult[[]RosterEntryView] {
+	rows, err := s.repo.ListActiveForBranch(ctx, businessID, branchID)
+	if err != nil {
+		return persist[[]RosterEntryView]("roster", err)
+	}
+	out := make([]RosterEntryView, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, RosterEntryView{
+			UserID:       r.UserID.String(),
+			Name:         r.UserName,
+			State:        r.State,
+			AreasTonight: nonNil(r.AreasTonight),
+			StartedAt:    isoPtr(r.StartedAt),
+		})
+	}
+	return httpx.Ok(out, CodeRoster)
 }

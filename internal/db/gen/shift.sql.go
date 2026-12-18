@@ -15,19 +15,28 @@ import (
 
 const breakShift = `-- name: BreakShift :one
 UPDATE shifts
-SET state = 'break', break_started_at = now(), cover_user_id = $1, updated_at = now()
-WHERE id = $2 AND business_id = $3 AND state = 'on'
-RETURNING id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at
+SET state = 'break', break_started_at = now(), cover_user_id = $1,
+    break_minutes = $2, updated_at = now()
+WHERE id = $3 AND business_id = $4 AND state = 'on'
+RETURNING id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at, break_minutes, handover_user_id
 `
 
 type BreakShiftParams struct {
-	CoverUserID pgtype.UUID
-	ID          uuid.UUID
-	BusinessID  uuid.UUID
+	CoverUserID  pgtype.UUID
+	BreakMinutes *int32
+	ID           uuid.UUID
+	BusinessID   uuid.UUID
 }
 
+// GAP 11: break_minutes carries the planned break length (nullable = open-ended) so the client can
+// render a real countdown, not just "on break since …".
 func (q *Queries) BreakShift(ctx context.Context, arg BreakShiftParams) (Shift, error) {
-	row := q.db.QueryRow(ctx, breakShift, arg.CoverUserID, arg.ID, arg.BusinessID)
+	row := q.db.QueryRow(ctx, breakShift,
+		arg.CoverUserID,
+		arg.BreakMinutes,
+		arg.ID,
+		arg.BusinessID,
+	)
 	var i Shift
 	err := row.Scan(
 		&i.ID,
@@ -45,12 +54,14 @@ func (q *Queries) BreakShift(ctx context.Context, arg BreakShiftParams) (Shift, 
 		&i.EndsAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BreakMinutes,
+		&i.HandoverUserID,
 	)
 	return i, err
 }
 
 const currentShiftForUser = `-- name: CurrentShiftForUser :one
-SELECT id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at FROM shifts WHERE user_id = $1 AND state IN ('on','break')
+SELECT id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at, break_minutes, handover_user_id FROM shifts WHERE user_id = $1 AND state IN ('on','break')
 ORDER BY started_at DESC NULLS LAST LIMIT 1
 `
 
@@ -74,6 +85,8 @@ func (q *Queries) CurrentShiftForUser(ctx context.Context, userID uuid.UUID) (Sh
 		&i.EndsAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BreakMinutes,
+		&i.HandoverUserID,
 	)
 	return i, err
 }
@@ -94,18 +107,20 @@ func (q *Queries) DeleteScheduledShift(ctx context.Context, arg DeleteScheduledS
 
 const endShift = `-- name: EndShift :one
 UPDATE shifts
-SET state = 'off', ends_at = now(), updated_at = now()
-WHERE id = $1 AND business_id = $2 AND state IN ('on','break')
-RETURNING id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at
+SET state = 'off', ends_at = now(), handover_user_id = $1, updated_at = now()
+WHERE id = $2 AND business_id = $3 AND state IN ('on','break')
+RETURNING id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at, break_minutes, handover_user_id
 `
 
 type EndShiftParams struct {
-	ID         uuid.UUID
-	BusinessID uuid.UUID
+	HandoverUserID pgtype.UUID
+	ID             uuid.UUID
+	BusinessID     uuid.UUID
 }
 
+// GAP 8: handover_user_id records the colleague who inherited this waiter's open tables at clock-out.
 func (q *Queries) EndShift(ctx context.Context, arg EndShiftParams) (Shift, error) {
-	row := q.db.QueryRow(ctx, endShift, arg.ID, arg.BusinessID)
+	row := q.db.QueryRow(ctx, endShift, arg.HandoverUserID, arg.ID, arg.BusinessID)
 	var i Shift
 	err := row.Scan(
 		&i.ID,
@@ -123,12 +138,14 @@ func (q *Queries) EndShift(ctx context.Context, arg EndShiftParams) (Shift, erro
 		&i.EndsAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BreakMinutes,
+		&i.HandoverUserID,
 	)
 	return i, err
 }
 
 const getShift = `-- name: GetShift :one
-SELECT id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at FROM shifts WHERE id = $1 AND business_id = $2
+SELECT id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at, break_minutes, handover_user_id FROM shifts WHERE id = $1 AND business_id = $2
 `
 
 type GetShiftParams struct {
@@ -155,12 +172,89 @@ func (q *Queries) GetShift(ctx context.Context, arg GetShiftParams) (Shift, erro
 		&i.EndsAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BreakMinutes,
+		&i.HandoverUserID,
 	)
 	return i, err
 }
 
+const listActiveShiftsForBranch = `-- name: ListActiveShiftsForBranch :many
+SELECT s.id, s.business_id, s.user_id, s.branch_id, s.state, s.scheduled_start, s.scheduled_end, s.areas_planned, s.areas_tonight, s.started_at, s.break_started_at, s.cover_user_id, s.ends_at, s.created_at, s.updated_at, s.break_minutes, s.handover_user_id, u.name AS user_name
+FROM shifts s JOIN users u ON u.id = s.user_id
+WHERE s.business_id = $1 AND s.branch_id = $2
+  AND s.state IN ('on','break')
+ORDER BY u.name
+`
+
+type ListActiveShiftsForBranchParams struct {
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+}
+
+type ListActiveShiftsForBranchRow struct {
+	ID             uuid.UUID
+	BusinessID     uuid.UUID
+	UserID         uuid.UUID
+	BranchID       uuid.UUID
+	State          string
+	ScheduledStart *time.Time
+	ScheduledEnd   *time.Time
+	AreasPlanned   []string
+	AreasTonight   []string
+	StartedAt      *time.Time
+	BreakStartedAt *time.Time
+	CoverUserID    pgtype.UUID
+	EndsAt         *time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	BreakMinutes   *int32
+	HandoverUserID pgtype.UUID
+	UserName       string
+}
+
+// GAP 10: everyone currently on shift (on|break) at a branch — the colleague roster behind the
+// break-cover and end-of-shift hand-off pickers. Joined to users for the display name.
+func (q *Queries) ListActiveShiftsForBranch(ctx context.Context, arg ListActiveShiftsForBranchParams) ([]ListActiveShiftsForBranchRow, error) {
+	rows, err := q.db.Query(ctx, listActiveShiftsForBranch, arg.BusinessID, arg.BranchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListActiveShiftsForBranchRow{}
+	for rows.Next() {
+		var i ListActiveShiftsForBranchRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.BusinessID,
+			&i.UserID,
+			&i.BranchID,
+			&i.State,
+			&i.ScheduledStart,
+			&i.ScheduledEnd,
+			&i.AreasPlanned,
+			&i.AreasTonight,
+			&i.StartedAt,
+			&i.BreakStartedAt,
+			&i.CoverUserID,
+			&i.EndsAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.BreakMinutes,
+			&i.HandoverUserID,
+			&i.UserName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listScheduledShifts = `-- name: ListScheduledShifts :many
-SELECT id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at FROM shifts
+SELECT id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at, break_minutes, handover_user_id FROM shifts
 WHERE branch_id = $1
   AND scheduled_start IS NOT NULL
   AND scheduled_start < $2
@@ -200,6 +294,8 @@ func (q *Queries) ListScheduledShifts(ctx context.Context, arg ListScheduledShif
 			&i.EndsAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BreakMinutes,
+			&i.HandoverUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -212,7 +308,7 @@ func (q *Queries) ListScheduledShifts(ctx context.Context, arg ListScheduledShif
 }
 
 const nextScheduledShiftForUser = `-- name: NextScheduledShiftForUser :one
-SELECT id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at FROM shifts
+SELECT id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at, break_minutes, handover_user_id FROM shifts
 WHERE user_id = $1 AND state = 'scheduled' AND scheduled_start >= now()
 ORDER BY scheduled_start LIMIT 1
 `
@@ -237,15 +333,17 @@ func (q *Queries) NextScheduledShiftForUser(ctx context.Context, userID uuid.UUI
 		&i.EndsAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BreakMinutes,
+		&i.HandoverUserID,
 	)
 	return i, err
 }
 
 const resumeShift = `-- name: ResumeShift :one
 UPDATE shifts
-SET state = 'on', break_started_at = NULL, cover_user_id = NULL, updated_at = now()
+SET state = 'on', break_started_at = NULL, cover_user_id = NULL, break_minutes = NULL, updated_at = now()
 WHERE id = $1 AND business_id = $2 AND state = 'break'
-RETURNING id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at
+RETURNING id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at, break_minutes, handover_user_id
 `
 
 type ResumeShiftParams struct {
@@ -272,6 +370,8 @@ func (q *Queries) ResumeShift(ctx context.Context, arg ResumeShiftParams) (Shift
 		&i.EndsAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BreakMinutes,
+		&i.HandoverUserID,
 	)
 	return i, err
 }
@@ -281,7 +381,7 @@ const scheduleShift = `-- name: ScheduleShift :one
 INSERT INTO shifts (business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned)
 VALUES ($1, $2, $3, 'scheduled',
         $4, $5, $6::text[])
-RETURNING id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at
+RETURNING id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at, break_minutes, handover_user_id
 `
 
 type ScheduleShiftParams struct {
@@ -322,6 +422,8 @@ func (q *Queries) ScheduleShift(ctx context.Context, arg ScheduleShiftParams) (S
 		&i.EndsAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BreakMinutes,
+		&i.HandoverUserID,
 	)
 	return i, err
 }
@@ -329,7 +431,7 @@ func (q *Queries) ScheduleShift(ctx context.Context, arg ScheduleShiftParams) (S
 const startAdhocShift = `-- name: StartAdhocShift :one
 INSERT INTO shifts (business_id, user_id, branch_id, state, started_at, areas_tonight)
 VALUES ($1, $2, $3, 'on', now(), $4::text[])
-RETURNING id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at
+RETURNING id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at, break_minutes, handover_user_id
 `
 
 type StartAdhocShiftParams struct {
@@ -364,6 +466,8 @@ func (q *Queries) StartAdhocShift(ctx context.Context, arg StartAdhocShiftParams
 		&i.EndsAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BreakMinutes,
+		&i.HandoverUserID,
 	)
 	return i, err
 }
@@ -372,7 +476,7 @@ const startShift = `-- name: StartShift :one
 UPDATE shifts
 SET state = 'on', started_at = now(), areas_tonight = $1::text[], updated_at = now()
 WHERE id = $2 AND business_id = $3 AND state = 'scheduled'
-RETURNING id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at
+RETURNING id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at, break_minutes, handover_user_id
 `
 
 type StartShiftParams struct {
@@ -401,6 +505,8 @@ func (q *Queries) StartShift(ctx context.Context, arg StartShiftParams) (Shift, 
 		&i.EndsAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BreakMinutes,
+		&i.HandoverUserID,
 	)
 	return i, err
 }
@@ -410,7 +516,7 @@ UPDATE shifts
 SET scheduled_start = $1, scheduled_end = $2,
     areas_planned = $3::text[], updated_at = now()
 WHERE id = $4 AND business_id = $5 AND state = 'scheduled'
-RETURNING id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at
+RETURNING id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at, break_minutes, handover_user_id
 `
 
 type UpdateScheduledShiftParams struct {
@@ -446,6 +552,8 @@ func (q *Queries) UpdateScheduledShift(ctx context.Context, arg UpdateScheduledS
 		&i.EndsAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BreakMinutes,
+		&i.HandoverUserID,
 	)
 	return i, err
 }

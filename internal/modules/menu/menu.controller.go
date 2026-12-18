@@ -217,6 +217,14 @@ func (ct *controller) kitchenBoard(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.KitchenBoard(c.Request.Context(), biz, branch))
 }
 
+func (ct *controller) kitchenItems(c *gin.Context) {
+	biz, branch, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.KitchenItems(c.Request.Context(), biz, branch))
+}
+
 func (ct *controller) setAvailability(c *gin.Context) {
 	biz, _, user, ok := ct.scope(c)
 	if !ok {

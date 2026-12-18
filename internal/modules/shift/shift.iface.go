@@ -24,9 +24,10 @@ type Repository interface {
 
 	StartScheduled(ctx context.Context, businessID, id uuid.UUID, areas []string) (db.Shift, bool, error)
 	StartAdhoc(ctx context.Context, businessID, userID, branchID uuid.UUID, areas []string) (db.Shift, bool, error)
-	Break(ctx context.Context, businessID, id uuid.UUID, coverUserID *uuid.UUID) (db.Shift, bool, error)
+	Break(ctx context.Context, businessID, id uuid.UUID, coverUserID *uuid.UUID, minutes *int32) (db.Shift, bool, error)
 	Resume(ctx context.Context, businessID, id uuid.UUID) (db.Shift, bool, error)
-	End(ctx context.Context, businessID, id uuid.UUID) (db.Shift, bool, error)
+	End(ctx context.Context, businessID, id uuid.UUID, handoverUserID *uuid.UUID) (db.Shift, bool, error)
+	ListActiveForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.ListActiveShiftsForBranchRow, error)
 
 	// IsUniqueViolation reports whether an error is the one-live-shift-per-user conflict.
 	IsUniqueViolation(err error) bool
@@ -45,5 +46,8 @@ type controllerService interface {
 	Start(ctx context.Context, businessID, userID uuid.UUID, req StartReq) httpx.ServiceResult[ShiftView]
 	Break(ctx context.Context, businessID, userID uuid.UUID, req BreakReq) httpx.ServiceResult[ShiftView]
 	Resume(ctx context.Context, businessID, userID uuid.UUID) httpx.ServiceResult[ShiftView]
-	End(ctx context.Context, businessID, userID uuid.UUID) httpx.ServiceResult[ShiftView]
+	End(ctx context.Context, businessID, userID uuid.UUID, req EndReq) httpx.ServiceResult[ShiftView]
+
+	// roster (GAP 10)
+	Roster(ctx context.Context, businessID, branchID uuid.UUID) httpx.ServiceResult[[]RosterEntryView]
 }

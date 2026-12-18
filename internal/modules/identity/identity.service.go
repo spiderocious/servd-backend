@@ -251,8 +251,15 @@ func builtinRoles() []builtinRole {
 			},
 		},
 		{
-			name:       "Kitchen",
-			perms:      []string{auth.PermMarkServed, auth.PermSoldOut},
+			// Kitchen runs the ticket board: it needs take-orders (view/advance the branch's
+			// tickets + order list — RequireTakeOrders gates "read/list orders + sessions, kitchen")
+			// and table-calls (summon a waiter from the pass via /staff/kitchen/call-waiter), on top
+			// of mark-served + sold-out. Without the first two the role named "Kitchen" 403s on the
+			// very kitchen display it exists for (flagged-kitchen.md GAP 1/4).
+			name: "Kitchen",
+			perms: []string{
+				auth.PermTakeOrders, auth.PermTableCalls, auth.PermMarkServed, auth.PermSoldOut,
+			},
 			branchOnly: true,
 		},
 		{
@@ -384,7 +391,7 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 	if failure != nil {
 		return httpx.Err[TokenView](*failure)
 	}
-	return httpx.Ok(TokenView{Tokens: pair, User: toUserView(user, perms)}, CodeSignedUp)
+	return httpx.Ok(TokenView{Tokens: pair, User: toUserView(user, perms, s.roleNameFor(ctx, biz.ID, user))}, CodeSignedUp)
 }
 
 // =========================================================================================
@@ -423,7 +430,7 @@ func (s *service) Login(ctx context.Context, in LoginInput) httpx.ServiceResult[
 	if failure != nil {
 		return httpx.Err[TokenView](*failure)
 	}
-	return httpx.Ok(TokenView{Tokens: pair, User: toUserView(user, perms)}, CodeLoggedIn)
+	return httpx.Ok(TokenView{Tokens: pair, User: toUserView(user, perms, s.roleNameFor(ctx, user.BusinessID, user))}, CodeLoggedIn)
 }
 
 // =========================================================================================
@@ -472,7 +479,7 @@ func (s *service) Refresh(ctx context.Context, in RefreshInput) httpx.ServiceRes
 	pair := auth.TokenPair{
 		Access: access, Refresh: newRaw, AccessExp: accessExp, RefreshExp: newExp,
 	}
-	return httpx.Ok(TokenView{Tokens: pair, User: toUserView(user, perms)}, CodeRefreshed)
+	return httpx.Ok(TokenView{Tokens: pair, User: toUserView(user, perms, s.roleNameFor(ctx, user.BusinessID, user))}, CodeRefreshed)
 }
 
 type LogoutInput struct {
@@ -556,7 +563,7 @@ func (s *service) VerifyPIN(ctx context.Context, businessID uuid.UUID, in PinInp
 		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("reset pin fails: " + err.Error()))
 	}
 	perms, _ := s.PermissionsFor(ctx, businessID, uid)
-	return httpx.Ok(toUserView(user, perms), CodePinOK)
+	return httpx.Ok(toUserView(user, perms, s.roleNameFor(ctx, businessID, user)), CodePinOK)
 }
 
 // =========================================================================================
@@ -632,16 +639,27 @@ func (s *service) CreateStaff(ctx context.Context, businessID uuid.UUID, in Staf
 		return fail[UserView](CodeCannotAssignOwner)
 	}
 
-	// Optional home branch. Parsed if given; the users.home_branch_id FK (REFERENCES branches)
-	// enforces that it is a real branch at write time. We don't resolve the branch here: branches are
-	// the business module's domain, and identity avoids reaching across that seam just to pre-check an
-	// optional field — a bad id surfaces as a persist failure from the FK.
+	// Home branch. Parsed if given; the users.home_branch_id FK (REFERENCES branches) enforces that
+	// it is a real branch at write time, so a bad id surfaces as a persist failure from the FK.
+	//
+	// GAP 12: when the invite omits a branch — which the real invite UI always does today, since it
+	// has no branch field — default to the business's default ("Main") branch rather than leaving
+	// home_branch_id NULL. A NULL home branch silently breaks every branch-scoped staff screen (the
+	// kitchen board, all waiter screens), because those screens no-op without a branch id and there
+	// is no PATCH to set one after the fact. Every business has exactly one branch today (multi-branch
+	// isn't built), so the default is unambiguous. A later multi-branch world keeps the explicit-id
+	// path and adds a move-staff PATCH (UpdateStaff) for reassignment.
 	var homeBranch *uuid.UUID
 	if hb := strings.TrimSpace(in.HomeBranchID); hb != "" {
 		bid, perr := uuid.Parse(hb)
 		if perr != nil {
 			return failFields[UserView](CodeValidation, map[string]string{"homeBranchId": "invalid"})
 		}
+		homeBranch = &bid
+	} else if def, ok, derr := s.repo.GetDefaultBranch(ctx, businessID); derr != nil {
+		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("default branch: " + derr.Error()))
+	} else if ok {
+		bid := def.ID
 		homeBranch = &bid
 	}
 
@@ -692,7 +710,85 @@ func (s *service) CreateStaff(ctx context.Context, businessID uuid.UUID, in Staf
 	}
 
 	perms, _ := s.PermissionsFor(ctx, businessID, created.ID)
-	return httpx.Ok(toUserView(created, perms), CodeStaffSaved)
+	return httpx.Ok(toUserView(created, perms, role.Name), CodeStaffSaved)
+}
+
+// UpdateStaff reassigns or corrects a staff member (GAP 12): PATCH /owner/staff/:id. It can change
+// the home branch (the real reason this exists — an invite can't set one and CreateStaff defaults it,
+// so this is how an owner moves a teammate to another branch or fixes a wrong one), the role, the
+// name, or the phone. Only fields the caller sends are applied. The target must be an existing
+// non-owner user in this business; a role, if given, must belong to the business and not be the owner
+// role (staff are never owners).
+func (s *service) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID, in StaffUpdateInput) httpx.ServiceResult[UserView] {
+	// Target must exist, be in this business, and not be the owner.
+	target, found, err := s.repo.GetUser(ctx, businessID, userID)
+	if err != nil {
+		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("get user: " + err.Error()))
+	}
+	if !found {
+		return fail[UserView](CodeUserNotFound)
+	}
+	if target.RoleID.Valid {
+		if r, ok, _ := s.repo.GetRole(ctx, businessID, uuid.UUID(target.RoleID.Bytes)); ok && r.Kind == "owner" {
+			return fail[UserView](CodeCannotAssignOwner) // the owner is not editable as staff
+		}
+	}
+
+	patch := StaffPatch{}
+
+	if in.Name != nil {
+		n := strings.TrimSpace(*in.Name)
+		if n == "" {
+			return failFields[UserView](CodeValidation, map[string]string{"name": "cannot be blank"})
+		}
+		patch.Name = &n
+	}
+	if in.Phone != nil {
+		p := strings.TrimSpace(*in.Phone)
+		patch.Phone = &p
+	}
+	if in.RoleID != nil {
+		rid, perr := uuid.Parse(strings.TrimSpace(*in.RoleID))
+		if perr != nil {
+			return failFields[UserView](CodeValidation, map[string]string{"roleId": "a valid roleId is required"})
+		}
+		role, ok, rerr := s.repo.GetRole(ctx, businessID, rid)
+		if rerr != nil {
+			return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("get role: " + rerr.Error()))
+		}
+		if !ok {
+			return fail[UserView](CodeRoleNotFound)
+		}
+		if role.Kind == "owner" {
+			return fail[UserView](CodeCannotAssignOwner)
+		}
+		patch.RoleID = &rid
+	}
+	if in.HomeBranchID != nil {
+		// A real branch id is required if the field is sent; the FK enforces it belongs to a real
+		// branch at write time (same reasoning as CreateStaff — identity doesn't reach into the
+		// business module to pre-check). Blank is rejected rather than treated as "clear", because a
+		// staff member with no home branch can't see any branch-scoped screen (the bug GAP 12 fixes).
+		hb := strings.TrimSpace(*in.HomeBranchID)
+		if hb == "" {
+			return failFields[UserView](CodeValidation, map[string]string{"homeBranchId": "a valid homeBranchId is required"})
+		}
+		bid, perr := uuid.Parse(hb)
+		if perr != nil {
+			return failFields[UserView](CodeValidation, map[string]string{"homeBranchId": "invalid"})
+		}
+		patch.HomeBranchID = &bid
+	}
+
+	updated, ok, err := s.repo.UpdateStaff(ctx, businessID, userID, patch)
+	if err != nil {
+		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("update staff: " + err.Error()))
+	}
+	if !ok {
+		return fail[UserView](CodeUserNotFound)
+	}
+	perms, _ := s.PermissionsFor(ctx, businessID, updated.ID)
+	return httpx.Ok(toUserView(updated, perms, s.roleNameFor(ctx, businessID, updated)), CodeStaffUpdated)
 }
 
 // ListStaff returns the business's non-owner users (the staff roster). The owner themselves is
@@ -705,13 +801,17 @@ func (s *service) ListStaff(ctx context.Context, businessID uuid.UUID) httpx.Ser
 	out := make([]UserView, 0, len(rows))
 	for _, u := range rows {
 		perms, _ := s.PermissionsFor(ctx, businessID, u.ID)
-		// skip the owner — the roster is staff only.
+		// Resolve the role once: skip the owner (the roster is staff only) and reuse its name for the view.
+		roleName := ""
 		if u.RoleID.Valid {
-			if role, ok, _ := s.repo.GetRole(ctx, businessID, uuid.UUID(u.RoleID.Bytes)); ok && role.Kind == "owner" {
-				continue
+			if role, ok, _ := s.repo.GetRole(ctx, businessID, uuid.UUID(u.RoleID.Bytes)); ok {
+				if role.Kind == "owner" {
+					continue
+				}
+				roleName = role.Name
 			}
 		}
-		out = append(out, toUserView(u, perms))
+		out = append(out, toUserView(u, perms, roleName))
 	}
 	return httpx.Ok(out, CodeStaffList)
 }
@@ -777,7 +877,7 @@ func (s *service) GetUser(ctx context.Context, businessID, userID uuid.UUID) htt
 	if err != nil {
 		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("perms: " + err.Error()))
 	}
-	return httpx.Ok(toUserView(user, perms), CodeMe)
+	return httpx.Ok(toUserView(user, perms, s.roleNameFor(ctx, businessID, user)), CodeMe)
 }
 
 // PermissionsFor resolves the effective permission set for a user. An owner (role kind "owner")
@@ -802,6 +902,24 @@ func (s *service) PermissionsFor(ctx context.Context, businessID, userID uuid.UU
 		return auth.OwnerPerms(), nil
 	}
 	return role.Permissions, nil
+}
+
+// roleNameFor returns the display name of a user's role ("Owner"/"Manager"/"Kitchen"/… — the stored
+// role name; the owner role is seeded as "Owner"), or "" if the user has no role. Staff audiences
+// are all aud:staff and the JWT carries permissions, not a role name, so clients that need to route
+// by role (e.g. Kitchen vs Waiter landing page) read UserView.roleName rather than reverse-engineer
+// it from the permission set — which is fragile once two roles share a permission (flagged-kitchen
+// GAP 1/4: Kitchen gained table-calls, so the old "sold-out && !table-calls ⇒ Kitchen" heuristic
+// no longer distinguishes them).
+func (s *service) roleNameFor(ctx context.Context, businessID uuid.UUID, u UserRow) string {
+	if !u.RoleID.Valid {
+		return ""
+	}
+	role, found, err := s.repo.GetRole(ctx, businessID, uuid.UUID(u.RoleID.Bytes))
+	if err != nil || !found {
+		return ""
+	}
+	return role.Name
 }
 
 // =========================================================================================

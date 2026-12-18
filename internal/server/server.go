@@ -412,6 +412,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Principal:           menuPrincipal,
 		Auth:                identityMod.Authenticator(),
 		RequireManageTables: identityMod.RequirePerm(auth.PermManageTables),
+		RequireTakeOrders:   identityMod.RequirePerm(auth.PermTakeOrders),
 		ScanLimiter:         scanLimiter.Middleware(),
 	})
 	if err := tableMod.Init(ctx); err != nil {
