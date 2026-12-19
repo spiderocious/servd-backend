@@ -30,6 +30,7 @@ type Repository interface {
 	Pause(ctx context.Context, businessID, id uuid.UUID, until *time.Time) (db.Subscription, bool, error)
 	Resume(ctx context.Context, businessID, id uuid.UUID) (db.Subscription, bool, error)
 	ScheduleCancel(ctx context.Context, businessID, id uuid.UUID) (db.Subscription, error)
+	UpdateBillingEmail(ctx context.Context, businessID uuid.UUID, email *string) (db.Subscription, bool, error) // #12
 
 	ListDue(ctx context.Context, now time.Time, limit int32) ([]db.Subscription, error)
 
@@ -74,6 +75,7 @@ type controllerService interface {
 	ListPlans(ctx context.Context) httpx.ServiceResult[[]PlanView]
 	GetBilling(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[BillingView]
 	ChangePlan(ctx context.Context, businessID uuid.UUID, req ChangePlanReq) httpx.ServiceResult[BillingView]
+	SetBillingContact(ctx context.Context, businessID uuid.UUID, req SetBillingContactReq) httpx.ServiceResult[BillingView] // #12
 	SetCard(ctx context.Context, businessID uuid.UUID, req SetCardReq) httpx.ServiceResult[BillingView]
 	InitiateCardSetup(ctx context.Context, businessID uuid.UUID, email string) httpx.ServiceResult[CardSetupView]
 	Cancel(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[BillingView]

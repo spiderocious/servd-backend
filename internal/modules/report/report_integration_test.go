@@ -163,6 +163,47 @@ func TestIntegration_PaymentsByMethod_ExcludesNonSuccessful(t *testing.T) {
 	}
 }
 
+func TestIntegration_PaymentItems_AllStatusesOrderedAndFiltered(t *testing.T) {
+	h := testinfra.New(t)
+	ctx := context.Background()
+	biz, _ := seedBusinessBranch(t, h)
+	base := time.Now().Add(-3 * time.Hour)
+	// Distinct created_at so ordering (newest first) is deterministic.
+	seedPayment(t, h, biz, "PI-1", "card", "successful", 60000, 900, base)                 // oldest
+	seedPayment(t, h, biz, "PI-2", "transfer", "refunded", 40000, 0, base.Add(1*time.Hour)) // middle
+	seedPayment(t, h, biz, "PI-3", "cash", "failed", 30000, 0, base.Add(2*time.Hour))        // newest
+
+	svc := liveService(h)
+
+	// all statuses present (unlike the summary, which is successful-only), newest first
+	all := svc.PaymentItems(ctx, biz, window(), "", 0)
+	if !all.IsOk() {
+		t.Fatalf("payment items failed: %v", all.Failure().Code.Identity)
+	}
+	rows := all.Value()
+	if len(rows) != 3 {
+		t.Fatalf("want all 3 payments, got %d", len(rows))
+	}
+	if rows[0].Ref != "PI-3" || rows[1].Ref != "PI-2" || rows[2].Ref != "PI-1" {
+		t.Fatalf("want newest-first PI-3,PI-2,PI-1; got %s,%s,%s", rows[0].Ref, rows[1].Ref, rows[2].Ref)
+	}
+	if rows[1].Status != "refunded" {
+		t.Fatalf("refunded payment must appear; got %s", rows[1].Status)
+	}
+
+	// status filter narrows to one
+	refunded := svc.PaymentItems(ctx, biz, window(), "refunded", 0)
+	if len(refunded.Value()) != 1 || refunded.Value()[0].Ref != "PI-2" {
+		t.Fatalf("status filter wrong: %+v", refunded.Value())
+	}
+
+	// limit caps the row count
+	limited := svc.PaymentItems(ctx, biz, window(), "", 2)
+	if len(limited.Value()) != 2 {
+		t.Fatalf("limit=2 should return 2 rows, got %d", len(limited.Value()))
+	}
+}
+
 func TestIntegration_WaiterCalls_ResponseAndSLA(t *testing.T) {
 	h := testinfra.New(t)
 	ctx := context.Background()
@@ -371,5 +412,245 @@ func TestIntegration_SummaryCompare_PreviousWindow(t *testing.T) {
 	// current paidGross 200000 vs previous 100000 → +100%
 	if v.Deltas.PaidGross == nil || *v.Deltas.PaidGross != 100 {
 		t.Fatalf("paidGross delta should be +100%%, got %v", v.Deltas.PaidGross)
+	}
+}
+
+// TestIntegration_SalesByItem_CarriesCategory proves #17 on real Postgres: the per-item report
+// joins each line's current item → category (id + name), and a line whose item was deleted (a soft
+// item_id with no items row) reads a null category. Exercises the real LEFT JOINs.
+func TestIntegration_SalesByItem_CarriesCategory(t *testing.T) {
+	h := testinfra.New(t)
+	ctx := context.Background()
+	biz, branch := seedBusinessBranch(t, h)
+
+	// A menu group + category + item.
+	var groupID, catID, itemID uuid.UUID
+	if err := h.Pool.QueryRow(ctx,
+		`INSERT INTO menu_groups (business_id, branch_id, name, live) VALUES ($1,$2,'All day',true) RETURNING id`,
+		biz, branch).Scan(&groupID); err != nil {
+		t.Fatalf("seed menu_group: %v", err)
+	}
+	if err := h.Pool.QueryRow(ctx,
+		`INSERT INTO categories (menu_group_id, business_id, name) VALUES ($1,$2,'Mains') RETURNING id`,
+		groupID, biz).Scan(&catID); err != nil {
+		t.Fatalf("seed category: %v", err)
+	}
+	if err := h.Pool.QueryRow(ctx,
+		`INSERT INTO items (menu_group_id, category_id, business_id, name, base_price_minor)
+		 VALUES ($1,$2,$3,'Jollof',150000) RETURNING id`,
+		groupID, catID, biz).Scan(&itemID); err != nil {
+		t.Fatalf("seed item: %v", err)
+	}
+
+	// A paid order with two lines: the real item, and a soft item_id that has no items row (deleted).
+	now := time.Now()
+	var orderID uuid.UUID
+	if err := h.Pool.QueryRow(ctx,
+		`INSERT INTO orders (ref, business_id, branch_id, status, payment_state,
+		   subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, placed_at)
+		 VALUES ('O-CAT',$1,$2,'served','paid',450000,0,0,0,450000,$3) RETURNING id`,
+		biz, branch, now).Scan(&orderID); err != nil {
+		t.Fatalf("seed order: %v", err)
+	}
+	ghostItem := uuid.New() // no items row → null category
+	for _, l := range []struct {
+		item  uuid.UUID
+		name  string
+		qty   int
+		total int64
+	}{
+		{itemID, "Jollof", 2, 300000},
+		{ghostItem, "Retired dish", 1, 150000},
+	} {
+		if _, err := h.Pool.Exec(ctx,
+			`INSERT INTO order_lines (order_id, item_id, item_name_snapshot, qty, unit_price_minor, line_total_minor)
+			 VALUES ($1,$2,$3,$4,$5,$6)`,
+			orderID, l.item, l.name, l.qty, l.total/int64(l.qty), l.total); err != nil {
+			t.Fatalf("seed order_line %s: %v", l.name, err)
+		}
+	}
+
+	r := liveService(h).SalesByItem(ctx, biz, nil, window(), 0)
+	if !r.IsOk() {
+		t.Fatalf("sales by item: %v", codeOf(r))
+	}
+	byName := map[string]ItemSales{}
+	for _, it := range r.Value().Items {
+		byName[it.Name] = it
+	}
+	jollof, ok := byName["Jollof"]
+	if !ok {
+		t.Fatalf("Jollof missing from report: %+v", r.Value().Items)
+	}
+	if jollof.CategoryID == nil || *jollof.CategoryID != catID.String() || jollof.CategoryName == nil || *jollof.CategoryName != "Mains" {
+		t.Fatalf("Jollof should carry {Mains}, got id=%v name=%v", jollof.CategoryID, jollof.CategoryName)
+	}
+	ghost, ok := byName["Retired dish"]
+	if !ok {
+		t.Fatalf("deleted-item line missing from report")
+	}
+	if ghost.CategoryID != nil || ghost.CategoryName != nil {
+		t.Fatalf("deleted item should have null category, got id=%v name=%v", ghost.CategoryID, ghost.CategoryName)
+	}
+}
+
+// seedCallWithPlace inserts an accepted call carrying an area + table, so the #21 top-area / top-table
+// aggregation has real origins to pick from.
+func seedCallWithPlace(t *testing.T, h *testinfra.Harness, biz, branch, waiter, area, table uuid.UUID, created, accepted time.Time) {
+	t.Helper()
+	if _, err := h.Pool.Exec(context.Background(),
+		`INSERT INTO calls (business_id, branch_id, status, created_at, accepted_at, accepted_by, area_id, table_id)
+		 VALUES ($1,$2,'done',$3,$4,$5,$6,$7)`,
+		biz, branch, created, accepted, waiter, area, table); err != nil {
+		t.Fatalf("seed placed call: %v", err)
+	}
+}
+
+// TestIntegration_WaiterCallsBreakdown_FastestAreaTable proves #21 on real Postgres: the by-waiter
+// row carries the waiter's fastest single response, the area they took the most calls from, and the
+// table they took the most calls from.
+func TestIntegration_WaiterCallsBreakdown_FastestAreaTable(t *testing.T) {
+	h := testinfra.New(t)
+	ctx := context.Background()
+	biz, branch := seedBusinessBranch(t, h)
+	now := time.Now().Add(-1 * time.Hour)
+
+	ada := seedUser(t, h, biz, "Ada", "ada21@diner.test")
+
+	// two areas + tables; Terrace/T4 should win the "most calls from" (2 vs 1 each).
+	var terrace, vip, t4, t9 uuid.UUID
+	h.Pool.QueryRow(ctx, `INSERT INTO areas (business_id, branch_id, name) VALUES ($1,$2,'Terrace') RETURNING id`, biz, branch).Scan(&terrace)
+	h.Pool.QueryRow(ctx, `INSERT INTO areas (business_id, branch_id, name) VALUES ($1,$2,'VIP') RETURNING id`, biz, branch).Scan(&vip)
+	h.Pool.QueryRow(ctx, `INSERT INTO tables (business_id, branch_id, area_id, label) VALUES ($1,$2,$3,'T4') RETURNING id`, biz, branch, terrace).Scan(&t4)
+	h.Pool.QueryRow(ctx, `INSERT INTO tables (business_id, branch_id, area_id, label) VALUES ($1,$2,$3,'T9') RETURNING id`, biz, branch, vip).Scan(&t9)
+
+	// Ada: two Terrace/T4 calls (fastest = 15s), one VIP/T9 (60s).
+	seedCallWithPlace(t, h, biz, branch, ada, terrace, t4, now, now.Add(15*time.Second))
+	seedCallWithPlace(t, h, biz, branch, ada, terrace, t4, now, now.Add(45*time.Second))
+	seedCallWithPlace(t, h, biz, branch, ada, vip, t9, now, now.Add(60*time.Second))
+
+	r := liveService(h).WaiterCallsBreakdown(ctx, biz, nil, window())
+	if !r.IsOk() {
+		t.Fatalf("breakdown: %v", r.Failure().Code.Identity)
+	}
+	if len(r.Value().ByWaiter) != 1 {
+		t.Fatalf("want 1 waiter row, got %+v", r.Value().ByWaiter)
+	}
+	w := r.Value().ByWaiter[0]
+	if w.FastestResponseSecs != 15 {
+		t.Fatalf("fastest should be 15s, got %v", w.FastestResponseSecs)
+	}
+	if w.TopAreaName == nil || *w.TopAreaName != "Terrace" {
+		t.Fatalf("top area should be Terrace, got %v", w.TopAreaName)
+	}
+	if w.TopTable == nil || *w.TopTable != "T4" {
+		t.Fatalf("top table should be T4, got %v", w.TopTable)
+	}
+}
+
+// TestIntegration_SalesByItem_FoldsRefunds proves #19 on real Postgres: the sales report subtracts
+// each item's attributed refunds (from refund_lines) so per-item Net = Gross − Refund, and the
+// summary carries a top-level Refunds + Net (paidGross − refunds). Scope + window basis come from the
+// real JOINs (refund_lines → payments, refund basis = refund_lines.created_at).
+func TestIntegration_SalesByItem_FoldsRefunds(t *testing.T) {
+	h := testinfra.New(t)
+	ctx := context.Background()
+	biz, branch := seedBusinessBranch(t, h)
+	now := time.Now().Add(-1 * time.Hour)
+
+	// one paid order, paid 450000, with two lines.
+	seedOrder(t, h, biz, branch, "R-1", "served", "paid", 450000, 0, 0, 0, now)
+	oid := orderID(t, h, "R-1")
+	jollof, suya := uuid.New(), uuid.New()
+	seedOrderLine(t, h, oid, jollof, "Jollof", 3, 100000, 300000)
+	seedOrderLine(t, h, oid, suya, "Suya", 1, 150000, 150000)
+
+	// the payment that settled it, plus refund_lines attributing a 90000 refund to Jollof (qty 1).
+	var payID uuid.UUID
+	if err := h.Pool.QueryRow(ctx,
+		`INSERT INTO payments (ref, business_id, provider, method, amount_minor, status, order_id, created_at)
+		 VALUES ('RP-1',$1,'mock','cash',450000,'successful',$2,$3) RETURNING id`, biz, oid, now).Scan(&payID); err != nil {
+		t.Fatalf("seed payment: %v", err)
+	}
+	if _, err := h.Pool.Exec(ctx,
+		`INSERT INTO refund_lines (refund_id, payment_id, order_id, order_line_id, item_id, item_name_snapshot, qty, amount_minor, created_at)
+		 VALUES ($1,$2,$3,$4,$5,'Jollof',1,90000,$6)`,
+		uuid.New(), payID, oid, uuid.New(), jollof, now.Add(5*time.Minute)); err != nil {
+		t.Fatalf("seed refund_line: %v", err)
+	}
+
+	// --- per-item report folds the refund onto Jollof; Suya untouched ---
+	rItems := liveService(h).SalesByItem(ctx, biz, nil, window(), 0)
+	if !rItems.IsOk() {
+		t.Fatalf("sales by item: %v", codeOf(rItems))
+	}
+	byName := map[string]ItemSales{}
+	for _, it := range rItems.Value().Items {
+		byName[it.Name] = it
+	}
+	j := byName["Jollof"]
+	if j.Gross.Amount() != 300000 || j.Refund.Amount() != 90000 || j.Net.Amount() != 210000 || j.RefundedQty != 1 {
+		t.Fatalf("Jollof refund fold wrong: gross=%d refund=%d net=%d qty=%d", j.Gross.Amount(), j.Refund.Amount(), j.Net.Amount(), j.RefundedQty)
+	}
+	su := byName["Suya"]
+	if su.Refund.Amount() != 0 || su.Net.Amount() != 150000 {
+		t.Fatalf("Suya (no refund) should have net=gross: refund=%d net=%d", su.Refund.Amount(), su.Net.Amount())
+	}
+
+	// --- summary carries top-level Refunds + Net (paidGross 450000 − refunds 90000 = 360000) ---
+	rSum := liveService(h).Summary(ctx, biz, nil, window())
+	if !rSum.IsOk() {
+		t.Fatalf("summary: %v", codeOf(rSum))
+	}
+	v := rSum.Value()
+	if v.Refunds.Amount() != 90000 {
+		t.Fatalf("summary refunds should be 90000, got %d", v.Refunds.Amount())
+	}
+	if v.Net.Amount() != 360000 {
+		t.Fatalf("summary net should be 360000, got %d", v.Net.Amount())
+	}
+}
+
+// TestIntegration_PaymentItems_RichMethodLabel proves #18 on real Postgres end-to-end for the report:
+// a payment carrying persisted card last-4 (or bank) renders a rich methodLabel; one with none falls
+// back to method + channel, without fabrication.
+func TestIntegration_PaymentItems_RichMethodLabel(t *testing.T) {
+	h := testinfra.New(t)
+	ctx := context.Background()
+	biz, _ := seedBusinessBranch(t, h)
+	now := time.Now().Add(-1 * time.Hour)
+
+	// card with brand + last-4 → "Visa •• 4417"
+	if _, err := h.Pool.Exec(ctx,
+		`INSERT INTO payments (ref, business_id, provider, method, amount_minor, status, channel, card_brand, card_last4, created_at)
+		 VALUES ('PR-CARD',$1,'paystack','card',500000,'successful','CARD','visa','4417',$2)`, biz, now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("seed card payment: %v", err)
+	}
+	// transfer with bank name → "Bank transfer · GTBank"
+	if _, err := h.Pool.Exec(ctx,
+		`INSERT INTO payments (ref, business_id, provider, method, amount_minor, status, channel, bank_name, created_at)
+		 VALUES ('PR-BANK',$1,'paystack','transfer',500000,'successful','BANK_TRANSFER','GTBank',$2)`, biz, now.Add(1*time.Minute)); err != nil {
+		t.Fatalf("seed bank payment: %v", err)
+	}
+	// card with NO detail → falls back to "Card" (no fabricated last-4)
+	if _, err := h.Pool.Exec(ctx,
+		`INSERT INTO payments (ref, business_id, provider, method, amount_minor, status, channel, created_at)
+		 VALUES ('PR-PLAIN',$1,'paystack','card',500000,'successful','CARD',$2)`, biz, now); err != nil {
+		t.Fatalf("seed plain card payment: %v", err)
+	}
+
+	rows := liveService(h).PaymentItems(ctx, biz, window(), "", 0).Value()
+	label := map[string]string{}
+	for _, r := range rows {
+		label[r.Ref] = r.MethodLabel
+	}
+	if label["PR-CARD"] != "Visa •• 4417" {
+		t.Fatalf("card label = %q, want \"Visa •• 4417\"", label["PR-CARD"])
+	}
+	if label["PR-BANK"] != "Bank transfer · GTBank" {
+		t.Fatalf("bank label = %q, want \"Bank transfer · GTBank\"", label["PR-BANK"])
+	}
+	if label["PR-PLAIN"] != "Card" {
+		t.Fatalf("plain card label = %q, want \"Card\" (no fabrication)", label["PR-PLAIN"])
 	}
 }

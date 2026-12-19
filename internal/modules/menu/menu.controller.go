@@ -149,6 +149,25 @@ func (ct *controller) listCategories(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.ListCategories(c.Request.Context(), biz, gid))
 }
 
+// updateCategory renames / hides / reorders a category (#23). The category is addressed by its own
+// id; its group doesn't change here.
+func (ct *controller) updateCategory(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	categoryID, parsed := parseID(c.Param("categoryId"))
+	if !parsed {
+		ct.ru.FailCode(c, codes.ReqValidation)
+		return
+	}
+	var in CategoryInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.UpdateCategory(c.Request.Context(), biz, categoryID, in))
+}
+
 // --- variation / side sets (#22) ---
 
 func (ct *controller) createVariationSet(c *gin.Context) {

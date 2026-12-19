@@ -5,17 +5,19 @@ import (
 	"time"
 
 	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/platform/audit"
 
 	"github.com/google/uuid"
 )
 
 // --- row aliases over sqlc-generated rows ---
 type (
-	BusinessRow = db.Business
-	BranchRow   = db.Branch
-	AreaRow     = db.Area
-	DeviceRow   = db.Device
-	SettingsRow = db.BusinessSetting
+	BusinessRow   = db.Business
+	BranchRow     = db.Branch
+	AreaRow       = db.Area
+	DeviceRow     = db.Device
+	SettingsRow   = db.BusinessSetting
+	OnboardingRow = db.Onboarding
 )
 
 // --- wire requests ---
@@ -35,6 +37,35 @@ type ProfileInput struct {
 	CACNumber *string `json:"cacNumber"`
 	TaxID     *string `json:"taxId"`
 	LogoURL   *string `json:"logoUrl"`
+}
+
+// BehaviourPrefs is the cross-module projection of the typed preferences (#30) — just the fields
+// other modules act on, resolved to machine-usable values (minutes parsed out of the human strings).
+// A pure value object; no JSON tags (it never hits the wire from here — each consuming module shapes
+// its own response).
+type BehaviourPrefs struct {
+	AutoAccept        bool // order placement: auto-accept new orders vs staff "Start preparing"
+	PrintTicket       bool // kitchen: print a ticket per order
+	TargetPrepMinutes int  // reports Avg-prep-time target (#16); 0 = unset
+	LateAfterMinutes  int  // kitchen late-flag threshold; 0 = unset
+	FlagLate          bool // kitchen: flag late orders
+	ShowPrepTimes     bool // guest menu: show prep times per dish
+	ShowSoldOut       bool // guest menu: grey out sold-out dishes vs hide
+	TipsEnabled       bool // guest checkout: allow a tip
+	DefaultTipPercent int  // suggested tip percent (5/10/15)
+
+	// Tax display (#29) — guest menu reads ShowPricesWithTaxIncluded; receipts read the other two.
+	ShowPricesWithTaxIncluded bool
+	RoundTaxToNearestNaira    bool
+	PrintTaxNumbersOnReceipts bool
+}
+
+// DeleteAccountInput is the confirm-to-delete payload (owner gap c). confirmName must echo the
+// business's exact name (the danger-zone "type the restaurant name to confirm" step); reason is an
+// optional free-text note stored with the deletion.
+type DeleteAccountInput struct {
+	ConfirmName string `json:"confirmName"`
+	Reason      string `json:"reason"`
 }
 
 type BranchInput struct {
@@ -112,6 +143,54 @@ type SettingsView struct {
 	BusinessID string          `json:"businessId"`
 	Settings   json.RawMessage `json:"settings"`
 	UpdatedAt  time.Time       `json:"updatedAt"`
+}
+
+// --- audit log (#14) ---
+
+// AuditQuery is the owner audit-log filter (businessId is NOT here — it's forced from the token).
+type AuditQuery struct {
+	Action string    // exact action match; "" = any
+	Since  time.Time // lower time bound; zero = any
+	Limit  int64     // clamped ≤500 by the audit lib; 0 ⇒ default 200
+}
+
+// AuditView is one audit row for the owner screen: who (actor), what (action), details, where, when.
+// Matches the Figma columns Time / Person / Action / Details / Where. No businessId on the wire — the
+// owner only ever sees their own, so it would be noise.
+type AuditView struct {
+	ID        string         `json:"id"`
+	ActorID   string         `json:"actorId"`   // "system" for automated actions
+	ActorRole string         `json:"actorRole"`
+	Action    string         `json:"action"`
+	Details   map[string]any `json:"details,omitempty"`
+	Where     string         `json:"where,omitempty"`
+	At        time.Time      `json:"at"`
+}
+
+func toAuditView(e audit.Event) AuditView {
+	return AuditView{
+		ID: e.ID, ActorID: e.Actor.UserID, ActorRole: e.Actor.Role,
+		Action: e.Action, Details: e.Details, Where: e.Where, At: e.At,
+	}
+}
+
+// --- onboarding / setup-progress (#28) ---
+
+// OnboardingStep is one setup checklist item. `done` is derived live (logo_url set; menu/tables/staff
+// rows exist), never a stored guess — so the card always reflects reality.
+type OnboardingStep struct {
+	ID   string `json:"id"`   // "logo" | "menu" | "tables" | "staff"
+	Done bool   `json:"done"`
+}
+
+// OnboardingView is the dashboard setup card's whole state: the steps + derived progress + whether
+// the owner has dismissed the card. The backend owns which steps count and the done-ness, so the FE
+// stops synthesizing progress from row-counts.
+type OnboardingView struct {
+	Steps          []OnboardingStep `json:"steps"`
+	CompletedCount int              `json:"completedCount"`
+	Total          int              `json:"total"`
+	Dismissed      bool             `json:"dismissed"`
 }
 
 // --- mappers ---

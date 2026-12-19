@@ -10,6 +10,7 @@ import (
 
 	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/codes"
+	"servd/backend/internal/platform/geoip"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/providers"
 
@@ -42,6 +43,9 @@ type service struct {
 	// subscription.EnsureTrialing (start the 14-day trial). A one-way seam: identity never imports
 	// the subscription module. A nil hook or a hook error never fails signup (best-effort).
 	onboarding func(ctx context.Context, businessID uuid.UUID) error
+	// geo resolves a login IP to a human location for the signed-in-devices list (owner gap d). It
+	// defaults to a no-op (location stays null); a real provider is opt-in and never blocks login.
+	geo geoip.Resolver
 }
 
 // ServiceOption configures the service.
@@ -49,6 +53,16 @@ type ServiceOption func(*service)
 
 func WithMaxCustomRoles(n int) ServiceOption { return func(s *service) { s.maxRoles = n } }
 func WithCurrency(c string) ServiceOption    { return func(s *service) { s.currency = c } }
+
+// WithGeoIP wires a geo-IP resolver for session locations (owner gap d). Omitted ⇒ no-op (locations
+// stay null). A nil resolver is ignored so callers can pass one unconditionally.
+func WithGeoIP(r geoip.Resolver) ServiceOption {
+	return func(s *service) {
+		if r != nil {
+			s.geo = r
+		}
+	}
+}
 
 // WithOnboardingHook sets the post-signup hook (start the trial). Best-effort; see the field doc.
 func WithOnboardingHook(h func(ctx context.Context, businessID uuid.UUID) error) ServiceOption {
@@ -64,6 +78,7 @@ func NewService(repo Repository, issuer *auth.Issuer, otp otpStore, pr providerR
 		providers: pr,
 		currency:  "NGN",
 		maxRoles:  20,
+		geo:       geoip.NewNoop(nil),
 	}
 	for _, o := range opts {
 		o(s)
@@ -103,6 +118,16 @@ func trimPtr(p *string) *string {
 		return nil
 	}
 	t := strings.TrimSpace(*p)
+	if t == "" {
+		return nil
+	}
+	return &t
+}
+
+// blankToNil maps a (possibly blank) value to a nullable column value: "" ⇒ nil, else a pointer to
+// the trimmed string.
+func blankToNil(s string) *string {
+	t := strings.TrimSpace(s)
 	if t == "" {
 		return nil
 	}
@@ -296,6 +321,9 @@ func builtinRoles() []builtinRole {
 type SignupInputWithCode struct {
 	SignupInput
 	Code string `json:"code"`
+	// Device is derived server-side from the request (User-Agent + client IP), NOT from the body —
+	// the controller sets it after binding. Owner gap d: seeds the signed-in-devices list.
+	Device DeviceInfo `json:"-"`
 }
 
 // Signup creates a new business and its owner. Idempotency at the HTTP layer; here we enforce the
@@ -400,7 +428,7 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 		_ = s.onboarding(ctx, biz.ID)
 	}
 
-	pair, failure := s.mintSession(ctx, user, biz.ID, perms, "", auth.AudOwner, nil)
+	pair, failure := s.mintSession(ctx, user, biz.ID, perms, "", auth.AudOwner, in.Device)
 	if failure != nil {
 		return httpx.Err[TokenView](*failure)
 	}
@@ -415,6 +443,9 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 type LoginInput struct {
 	Email string `json:"email"`
 	Code  string `json:"code"`
+	// Device is derived server-side (User-Agent + client IP), set by the controller after binding —
+	// never trusted from the body. Owner gap d.
+	Device DeviceInfo `json:"-"`
 }
 
 // Login signs in an existing user by verified email. Unknown email → user-not-found (the code
@@ -439,7 +470,7 @@ func (s *service) Login(ctx context.Context, in LoginInput) httpx.ServiceResult[
 		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("perms: " + err.Error()))
 	}
 	aud := s.audienceFor(ctx, user)
-	pair, failure := s.mintSession(ctx, user, user.BusinessID, perms, "", aud, nil)
+	pair, failure := s.mintSession(ctx, user, user.BusinessID, perms, "", aud, in.Device)
 	if failure != nil {
 		return httpx.Err[TokenView](*failure)
 	}
@@ -624,6 +655,62 @@ func (s *service) CreateRole(ctx context.Context, businessID uuid.UUID, in RoleI
 // "you've been added to <business>" email that acts as the invitation.
 // =========================================================================================
 
+// resolveBranchSet turns the invite's branchIds (#11) into a validated, deduped set of branch UUIDs,
+// always folding in the home branch so a staffer can never be scoped away from their primary branch.
+// It rejects a parse-bad id (CodeValidation) or any id that isn't a branch of this business
+// (CodeBranchNotFound) before any write. An empty request resolves to the home branch alone (or an
+// empty set when there is no home branch — meaning "all branches", the token's existing default).
+func (s *service) resolveBranchSet(ctx context.Context, businessID uuid.UUID, home *uuid.UUID, raw []string) ([]uuid.UUID, *httpx.Failure) {
+	seen := map[uuid.UUID]bool{}
+	var set []uuid.UUID
+	add := func(id uuid.UUID) {
+		if !seen[id] {
+			seen[id] = true
+			set = append(set, id)
+		}
+	}
+	if home != nil {
+		add(*home)
+	}
+	for _, r := range raw {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		id, err := uuid.Parse(r)
+		if err != nil {
+			f := httpx.NewFailure(CodeValidation).WithFields(map[string]string{"branchIds": "invalid branch id"})
+			return nil, &f
+		}
+		add(id)
+	}
+	if len(set) == 0 {
+		return nil, nil
+	}
+	// Tenant scope: every id must be a branch of THIS business (the FK alone would allow another
+	// tenant's branch). One count comparison rejects any unknown/foreign id.
+	n, err := s.repo.CountBranchesInBusiness(ctx, businessID, set)
+	if err != nil {
+		f := httpx.NewFailure(CodePersist).WithDiagnostic("count branches: " + err.Error())
+		return nil, &f
+	}
+	if n != len(set) {
+		f := httpx.NewFailure(CodeBranchNotFound)
+		return nil, &f
+	}
+	return set, nil
+}
+
+// branchIDStrings maps a branch-id set to JSON strings; always returns a non-nil slice so the wire
+// shape is [] not null.
+func branchIDStrings(ids []uuid.UUID) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, id.String())
+	}
+	return out
+}
+
 // CreateStaff adds a staff user under businessID, assigned to roleID, optionally homed to a branch.
 func (s *service) CreateStaff(ctx context.Context, businessID uuid.UUID, in StaffInput) httpx.ServiceResult[UserView] {
 	name := strings.TrimSpace(in.Name)
@@ -676,6 +763,12 @@ func (s *service) CreateStaff(ctx context.Context, businessID uuid.UUID, in Staf
 		homeBranch = &bid
 	}
 
+	// #11: validate the branch visibility set up front (before any write), folding in the home branch.
+	branchSet, bf := s.resolveBranchSet(ctx, businessID, homeBranch, in.BranchIDs)
+	if bf != nil {
+		return httpx.Err[UserView](*bf)
+	}
+
 	// Global email uniqueness — same rule as signup: one person, one account.
 	if _, exists, err := s.repo.FindUserByEmailAnyBusiness(ctx, email); err != nil {
 		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("find user: " + err.Error()))
@@ -704,6 +797,12 @@ func (s *service) CreateStaff(ctx context.Context, businessID uuid.UUID, in Staf
 		if cerr := r.UpsertCredentials(ctx, u.ID, nil, nil); cerr != nil {
 			return fmt.Errorf("create staff credentials: %w", cerr)
 		}
+		// #11: persist the branch visibility set (empty set left unwritten ⇒ all branches).
+		if len(branchSet) > 0 {
+			if berr := r.SetUserBranches(ctx, u.ID, branchSet); berr != nil {
+				return fmt.Errorf("set staff branches: %w", berr)
+			}
+		}
 		bid := businessID
 		var brID *uuid.UUID = homeBranch
 		if eerr := r.Enqueue(ctx, EventStaffCreated, &bid, brID, map[string]any{
@@ -723,7 +822,9 @@ func (s *service) CreateStaff(ctx context.Context, businessID uuid.UUID, in Staf
 	}
 
 	perms, _ := s.PermissionsFor(ctx, businessID, created.ID)
-	return httpx.Ok(toUserView(created, perms, role.Name), CodeStaffSaved)
+	view := toUserView(created, perms, role.Name)
+	view.BranchIDs = branchIDStrings(branchSet)
+	return httpx.Ok(view, CodeStaffSaved)
 }
 
 // UpdateStaff reassigns or corrects a staff member (GAP 12): PATCH /owner/staff/:id. It can change
@@ -802,6 +903,24 @@ func (s *service) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID,
 		patch.Status = &st
 	}
 
+	// #11: resolve the replacement branch set up front (before the write) when the caller sent one.
+	// The effective home branch is the new one if being changed, else the existing one — it's always
+	// folded into the set so a staffer keeps visibility of their own primary branch.
+	var newBranchSet []uuid.UUID
+	replaceBranches := in.BranchIDs != nil
+	if replaceBranches {
+		effHome := patch.HomeBranchID
+		if effHome == nil && target.HomeBranchID.Valid {
+			id := uuid.UUID(target.HomeBranchID.Bytes)
+			effHome = &id
+		}
+		set, bf := s.resolveBranchSet(ctx, businessID, effHome, *in.BranchIDs)
+		if bf != nil {
+			return httpx.Err[UserView](*bf)
+		}
+		newBranchSet = set
+	}
+
 	updated, ok, err := s.repo.UpdateStaff(ctx, businessID, userID, patch)
 	if err != nil {
 		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("update staff: " + err.Error()))
@@ -809,8 +928,23 @@ func (s *service) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID,
 	if !ok {
 		return fail[UserView](CodeUserNotFound)
 	}
+
+	if replaceBranches {
+		if berr := s.repo.SetUserBranches(ctx, updated.ID, newBranchSet); berr != nil {
+			return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("set staff branches: " + berr.Error()))
+		}
+	}
+
 	perms, _ := s.PermissionsFor(ctx, businessID, updated.ID)
-	return httpx.Ok(toUserView(updated, perms, s.roleNameFor(ctx, businessID, updated)), CodeStaffUpdated)
+	view := toUserView(updated, perms, s.roleNameFor(ctx, businessID, updated))
+	// Reflect the current branch set: the just-written one, or the stored one when branches weren't
+	// part of this patch.
+	if replaceBranches {
+		view.BranchIDs = branchIDStrings(newBranchSet)
+	} else if ids, lerr := s.repo.ListUserBranches(ctx, updated.ID); lerr == nil {
+		view.BranchIDs = branchIDStrings(ids)
+	}
+	return httpx.Ok(view, CodeStaffUpdated)
 }
 
 // RemoveStaff hard-deletes a staff member (#7), tenant-scoped. The owner is never removable this way
@@ -848,6 +982,7 @@ func (s *service) ListStaff(ctx context.Context, businessID uuid.UUID) httpx.Ser
 		return httpx.Err[[]UserView](httpx.NewFailure(CodePersist).WithDiagnostic("list users: " + err.Error()))
 	}
 	out := make([]UserView, 0, len(rows))
+	ids := make([]uuid.UUID, 0, len(rows))
 	for _, u := range rows {
 		perms, _ := s.PermissionsFor(ctx, businessID, u.ID)
 		// Resolve the role once: skip the owner (the roster is staff only) and reuse its name for the view.
@@ -861,6 +996,15 @@ func (s *service) ListStaff(ctx context.Context, businessID uuid.UUID) httpx.Ser
 			}
 		}
 		out = append(out, toUserView(u, perms, roleName))
+		ids = append(ids, u.ID)
+	}
+	// #11: attach each staffer's branch visibility set in one round-trip (empty ⇒ all branches).
+	if len(ids) > 0 {
+		if sets, berr := s.repo.ListUserBranchesForUsers(ctx, ids); berr == nil {
+			for i := range out {
+				out[i].BranchIDs = branchIDStrings(sets[ids[i]])
+			}
+		}
 	}
 	return httpx.Ok(out, CodeStaffList)
 }
@@ -926,7 +1070,11 @@ func (s *service) GetUser(ctx context.Context, businessID, userID uuid.UUID) htt
 	if err != nil {
 		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("perms: " + err.Error()))
 	}
-	return httpx.Ok(toUserView(user, perms, s.roleNameFor(ctx, businessID, user)), CodeMe)
+	view := toUserView(user, perms, s.roleNameFor(ctx, businessID, user))
+	if ids, lerr := s.repo.ListUserBranches(ctx, userID); lerr == nil { // #11: attach branch set
+		view.BranchIDs = branchIDStrings(ids)
+	}
+	return httpx.Ok(view, CodeMe)
 }
 
 // PermissionsFor resolves the effective permission set for a user. An owner (role kind "owner")
@@ -975,14 +1123,28 @@ func (s *service) roleNameFor(ctx context.Context, businessID uuid.UUID, u UserR
 // internal helpers
 // =========================================================================================
 
-// mintSession creates a refresh session row and mints the access+refresh pair for a user.
-func (s *service) mintSession(ctx context.Context, user UserRow, businessID uuid.UUID, perms []string, branchScope, aud string, deviceLabel *string) (auth.TokenPair, *httpx.Failure) {
+// mintSession creates a refresh session row and mints the access+refresh pair for a user. dev
+// carries the login's device label + IP (owner gap d); both are best-effort — geo resolution and a
+// blank label never fail or slow a login (geo errors are logged and dropped, location falls to nil).
+func (s *service) mintSession(ctx context.Context, user UserRow, businessID uuid.UUID, perms []string, branchScope, aud string, dev DeviceInfo) (auth.TokenPair, *httpx.Failure) {
 	raw, hash := auth.NewRefreshToken()
 	exp := time.Now().Add(s.issuer.RefreshTTL())
+	label := blankToNil(dev.Label)
+	ip := blankToNil(dev.IP)
+	var location *string
+	if dev.IP != "" {
+		// Geo is best-effort enrichment: a lookup error must never fail or slow a login, so a failed
+		// or empty resolution simply leaves location nil (the UI then shows device + time only).
+		if loc, gerr := s.geo.Lookup(ctx, dev.IP); gerr == nil && loc != "" {
+			location = &loc
+		}
+	}
 	sess, err := s.repo.CreateSession(ctx, NewSession{
 		UserID:      user.ID,
 		BusinessID:  businessID,
-		DeviceLabel: deviceLabel,
+		DeviceLabel: label,
+		IP:          ip,
+		Location:    location,
 		RefreshHash: hash,
 		ExpiresAt:   exp,
 	})
@@ -990,6 +1152,10 @@ func (s *service) mintSession(ctx context.Context, user UserRow, businessID uuid
 		f := httpx.NewFailure(CodePersist).WithDiagnostic("create session: " + err.Error())
 		return auth.TokenPair{}, &f
 	}
+	// #8: stamp last activity on every token mint (login + refresh). Best-effort — a failure here
+	// must never fail the sign-in, so the error is deliberately ignored (the Staff "Last active"
+	// column simply keeps its previous value).
+	_ = s.repo.TouchLastSeen(ctx, user.ID)
 	access, accessExp, err := s.mintAccess(user, businessID, perms, branchScope, aud, sess.ID.String())
 	if err != nil {
 		f := httpx.NewFailure(CodePersist).WithDiagnostic("mint access: " + err.Error())

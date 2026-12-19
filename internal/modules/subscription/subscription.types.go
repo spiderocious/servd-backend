@@ -38,6 +38,12 @@ type ChangePlanReq struct {
 	Cycle    string `json:"cycle"`
 }
 
+// SetBillingContactReq sets the billing contact email (#12). A blank/omitted email clears it (billing
+// then falls back to the owner's account email).
+type SetBillingContactReq struct {
+	Email string `json:"email"`
+}
+
 // SetCardReq saves the card-authorization reference the renewal scheduler recurs on. The auth is
 // obtained by the client via a provider tokenization flow (the hosted add-card page from
 // InitiateCardSetup, FLAG-02); we only ever store the reference, never the PAN/CVV.
@@ -91,6 +97,7 @@ type BillingView struct {
 	PausedUntil       *string     `json:"pausedUntil"`
 	CancelAtPeriodEnd bool        `json:"cancelAtPeriodEnd"`
 	FailedCharges     int32       `json:"failedCharges"`
+	BillingEmail      *string     `json:"billingEmail"` // #12: billing contact; null ⇒ invoices go to the owner's account email
 }
 
 // InvoiceView is one invoice (RFC §3f.v).
@@ -100,6 +107,9 @@ type InvoiceView struct {
 	Status      string      `json:"status"`
 	PeriodStart string      `json:"periodStart"`
 	PeriodEnd   string      `json:"periodEnd"`
+	PlanCode    *string     `json:"planCode"` // #13: plan snapshot at invoice time; null for pre-snapshot rows
+	PlanName    *string     `json:"planName"`
+	Cycle       *string     `json:"cycle"`
 	PdfRef      *string     `json:"pdfRef"`
 	CreatedAt   string      `json:"createdAt"`
 }
@@ -181,6 +191,7 @@ func toBillingView(s db.Subscription, p db.Plan) BillingView {
 		PausedUntil:       isoPtr(s.PausedUntil),
 		CancelAtPeriodEnd: s.CancelAtPeriodEnd,
 		FailedCharges:     s.FailedCharges,
+		BillingEmail:      s.BillingEmail, // #12
 	}
 }
 
@@ -191,6 +202,9 @@ func toInvoiceView(i db.Invoice) InvoiceView {
 		Status:      i.Status,
 		PeriodStart: iso(i.PeriodStart),
 		PeriodEnd:   iso(i.PeriodEnd),
+		PlanCode:    i.PlanCode, // #13
+		PlanName:    i.PlanName,
+		Cycle:       i.Cycle,
 		PdfRef:      i.PdfRef,
 		CreatedAt:   iso(i.CreatedAt),
 	}

@@ -1,6 +1,7 @@
 package report
 
 import (
+	"strings"
 	"time"
 
 	db "servd/backend/internal/db/gen"
@@ -27,7 +28,9 @@ type SummaryView struct {
 	Tax          money.Money `json:"tax"`
 	ServiceCharge money.Money `json:"serviceCharge"`
 	Discount     money.Money `json:"discount"`
+	Refunds      money.Money `json:"refunds"` // #19: total refunded in the window (attributed refund lines)
 	PaidGross    money.Money `json:"paidGross"`
+	Net          money.Money `json:"net"` // #19: paidGross − refunds (money actually kept)
 	From         string      `json:"from"`
 	To           string      `json:"to"`
 }
@@ -47,6 +50,29 @@ type PaymentSlice struct {
 	Fee      money.Money `json:"fee"`
 }
 
+// PaymentItemView is one line in the owner's itemized payments history (#18) — distinct from the
+// per-method summary cards (PaymentSlice). `method` is the stored category (card|transfer|ussd|cash)
+// and `methodLabel` is a human label derived from method + the coarse provider `channel` (the finest
+// detail the schema stores). The richer "Card •• 4417" / "Bank transfer · GTBank" / "USSD · *737#"
+// strings in the design are NOT backed by stored data (card last-4, bank name and USSD code live
+// only in the provider's payload, never persisted), so this view does not fabricate them: it carries
+// method/channel/methodLabel, and the FE renders what is real.
+type PaymentItemView struct {
+	ID          string      `json:"id"`
+	Ref         string      `json:"ref"`      // SV-PAY-… payment reference
+	OrderID     *string     `json:"orderId"`  // null for non-order payments (e.g. subscription)
+	OrderRef    *string     `json:"orderRef"` // human SV-ORD-… when linked to an order
+	Method      string      `json:"method"`   // card | transfer | ussd | cash
+	Channel     *string     `json:"channel"`  // coarse provider channel (CARD | BANK_TRANSFER | …) or null
+	MethodLabel string      `json:"methodLabel"`
+	Provider    string      `json:"provider"`
+	Amount      money.Money `json:"amount"`
+	Fee         money.Money `json:"fee"`
+	Status      string      `json:"status"` // successful | refunded | failed | partial | pending
+	CreatedAt   string      `json:"createdAt"`
+	PaidAt      *string     `json:"paidAt"`
+}
+
 // WaiterCallsView is the call-service report (RFC §10i).
 type WaiterCallsView struct {
 	Calls            int64   `json:"calls"`
@@ -61,11 +87,16 @@ type WaiterCallsView struct {
 
 // ItemSales is one menu item's sales over the window (FLAG-21 per-item breakdown).
 type ItemSales struct {
-	ItemID string      `json:"itemId"`
-	Name   string      `json:"name"`
-	Qty    int64       `json:"qty"`
-	Orders int64       `json:"orders"`
-	Gross  money.Money `json:"gross"`
+	ItemID       string      `json:"itemId"`
+	Name         string      `json:"name"`
+	CategoryID   *string     `json:"categoryId"`   // #17: item's current category; null if the item was deleted
+	CategoryName *string     `json:"categoryName"` // #17: current category name; null if deleted
+	Qty          int64       `json:"qty"`
+	Orders       int64       `json:"orders"`
+	Gross        money.Money `json:"gross"`
+	Refund       money.Money `json:"refund"`     // #19: amount refunded against this item in the window
+	RefundedQty  int64       `json:"refundedQty"` // #19: qty attributed to full-line refunds
+	Net          money.Money `json:"net"`        // #19: gross − refund
 }
 
 // ItemSalesView is the per-item report: the full list (best-selling first) plus convenience
@@ -80,11 +111,14 @@ type ItemSalesView struct {
 
 // WaiterCallStat is one waiter's handled-call stats (FLAG-21 per-waiter breakdown).
 type WaiterCallStat struct {
-	WaiterID        string  `json:"waiterId"`
-	Name            string  `json:"name"`
-	Calls           int64   `json:"calls"`
-	Completed       int64   `json:"completed"`
-	AvgResponseSecs float64 `json:"avgResponseSeconds"`
+	WaiterID            string   `json:"waiterId"`
+	Name                string   `json:"name"`
+	Calls               int64    `json:"calls"`
+	Completed           int64    `json:"completed"`
+	AvgResponseSecs     float64  `json:"avgResponseSeconds"`
+	FastestResponseSecs float64  `json:"fastestResponseSeconds"` // #21: the waiter's single quickest accept
+	TopAreaName         *string  `json:"topAreaName"`            // #21: area they handled the most calls from; null if none carried an area
+	TopTable            *string  `json:"topTable"`               // #21: "most calls from" table label; null if none carried a table
 }
 
 // ReasonStat is one call-reason's volume (FLAG-21 per-reason breakdown).
@@ -124,14 +158,16 @@ type SummaryDelta struct {
 
 func iso(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
-func toSummary(r db.ReportOrderSummaryRow, cur money.Currency, rng Range) SummaryView {
+func toSummary(r db.ReportOrderSummaryRow, refundedMinor int64, cur money.Currency, rng Range) SummaryView {
 	return SummaryView{
 		Orders: r.Orders, PaidOrders: r.PaidOrders, VoidedOrders: r.VoidedOrders,
 		Gross:         money.New(r.GrossMinor, cur),
 		Tax:           money.New(r.TaxMinor, cur),
 		ServiceCharge: money.New(r.ServiceMinor, cur),
 		Discount:      money.New(r.DiscountMinor, cur),
+		Refunds:       money.New(refundedMinor, cur),                       // #19
 		PaidGross:     money.New(r.PaidGrossMinor, cur),
+		Net:           money.New(r.PaidGrossMinor-refundedMinor, cur),      // #19: money actually kept
 		From:          iso(rng.From), To: iso(rng.To),
 	}
 }
@@ -147,6 +183,82 @@ func toPaymentSlice(r db.ReportPaymentsByMethodRow, cur money.Currency) PaymentS
 	}
 }
 
+// methodLabel renders a human, honest label from the stored method + coarse channel. It never
+// invents detail the schema doesn't hold (no card last-4, bank name, or USSD code).
+// methodLabel builds the human method label for the Payments history. #18: when the provider
+// reported masked detail (card brand + last-4, sending bank, USSD short-code), it is woven in —
+// "Visa •• 4417", "Bank transfer · GTBank", "USSD · *737#". With no such detail it falls back to the
+// method + coarse channel, never fabricating a last-4 or bank.
+func methodLabel(method string, channel, cardBrand, cardLast4, bankName, ussdCode *string) string {
+	base := map[string]string{
+		"card": "Card", "transfer": "Bank transfer", "ussd": "USSD", "cash": "Cash",
+	}[method]
+	if base == "" {
+		base = method
+	}
+	switch method {
+	case "card":
+		if nn(cardLast4) != "" {
+			brand := base
+			if b := nn(cardBrand); b != "" {
+				brand = title(b) // "visa" → "Visa"
+			}
+			return brand + " •• " + nn(cardLast4)
+		}
+	case "transfer":
+		if nn(bankName) != "" {
+			return base + " · " + nn(bankName)
+		}
+	case "ussd":
+		if nn(ussdCode) != "" {
+			return base + " · " + nn(ussdCode)
+		}
+	}
+	if channel != nil && *channel != "" && !strings.EqualFold(*channel, method) {
+		return base + " · " + *channel
+	}
+	return base
+}
+
+func nn(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func title(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+func toPaymentItem(r db.ReportPaymentItemsRow, cur money.Currency) PaymentItemView {
+	v := PaymentItemView{
+		ID:          r.ID.String(),
+		Ref:         r.Ref,
+		OrderRef:    r.OrderRef,
+		Method:      r.Method,
+		Channel:     r.Channel,
+		MethodLabel: methodLabel(r.Method, r.Channel, r.CardBrand, r.CardLast4, r.BankName, r.UssdCode),
+		Provider:    r.Provider,
+		Amount:      money.New(r.AmountMinor, cur),
+		Fee:         money.New(r.FeeMinor, cur),
+		Status:      r.Status,
+		CreatedAt:   iso(r.CreatedAt),
+	}
+	if r.OrderID.Valid {
+		s := uuid.UUID(r.OrderID.Bytes).String()
+		v.OrderID = &s
+	}
+	if r.PaidAt != nil {
+		s := iso(*r.PaidAt)
+		v.PaidAt = &s
+	}
+	return v
+}
+
 func toWaiterCalls(r db.ReportWaiterCallsRow, rng Range) WaiterCallsView {
 	pct := 0.0
 	if r.Calls > 0 {
@@ -160,10 +272,16 @@ func toWaiterCalls(r db.ReportWaiterCallsRow, rng Range) WaiterCallsView {
 }
 
 func toItemSales(r db.ReportSalesByItemRow, cur money.Currency) ItemSales {
-	return ItemSales{
+	v := ItemSales{
 		ItemID: r.ItemID.String(), Name: r.ItemName, Qty: r.Qty, Orders: r.Orders,
 		Gross: money.New(r.GrossMinor, cur),
 	}
+	if r.CategoryID.Valid { // #17: current category (null when the item was deleted)
+		cid := uuid.UUID(r.CategoryID.Bytes).String()
+		v.CategoryID = &cid
+	}
+	v.CategoryName = r.CategoryName
+	return v
 }
 
 func toWaiterStat(r db.ReportWaiterCallsByWaiterRow) WaiterCallStat {
@@ -173,8 +291,20 @@ func toWaiterStat(r db.ReportWaiterCallsByWaiterRow) WaiterCallStat {
 	}
 	return WaiterCallStat{
 		WaiterID: id, Name: r.WaiterName, Calls: r.Calls, Completed: r.Completed,
-		AvgResponseSecs: r.AvgResponseSeconds,
+		AvgResponseSecs:     r.AvgResponseSeconds,
+		FastestResponseSecs: r.FastestResponseSeconds, // #21
+		TopAreaName:         nilIfBlank(r.TopAreaName),
+		TopTable:            nilIfBlank(r.TopTableLabel),
 	}
+}
+
+// nilIfBlank maps a coalesced-to-empty string back to a null pointer (#21: "no area/table" reads as
+// null on the wire, not as an empty string).
+func nilIfBlank(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 func toReasonStat(r db.ReportWaiterCallsByReasonRow) ReasonStat {

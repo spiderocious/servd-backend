@@ -18,6 +18,8 @@ type Querier interface {
 	// Signed balance of an account: debits add, credits subtract. The caller interprets the sign per
 	// account kind. NULL (no lines) coalesces to 0.
 	AccountBalanceMinor(ctx context.Context, accountID uuid.UUID) (int64, error)
+	// #11: add one branch to a staffer's set. ON CONFLICT keeps the write idempotent.
+	AddUserBranch(ctx context.Context, arg AddUserBranchParams) error
 	// Single-business drill-in for the console: profile + subscription + plan.
 	AdminBusinessDetail(ctx context.Context, id uuid.UUID) (AdminBusinessDetailRow, error)
 	AdminCountBusinesses(ctx context.Context, arg AdminCountBusinessesParams) (int64, error)
@@ -50,14 +52,24 @@ type Querier interface {
 	ClearExpiredAvailability(ctx context.Context) ([]ClearExpiredAvailabilityRow, error)
 	// ===== menu-group assignment (which menu groups a table shows) =====
 	ClearTableMenuGroups(ctx context.Context, tableID uuid.UUID) error
+	// #11: wipe a staffer's branch set before rewriting it (set-replace semantics).
+	ClearUserBranches(ctx context.Context, userID uuid.UUID) error
 	CloseTableSession(ctx context.Context, arg CloseTableSessionParams) (TableSession, error)
 	CountAdminUsers(ctx context.Context) (int64, error)
 	// Orders still 'incoming' past the auto-advance delay (worker flips them to 'preparing').
 	CountAutoAdvanceCandidates(ctx context.Context, delaySeconds int32) ([]CountAutoAdvanceCandidatesRow, error)
+	// #11: how many of the given branch ids actually belong to this business. The service compares the
+	// count to the requested set to reject a cross-tenant or unknown branch id (403/422) BEFORE writing,
+	// since the user_branches FK only proves a branch exists, not that it is this tenant's.
+	CountBranchesInBusiness(ctx context.Context, arg CountBranchesInBusinessParams) (int64, error)
 	CountBusinessCallReasons(ctx context.Context, businessID pgtype.UUID) (int64, error)
 	CountBusinessScansSince(ctx context.Context, arg CountBusinessScansSinceParams) (int64, error)
 	CountCustomRoles(ctx context.Context, businessID uuid.UUID) (int64, error)
+	CountMenuGroups(ctx context.Context, businessID uuid.UUID) (int64, error)
+	// Non-owner users only — the owner always exists, so "has staff" means at least one invited member.
+	CountStaff(ctx context.Context, businessID uuid.UUID) (int64, error)
 	CountTableScansSince(ctx context.Context, arg CountTableScansSinceParams) (int64, error)
+	CountTables(ctx context.Context, businessID uuid.UUID) (int64, error)
 	// Used by the bootstrap upsert at boot and by super_admin inviting another operator.
 	CreateAdminUser(ctx context.Context, arg CreateAdminUserParams) (AdminUser, error)
 	CreateArea(ctx context.Context, arg CreateAreaParams) (Area, error)
@@ -123,8 +135,12 @@ type Querier interface {
 	DeleteStaff(ctx context.Context, arg DeleteStaffParams) (int64, error)
 	DeleteStation(ctx context.Context, arg DeleteStationParams) error
 	DeleteTable(ctx context.Context, arg DeleteTableParams) error
+	DisableTotp(ctx context.Context, userID uuid.UUID) error
 	DisableUser(ctx context.Context, arg DisableUserParams) error
+	// Upsert: mark the setup card dismissed (created lazily on first dismiss).
+	DismissOnboarding(ctx context.Context, businessID uuid.UUID) (Onboarding, error)
 	DoneCall(ctx context.Context, arg DoneCallParams) (Call, error)
+	EnableTotp(ctx context.Context, arg EnableTotpParams) error
 	// GAP 8: handover_user_id records the colleague who inherited this waiter's open tables at clock-out.
 	EndShift(ctx context.Context, arg EndShiftParams) (Shift, error)
 	// Platform queries: outbox, idempotency keys, runtime config store.
@@ -175,6 +191,8 @@ type Querier interface {
 	GetItem(ctx context.Context, arg GetItemParams) (Item, error)
 	GetJournalByKey(ctx context.Context, arg GetJournalByKeyParams) (LedgerJournal, error)
 	GetMenuGroup(ctx context.Context, arg GetMenuGroupParams) (MenuGroup, error)
+	// #28 onboarding / setup-progress ---------------------------------------------------------------
+	GetOnboarding(ctx context.Context, businessID uuid.UUID) (Onboarding, error)
 	GetOpenSessionForTable(ctx context.Context, tableID uuid.UUID) (TableSession, error)
 	GetOrder(ctx context.Context, arg GetOrderParams) (Order, error)
 	GetOrderByRef(ctx context.Context, ref string) (Order, error)
@@ -216,6 +234,8 @@ type Querier interface {
 	// Count of journals whose lines DON'T sum to zero (debits≠credits). Must always be 0; the worker
 	// publishes this to the imbalance gauge (RFC §6d.iii).
 	GlobalImbalanceCount(ctx context.Context) (int64, error)
+	// #19: one apportioned refund line.
+	InsertRefundLine(ctx context.Context, arg InsertRefundLineParams) error
 	// Most recent guest call for a table, to enforce the 1-per-2-min throttle regardless of status.
 	LastGuestCallForTable(ctx context.Context, tableID pgtype.UUID) (Call, error)
 	// Subscription / plan / invoice queries (RFC §3f.iii-v, §6e). Plans are server-owned (seeded by
@@ -270,6 +290,10 @@ type Querier interface {
 	// occupancy overlay (all branches in one read). Keyed by table_id at the call site.
 	ListOpenSessionsForBusiness(ctx context.Context, businessID uuid.UUID) ([]TableSession, error)
 	ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]OrderLine, error)
+	// #19: the order lines behind a payment, so a refund can be apportioned across them. Read inside the
+	// refund tx (the payment module owns the refund record; this is a read of the order's lines purely to
+	// build the financial attribution). item_id/name_snapshot/qty/line_total feed the apportionment.
+	ListOrderLinesForPayment(ctx context.Context, paymentID uuid.UUID) ([]ListOrderLinesForPaymentRow, error)
 	// Owner-facing cross-branch sales archive (FLAG-17): business-scoped (NOT branch-pinned, unlike the
 	// staff register board), optional branch/status filters, optional placed_at window, and KEYSET
 	// pagination on (placed_at, id) descending so an owner can page arbitrarily far back without the
@@ -304,7 +328,9 @@ type Querier interface {
 	ListRoles(ctx context.Context, businessID uuid.UUID) ([]Role, error)
 	// Owner schedule view: shifts whose scheduled window overlaps [from,to] in a branch.
 	ListScheduledShifts(ctx context.Context, arg ListScheduledShiftsParams) ([]Shift, error)
-	ListSessions(ctx context.Context, userID uuid.UUID) ([]Session, error)
+	// Owner gap d: the signed-in-devices list carries the acting user's display name alongside the
+	// device context (label/ip/location), so the UI can render "MacBook Pro · Chrome / Lagos · Adaeze".
+	ListSessions(ctx context.Context, userID uuid.UUID) ([]ListSessionsRow, error)
 	// ===== side sets + sides =====
 	ListSideSets(ctx context.Context, menuGroupID uuid.UUID) ([]SideSet, error)
 	ListSides(ctx context.Context, sideSetID uuid.UUID) ([]Side, error)
@@ -325,6 +351,11 @@ type Querier interface {
 	ListTicketLineStates(ctx context.Context, ticketID uuid.UUID) ([]TicketLineState, error)
 	// Tenant-scoped on business_id + branch_id (rule §6); a foreign branch UUID returns nothing (BUG-02).
 	ListTicketsForBranch(ctx context.Context, arg ListTicketsForBranchParams) ([]Ticket, error)
+	// #11: the branch ids one staffer is scoped to, oldest-assigned first by branch creation.
+	ListUserBranches(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+	// #11: branch ids for a set of staffers in one round-trip (the roster). Returns (user_id, branch_id)
+	// pairs the caller groups by user.
+	ListUserBranchesForUsers(ctx context.Context, userIds []string) ([]UserBranch, error)
 	ListUsers(ctx context.Context, businessID uuid.UUID) ([]User, error)
 	// ===== variation sets + variations =====
 	ListVariationSets(ctx context.Context, menuGroupID uuid.UUID) ([]VariationSet, error)
@@ -340,6 +371,9 @@ type Querier interface {
 	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error
 	MarkOutboxPublished(ctx context.Context, id int64) error
 	MarkPaymentFailed(ctx context.Context, id uuid.UUID) (Payment, error)
+	// #18: also persists the method detail the provider reported (card brand/last-4, sending bank, USSD
+	// code). COALESCE keeps any value already stored if a later replay carries none, so the detail is
+	// never wiped by a thinner event.
 	MarkPaymentSuccessful(ctx context.Context, arg MarkPaymentSuccessfulParams) (Payment, error)
 	MarkPayoutCompleted(ctx context.Context, arg MarkPayoutCompletedParams) (Payout, error)
 	MarkPayoutFailed(ctx context.Context, arg MarkPayoutFailedParams) (Payout, error)
@@ -371,8 +405,24 @@ type Querier interface {
 	// Orders placed in the window: count, gross (sum of totals), tax, service charge, discount, and how
 	// many are paid vs voided. branch is optional (NULL = all branches).
 	ReportOrderSummary(ctx context.Context, arg ReportOrderSummaryParams) (ReportOrderSummaryRow, error)
+	// #18 itemized payments: one row per payment over the window, newest first, for the owner's
+	// Payments history table. Distinct from ReportPaymentsByMethod (the 4 summary cards) — this is the
+	// line-by-line list. Includes every status (successful | refunded | failed | partial | pending) so
+	// the history is truthful; the caller can narrow with the optional status filter. `channel` is the
+	// coarse provider channel (CARD | BANK_TRANSFER | …). #18: card_brand/card_last4/bank_name/ussd_code
+	// are the masked method detail the provider reported on capture (nullable — a provider that reported
+	// none, or a cash payment, leaves them null); the view builds a rich methodLabel from them when
+	// present and falls back to method + channel otherwise.
+	ReportPaymentItems(ctx context.Context, arg ReportPaymentItemsParams) ([]ReportPaymentItemsRow, error)
 	// Payment mix (card/transfer/cash) over the window — successful payments only.
 	ReportPaymentsByMethod(ctx context.Context, arg ReportPaymentsByMethodParams) ([]ReportPaymentsByMethodRow, error)
+	// #19: refunded amount + attributed qty per item in the window (for the sales report's per-item
+	// Refunds column). Same scope/basis as ReportRefundsTotal.
+	ReportRefundsByItem(ctx context.Context, arg ReportRefundsByItemParams) ([]ReportRefundsByItemRow, error)
+	// #19: total refunded in the window (sum of attributed refund lines), tenant + branch scoped via the
+	// payment's order. Basis is the refund's own time (refund_lines.created_at), not the order's placed
+	// time, so it reflects money returned during the window.
+	ReportRefundsTotal(ctx context.Context, arg ReportRefundsTotalParams) (int64, error)
 	// Daily paid-order totals for the sales chart.
 	ReportSalesByDay(ctx context.Context, arg ReportSalesByDayParams) ([]ReportSalesByDayRow, error)
 	// Per-item sales breakdown (FLAG-21: top/lowest-selling items). Groups paid orders' lines by the
@@ -380,6 +430,10 @@ type Querier interface {
 	// sold; gross is the summed line totals (minor units). Ordered best-selling first by revenue; the
 	// caller slices the head for "top" and the tail for "lowest". Scoped via the parent order so branch
 	// + window + paid-state all live on orders, matching the other roll-ups.
+	// #17: each row also carries the item's CURRENT category (id + name) so the Reports screen can group
+	// or filter item sales by category. The line itself has no category snapshot, so this is the item's
+	// category today (LEFT JOIN via the soft item_id → items → categories): an item deleted since the
+	// sale, or one whose category changed, reflects its current state, and a vanished item reads null.
 	ReportSalesByItem(ctx context.Context, arg ReportSalesByItemParams) ([]ReportSalesByItemRow, error)
 	// Waiter-call service metrics (RFC §10i waiter-calls: volume, response/arrival, within-2min). A
 	// call's response time is accepted_at - created_at (seconds); within-2min is the 120s SLA.
@@ -390,6 +444,11 @@ type Querier interface {
 	// Per-waiter call breakdown (FLAG-21). Only calls that were accepted have a waiter; unaccepted calls
 	// have no accepted_by and are excluded here (they still count in the headline ReportWaiterCalls).
 	// avg_response_seconds is per waiter. Ordered by volume handled.
+	// #21: also returns fastest_response_seconds (the waiter's single quickest accept), top_area_name
+	// (the area they handled the most calls from) and top_table_label ("most calls from" origin). The
+	// two "top" values use correlated subqueries that pick the modal area/table for this waiter in the
+	// same window/branch scope; ties break by name/label for a stable answer. NULL when the waiter's
+	// calls carried no area/table.
 	ReportWaiterCallsByWaiter(ctx context.Context, arg ReportWaiterCallsByWaiterParams) ([]ReportWaiterCallsByWaiterRow, error)
 	// Admin money-ops re-queue (RFC §7d.iii): a FAILED payout had its ledger hold reversed, so the
 	// funds are available again; flipping it back to 'approved' lets the worker re-execute it (re-hold
@@ -414,12 +473,16 @@ type Querier interface {
 	ScheduleSubscriptionCancel(ctx context.Context, arg ScheduleSubscriptionCancelParams) (Subscription, error)
 	SetAdminActive(ctx context.Context, arg SetAdminActiveParams) error
 	SetAdminRole(ctx context.Context, arg SetAdminRoleParams) error
+	SetBackupCodes(ctx context.Context, arg SetBackupCodesParams) error
 	SetBranchStatus(ctx context.Context, arg SetBranchStatusParams) error
 	SetDeviceLocked(ctx context.Context, arg SetDeviceLockedParams) error
 	SetInvoiceStatus(ctx context.Context, arg SetInvoiceStatusParams) (Invoice, error)
 	SetItemStatus(ctx context.Context, arg SetItemStatusParams) error
 	SetOrderPaymentState(ctx context.Context, arg SetOrderPaymentStateParams) error
 	SetOrderStatus(ctx context.Context, arg SetOrderStatusParams) (Order, error)
+	// #1 change password: upsert the password hash only (leaves totp/pin untouched). A credentials row
+	// may not exist yet (owner/staff sign in by OTP, no password) — so ON CONFLICT upserts.
+	SetPassword(ctx context.Context, arg SetPasswordParams) error
 	SetPaymentProviderRef(ctx context.Context, arg SetPaymentProviderRefParams) error
 	SetPaymentRefundStatus(ctx context.Context, arg SetPaymentRefundStatusParams) error
 	SetPayoutAccountDefault(ctx context.Context, arg SetPayoutAccountDefaultParams) (PayoutAccount, error)
@@ -441,6 +504,16 @@ type Querier interface {
 	// Route a ticket to a station (GAP 7). The FK (ON DELETE SET NULL) guarantees a real station or NULL.
 	SetTicketStation(ctx context.Context, arg SetTicketStationParams) error
 	SetTicketStatus(ctx context.Context, arg SetTicketStatusParams) (Ticket, error)
+	// Owner gap (c): soft-delete. Marks the business 'deleted' + records when/why; NO row purge. Only an
+	// active or suspended business can be deleted (a second delete is a no-op → 0 rows affected, which
+	// the service maps to already-deleted). The money-path suspension gate then locks it out (status !=
+	// active); the service also revokes the tenant's sessions so it bites immediately.
+	SoftDeleteBusiness(ctx context.Context, arg SoftDeleteBusinessParams) (int64, error)
+	// #2 2FA (TOTP). Enrolment is two-phase: StageTotpSecret stores the pending secret (NOT yet active —
+	// enabled only once the user proves a code), then EnableTotp writes the backup codes to mark it live.
+	// We treat "totp_secret present AND backup_codes non-empty" as "2FA enabled" (a staged-but-unverified
+	// secret has no backup codes yet). Disable clears both.
+	StageTotpSecret(ctx context.Context, arg StageTotpSecretParams) error
 	// Sign in with no pre-assignment: create an already-on shift.
 	StartAdhocShift(ctx context.Context, arg StartAdhocShiftParams) (Shift, error)
 	// Sign in: a scheduled shift goes on (keeps its id), carrying its planned areas as tonight's areas.
@@ -453,7 +526,13 @@ type Querier interface {
 	// Admin console suspend (RFC §7d.i). Records who/why/when; businesses.status stays source of truth.
 	SuspendBusiness(ctx context.Context, arg SuspendBusinessParams) error
 	TouchAdminSeen(ctx context.Context, id uuid.UUID) error
+	// #8: stamp a user's last activity (set on every token mint — login/refresh). The Staff screen's
+	// "Last active" column reads this; a never-signed-in invited staffer keeps NULL.
+	TouchLastSeen(ctx context.Context, id uuid.UUID) error
 	UnlockPin(ctx context.Context, userID uuid.UUID) error
+	// #12: set/clear the billing contact email on a business's subscription. Blank clears it (NULL ⇒
+	// falls back to the owner's account email when invoices are sent).
+	UpdateBillingEmail(ctx context.Context, arg UpdateBillingEmailParams) (Subscription, error)
 	UpdateBranch(ctx context.Context, arg UpdateBranchParams) (Branch, error)
 	// The Profile tab submits the whole object, so the optional business fields (#6) are set to the
 	// value sent (NULL clears) rather than COALESCE'd — name/timezone remain required (arg, not narg).

@@ -5,6 +5,8 @@ import (
 
 	"servd/backend/internal/platform/ledger"
 	"servd/backend/internal/platform/money"
+
+	"github.com/google/uuid"
 )
 
 // signedByAccount folds a set of ledger entries into a per-account net movement, treating a debit as
@@ -151,5 +153,54 @@ func TestTinyOrderRefundHasNoFeeLine(t *testing.T) {
 		if l.AccountKind == ledger.AccountPlatformFee {
 			t.Fatalf("tiny-order refund should not touch platform_fee, got %+v", l)
 		}
+	}
+}
+
+// #19: apportionRefund splits a refund across order lines in proportion to each line's total, with
+// the per-line amounts summing EXACTLY to the refund amount (no minor unit lost or invented).
+func TestApportionRefund_SumsExactlyAndFullLineCarriesQty(t *testing.T) {
+	rid, pid := uuid.New(), uuid.New()
+	oid := uuid.New()
+	// largest-first, as the query returns them. Totals: 300000 + 150000 + 50000 = 500000.
+	lines := []RefundableLine{
+		{OrderLineID: uuid.New(), ItemID: uuid.New(), ItemName: "Jollof", Qty: 2, LineTotalMinor: 300000},
+		{OrderLineID: uuid.New(), ItemID: uuid.New(), ItemName: "Suya", Qty: 1, LineTotalMinor: 150000},
+		{OrderLineID: uuid.New(), ItemID: uuid.New(), ItemName: "Water", Qty: 1, LineTotalMinor: 50000},
+	}
+
+	// Full refund (500000): each line fully refunded, qty carried, sum exact.
+	full := apportionRefund(rid, pid, &oid, 500000, lines)
+	var sum int64
+	for _, w := range full {
+		sum += w.AmountMinor
+	}
+	if sum != 500000 || len(full) != 3 {
+		t.Fatalf("full refund should attribute all 500000 across 3 lines, got sum=%d n=%d", sum, len(full))
+	}
+	for i, w := range full {
+		if w.AmountMinor != lines[i].LineTotalMinor || w.Qty != lines[i].Qty {
+			t.Fatalf("full line %d should carry full amount+qty: %+v", i, w)
+		}
+	}
+
+	// Partial refund of 100001 (odd, to force a rounding remainder): sum must still be exact.
+	part := apportionRefund(rid, pid, &oid, 100001, lines)
+	sum = 0
+	for _, w := range part {
+		sum += w.AmountMinor
+		if w.Qty != 0 { // partial value split → no qty attribution
+			t.Fatalf("partial line should carry qty 0, got %+v", w)
+		}
+	}
+	if sum != 100001 {
+		t.Fatalf("partial refund must sum to exactly 100001, got %d", sum)
+	}
+}
+
+// #19: with no order lines (a non-order payment) apportionRefund writes nothing — the payment-level
+// refund still stands.
+func TestApportionRefund_NoLines(t *testing.T) {
+	if got := apportionRefund(uuid.New(), uuid.New(), nil, 50000, nil); got != nil {
+		t.Fatalf("no lines should attribute nothing, got %+v", got)
 	}
 }

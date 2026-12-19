@@ -7,6 +7,7 @@ import (
 
 	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/outbox"
+	"servd/backend/internal/platform/providers"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -116,12 +117,27 @@ func (r *txRepo) CreatePayment(ctx context.Context, p db.CreatePaymentParams) (d
 	return r.q.CreatePayment(ctx, p)
 }
 
-func (r *txRepo) MarkSuccessful(ctx context.Context, id uuid.UUID, providerRef *string, feeMinor int64) (db.Payment, bool, error) {
-	p, err := r.q.MarkPaymentSuccessful(ctx, db.MarkPaymentSuccessfulParams{ProviderRef: providerRef, FeeMinor: feeMinor, ID: id})
+func (r *txRepo) MarkSuccessful(ctx context.Context, id uuid.UUID, providerRef *string, feeMinor int64, auth *providers.PaymentAuthDetail) (db.Payment, bool, error) {
+	params := db.MarkPaymentSuccessfulParams{ProviderRef: providerRef, FeeMinor: feeMinor, ID: id}
+	if auth != nil { // #18: persist whatever masked method detail the provider reported (blank ⇒ left null)
+		params.CardBrand = blankToNilP(auth.CardBrand)
+		params.CardLast4 = blankToNilP(auth.CardLast4)
+		params.BankName = blankToNilP(auth.BankName)
+		params.UssdCode = blankToNilP(auth.UssdCode)
+	}
+	p, err := r.q.MarkPaymentSuccessful(ctx, params)
 	if noRows(err) {
 		return db.Payment{}, false, nil // already not pending (idempotent replay)
 	}
 	return p, err == nil, err
+}
+
+// blankToNilP maps an empty string to a nil *string so a COALESCE in SQL keeps any existing value.
+func blankToNilP(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 func (r *txRepo) MarkFailed(ctx context.Context, id uuid.UUID) (db.Payment, bool, error) {
@@ -138,6 +154,34 @@ func (r *txRepo) SetRefundStatus(ctx context.Context, businessID, id uuid.UUID, 
 
 func (r *txRepo) SetOrderPaymentState(ctx context.Context, businessID, orderID uuid.UUID, state string) error {
 	return r.q.SetOrderPaymentState(ctx, db.SetOrderPaymentStateParams{PaymentState: state, ID: orderID, BusinessID: businessID})
+}
+
+// ListOrderLinesForPayment returns the order lines behind a payment for refund apportionment (#19).
+func (r *txRepo) ListOrderLinesForPayment(ctx context.Context, paymentID uuid.UUID) ([]RefundableLine, error) {
+	rows, err := r.q.ListOrderLinesForPayment(ctx, paymentID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RefundableLine, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, RefundableLine{
+			OrderLineID: row.ID, ItemID: row.ItemID, ItemName: row.ItemNameSnapshot,
+			Qty: row.Qty, LineTotalMinor: row.LineTotalMinor,
+		})
+	}
+	return out, nil
+}
+
+// InsertRefundLine persists one apportioned refund line (#19).
+func (r *txRepo) InsertRefundLine(ctx context.Context, in RefundLineWrite) error {
+	var orderID pgtype.UUID
+	if in.OrderID != nil {
+		orderID = pgtype.UUID{Bytes: *in.OrderID, Valid: true}
+	}
+	return r.q.InsertRefundLine(ctx, db.InsertRefundLineParams{
+		RefundID: in.RefundID, PaymentID: in.PaymentID, OrderID: orderID, OrderLineID: in.OrderLineID,
+		ItemID: in.ItemID, ItemNameSnapshot: in.ItemName, Qty: in.Qty, AmountMinor: in.AmountMinor,
+	})
 }
 
 func (r *txRepo) Enqueue(ctx context.Context, kind string, businessID, branchID *uuid.UUID, payload any) error {

@@ -93,6 +93,7 @@ type MockPayment struct {
 	vamu         sync.Mutex
 	verifyAmount int64
 	verifyCur    money.Currency
+	verifyAuth   *PaymentAuthDetail // optional scripted #18 method detail returned by VerifyCharge
 }
 
 func NewMockPayment(log *slog.Logger) *MockPayment { return &MockPayment{log: log} }
@@ -106,6 +107,15 @@ func (m *MockPayment) Script(o Outcome)            { m.s.set(o) }
 func (m *MockPayment) ScriptVerifyAmount(amountMinor int64, cur money.Currency) {
 	m.vamu.Lock()
 	m.verifyAmount, m.verifyCur = amountMinor, cur
+	m.vamu.Unlock()
+}
+
+// ScriptVerifyAuth forces VerifyCharge to report masked method detail on a successful outcome (#18),
+// so the poll-first capture path's persistence of card last-4 / bank / USSD is exercisable in tests.
+// nil (the default) leaves it unset.
+func (m *MockPayment) ScriptVerifyAuth(d *PaymentAuthDetail) {
+	m.vamu.Lock()
+	m.verifyAuth = d
 	m.vamu.Unlock()
 }
 
@@ -165,6 +175,7 @@ func (m *MockPayment) VerifyCharge(ctx context.Context, ref string) (ChargeResul
 		if m.verifyAmount > 0 {
 			res.Amount = money.New(m.verifyAmount, m.verifyCur)
 		}
+		res.Auth = m.verifyAuth // #18 scripted method detail (nil ⇒ none)
 		m.vamu.Unlock()
 		return res, nil
 	}
@@ -189,6 +200,11 @@ func (m *MockPayment) VerifyWebhook(ctx context.Context, raw []byte, headers map
 		ProviderID  string `json:"providerId"`
 		AmountMinor int64  `json:"amountMinor"`
 		Currency    string `json:"currency"`
+		// optional method detail (#18) a test/demo can drive end-to-end
+		CardBrand string `json:"cardBrand"`
+		CardLast4 string `json:"cardLast4"`
+		BankName  string `json:"bankName"`
+		UssdCode  string `json:"ussdCode"`
 	}
 	_ = json.Unmarshal(raw, &body)
 	kind := body.Kind
@@ -199,10 +215,14 @@ func (m *MockPayment) VerifyWebhook(ctx context.Context, raw []byte, headers map
 	if body.Currency == "" {
 		cur = money.NGN
 	}
-	return WebhookEvent{
+	ev := WebhookEvent{
 		Kind: kind, Reference: body.Reference, ProviderID: body.ProviderID,
 		Amount: money.New(body.AmountMinor, cur), Verified: true,
-	}, nil
+	}
+	if d := (PaymentAuthDetail{CardBrand: body.CardBrand, CardLast4: body.CardLast4, BankName: body.BankName, UssdCode: body.UssdCode}); d != (PaymentAuthDetail{}) {
+		ev.Auth = &d
+	}
+	return ev, nil
 }
 
 func (m *MockPayment) ResolveAccount(ctx context.Context, q AccountQuery) (AccountName, error) {

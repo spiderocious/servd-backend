@@ -3,6 +3,7 @@ package report
 import (
 	"context"
 
+	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/money"
 
@@ -41,7 +42,11 @@ func (s *service) Summary(ctx context.Context, businessID uuid.UUID, branchID *u
 	if err != nil {
 		return persist[SummaryView]("order summary", err)
 	}
-	return httpx.Ok(toSummary(row, s.currency, rng), CodeSummary)
+	refunded, err := s.repo.RefundsTotal(ctx, businessID, branchID, rng) // #19
+	if err != nil {
+		return persist[SummaryView]("refunds total", err)
+	}
+	return httpx.Ok(toSummary(row, refunded, s.currency, rng), CodeSummary)
 }
 
 func (s *service) Sales(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[[]SalesPoint] {
@@ -74,6 +79,48 @@ func (s *service) Payments(ctx context.Context, businessID uuid.UUID, rng Range)
 	return httpx.Ok(out, CodePayments)
 }
 
+// validPaymentStatuses are the stored payment statuses the itemized list may filter by.
+var validPaymentStatuses = map[string]bool{
+	"successful": true, "refunded": true, "failed": true, "partial": true, "pending": true,
+}
+
+const (
+	paymentItemsDefaultLimit = 100
+	paymentItemsMaxLimit     = 500
+)
+
+// PaymentItems is the owner's itemized payments history (#18): one row per payment over the window,
+// newest first. `status` optionally narrows to one stored status (""=all); an unknown status is a
+// bad-range style rejection rather than a silent empty list. `limit` is clamped to [1, 500] with a
+// default of 100.
+func (s *service) PaymentItems(ctx context.Context, businessID uuid.UUID, rng Range, status string, limit int) httpx.ServiceResult[[]PaymentItemView] {
+	if !rng.valid() {
+		return badRange[[]PaymentItemView]()
+	}
+	var statusPtr *string
+	if status != "" {
+		if !validPaymentStatuses[status] {
+			return httpx.Err[[]PaymentItemView](httpx.NewFailure(CodeBadRange).WithDiagnostic("unknown payment status: " + status))
+		}
+		statusPtr = &status
+	}
+	if limit <= 0 {
+		limit = paymentItemsDefaultLimit
+	}
+	if limit > paymentItemsMaxLimit {
+		limit = paymentItemsMaxLimit
+	}
+	rows, err := s.repo.PaymentItems(ctx, businessID, rng, statusPtr, int32(limit))
+	if err != nil {
+		return persist[[]PaymentItemView]("payment items", err)
+	}
+	out := make([]PaymentItemView, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, toPaymentItem(r, s.currency))
+	}
+	return httpx.Ok(out, CodePaymentItems)
+}
+
 func (s *service) WaiterCalls(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[WaiterCallsView] {
 	if !rng.valid() {
 		return badRange[WaiterCallsView]()
@@ -96,9 +143,24 @@ func (s *service) SalesByItem(ctx context.Context, businessID uuid.UUID, branchI
 	if err != nil {
 		return persist[ItemSalesView]("sales by item", err)
 	}
+	// #19: per-item refunds, keyed by item id, folded onto each row (net = gross − refund).
+	refundRows, err := s.repo.RefundsByItem(ctx, businessID, branchID, rng)
+	if err != nil {
+		return persist[ItemSalesView]("refunds by item", err)
+	}
+	refundByItem := make(map[string]db.ReportRefundsByItemRow, len(refundRows))
+	for _, rr := range refundRows {
+		refundByItem[rr.ItemID.String()] = rr
+	}
 	all := make([]ItemSales, 0, len(rows))
 	for _, r := range rows {
-		all = append(all, toItemSales(r, s.currency))
+		v := toItemSales(r, s.currency)
+		if rr, ok := refundByItem[v.ItemID]; ok {
+			v.Refund = money.New(rr.RefundedMinor, s.currency)
+			v.RefundedQty = rr.RefundedQty
+		}
+		v.Net = money.New(v.Gross.Amount()-v.Refund.Amount(), s.currency)
+		all = append(all, v)
 	}
 	view := ItemSalesView{Items: all, From: iso(rng.From), To: iso(rng.To)}
 	if len(all) > 0 {
@@ -157,9 +219,17 @@ func (s *service) SummaryCompare(ctx context.Context, businessID uuid.UUID, bran
 	if err != nil {
 		return persist[SummaryComparison]("order summary (previous)", err)
 	}
+	curRef, err := s.repo.RefundsTotal(ctx, businessID, branchID, rng) // #19
+	if err != nil {
+		return persist[SummaryComparison]("refunds total", err)
+	}
+	preRef, err := s.repo.RefundsTotal(ctx, businessID, branchID, prev)
+	if err != nil {
+		return persist[SummaryComparison]("refunds total (previous)", err)
+	}
 	return httpx.Ok(SummaryComparison{
-		Current:  toSummary(cur, s.currency, rng),
-		Previous: toSummary(pre, s.currency, prev),
+		Current:  toSummary(cur, curRef, s.currency, rng),
+		Previous: toSummary(pre, preRef, s.currency, prev),
 		Deltas: SummaryDelta{
 			Orders:    pctDelta(cur.Orders, pre.Orders),
 			PaidGross: pctDelta(cur.PaidGrossMinor, pre.PaidGrossMinor),

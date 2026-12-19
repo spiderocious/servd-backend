@@ -101,6 +101,16 @@ func (r *pgRepo) ListDue(ctx context.Context, now time.Time, limit int32) ([]db.
 	return r.q.ListDueSubscriptions(ctx, db.ListDueSubscriptionsParams{Now: &now, Lim: limit})
 }
 
+// UpdateBillingEmail sets/clears the billing contact email (#12). found=false when the business has
+// no subscription row (RETURNING yields no row).
+func (r *pgRepo) UpdateBillingEmail(ctx context.Context, businessID uuid.UUID, email *string) (db.Subscription, bool, error) {
+	s, err := r.q.UpdateBillingEmail(ctx, db.UpdateBillingEmailParams{BusinessID: businessID, BillingEmail: email})
+	if noRows(err) {
+		return db.Subscription{}, false, nil
+	}
+	return s, err == nil, err
+}
+
 // --- invoices ---
 
 func (r *pgRepo) ListInvoices(ctx context.Context, businessID uuid.UUID, limit int32) ([]db.Invoice, error) {

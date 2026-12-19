@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"servd/backend/internal/platform/audit"
+
 	"github.com/google/uuid"
 )
 
@@ -16,6 +18,9 @@ type fakeRepo struct {
 	areas    map[uuid.UUID]AreaRow
 	devices  map[uuid.UUID]DeviceRow
 	settings map[uuid.UUID]SettingsRow
+	onboarding map[uuid.UUID]OnboardingRow
+	counts   map[uuid.UUID][3]int64 // [menuGroups, tables, staff]
+	sessionsRevoked map[uuid.UUID]bool // gap c: records RevokeBusinessSessions was called
 }
 
 func newFakeRepo() *fakeRepo {
@@ -23,7 +28,38 @@ func newFakeRepo() *fakeRepo {
 		biz: map[uuid.UUID]BusinessRow{}, branches: map[uuid.UUID]BranchRow{},
 		areas: map[uuid.UUID]AreaRow{}, devices: map[uuid.UUID]DeviceRow{},
 		settings: map[uuid.UUID]SettingsRow{},
+		onboarding: map[uuid.UUID]OnboardingRow{}, counts: map[uuid.UUID][3]int64{},
+		sessionsRevoked: map[uuid.UUID]bool{},
 	}
+}
+
+func (f *fakeRepo) SoftDelete(ctx context.Context, id uuid.UUID, reason *string) (int64, error) {
+	b, ok := f.biz[id]
+	if !ok || b.Status == "deleted" {
+		return 0, nil
+	}
+	b.Status = "deleted"
+	b.DeletedReason = reason
+	f.biz[id] = b
+	return 1, nil
+}
+func (f *fakeRepo) RevokeBusinessSessions(ctx context.Context, id uuid.UUID) error {
+	f.sessionsRevoked[id] = true
+	return nil
+}
+
+func (f *fakeRepo) GetOnboarding(ctx context.Context, businessID uuid.UUID) (OnboardingRow, bool, error) {
+	ob, ok := f.onboarding[businessID]
+	return ob, ok, nil
+}
+func (f *fakeRepo) DismissOnboarding(ctx context.Context, businessID uuid.UUID) (OnboardingRow, error) {
+	ob := OnboardingRow{BusinessID: businessID, Dismissed: true}
+	f.onboarding[businessID] = ob
+	return ob, nil
+}
+func (f *fakeRepo) SetupCounts(ctx context.Context, businessID uuid.UUID) (int64, int64, int64, error) {
+	c := f.counts[businessID]
+	return c[0], c[1], c[2], nil
 }
 
 func (f *fakeRepo) GetBusiness(ctx context.Context, id uuid.UUID) (BusinessRow, bool, error) {
@@ -135,7 +171,7 @@ func seedBiz(f *fakeRepo) (uuid.UUID, uuid.UUID) {
 func TestGetBusiness(t *testing.T) {
 	f := newFakeRepo()
 	bizID, _ := seedBiz(f)
-	svc := NewService(f)
+	svc := NewService(f, nil)
 	r := svc.GetBusiness(context.Background(), bizID)
 	if !r.IsOk() || r.Value().Name != "Jollof Palace" {
 		t.Fatalf("want business, got %+v", r)
@@ -150,7 +186,7 @@ func TestGetBusiness(t *testing.T) {
 func TestUpdateProfile_Validation(t *testing.T) {
 	f := newFakeRepo()
 	bizID, _ := seedBiz(f)
-	svc := NewService(f)
+	svc := NewService(f, nil)
 	r := svc.UpdateProfile(context.Background(), bizID, ProfileInput{Name: "", Timezone: ""})
 	if r.IsOk() || r.Failure().Code.Identity != CodeValidation.Identity {
 		t.Fatalf("want validation, got %+v", r)
@@ -166,7 +202,7 @@ func TestUpdateProfile_Validation(t *testing.T) {
 func TestUpdateProfile_PersistsCuisine(t *testing.T) {
 	f := newFakeRepo()
 	bizID, _ := seedBiz(f)
-	svc := NewService(f)
+	svc := NewService(f, nil)
 	typ, cuisine := "fast-casual", "West African"
 	r := svc.UpdateProfile(context.Background(), bizID, ProfileInput{
 		Name: "Jollof Palace", Type: &typ, Cuisine: &cuisine, Timezone: "Africa/Lagos",
@@ -185,7 +221,7 @@ func TestUpdateProfile_PersistsCuisine(t *testing.T) {
 func TestCreateArea_TenantGuard(t *testing.T) {
 	f := newFakeRepo()
 	bizID, branchID := seedBiz(f)
-	svc := NewService(f)
+	svc := NewService(f, nil)
 	// area under own branch → ok
 	ok := svc.CreateArea(context.Background(), bizID, AreaInput{BranchID: branchID.String(), Name: "Patio", SortOrder: 1})
 	if !ok.IsOk() {
@@ -203,7 +239,7 @@ func TestCreateArea_TenantGuard(t *testing.T) {
 func TestDeviceLockLifecycle(t *testing.T) {
 	f := newFakeRepo()
 	bizID, branchID := seedBiz(f)
-	svc := NewService(f)
+	svc := NewService(f, nil)
 	// an invalid kind is a clean validation failure, not a DB CHECK → 500
 	badKind := svc.CreateDevice(context.Background(), bizID, DeviceInput{BranchID: branchID.String(), Kind: "pos", Label: "x"})
 	if badKind.IsOk() || badKind.Failure().Code.Identity != CodeValidation.Identity {
@@ -228,37 +264,303 @@ func TestDeviceLockLifecycle(t *testing.T) {
 func TestSettingsRoundTrip(t *testing.T) {
 	f := newFakeRepo()
 	bizID, _ := seedBiz(f)
-	svc := NewService(f)
-	// empty settings → "{}" not 404
+	svc := NewService(f, nil)
+	// #30 — empty settings → the FULL default preference set (not an empty {}), so the FE always
+	// renders a complete form.
 	g := svc.GetSettings(context.Background(), bizID)
-	if !g.IsOk() || string(g.Value().Settings) != "{}" {
-		t.Fatalf("empty settings should be {}: %+v", g)
+	if !g.IsOk() {
+		t.Fatalf("get settings: %+v", g.Failure())
+	}
+	var def map[string]any
+	if err := json.Unmarshal(g.Value().Settings, &def); err != nil {
+		t.Fatalf("defaults not an object: %v", err)
+	}
+	if def["autoAccept"] != false || def["defaultTip"] != float64(10) || def["prepTime"] != "20 mins" {
+		t.Fatalf("defaults wrong: %+v", def)
 	}
 	// invalid (array) rejected
 	bad := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`[1,2,3]`))
 	if bad.IsOk() || bad.Failure().Code.Identity != CodeValidation.Identity {
 		t.Fatalf("array settings must be rejected, got %+v", bad)
 	}
-	// valid object stored + read back
-	ok := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`{"serviceCharge":0.1,"autoAccept":true}`))
+	// a partial update: known fields applied, unknown keys dropped, missing keys keep defaults
+	ok := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`{"autoAccept":true,"prepTime":"30 mins","defaultTip":15,"bogusKey":"ignored"}`))
 	if !ok.IsOk() {
 		t.Fatalf("update settings: %+v", ok.Failure())
 	}
 	back := svc.GetSettings(context.Background(), bizID)
 	var m map[string]any
-	if err := json.Unmarshal(back.Value().Settings, &m); err != nil || m["autoAccept"] != true {
-		t.Fatalf("settings not persisted: %v %v", m, err)
+	if err := json.Unmarshal(back.Value().Settings, &m); err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if m["autoAccept"] != true || m["prepTime"] != "30 mins" || m["defaultTip"] != float64(15) {
+		t.Fatalf("applied fields wrong: %+v", m)
+	}
+	if _, present := m["bogusKey"]; present {
+		t.Fatal("unknown key must be dropped by the typed schema")
+	}
+	if m["showSoldOut"] != true { // untouched default preserved
+		t.Fatalf("default for an unsent field lost: %+v", m)
+	}
+
+	// the behavioural projection reads the typed fields
+	bp, err := svc.Preferences(context.Background(), bizID)
+	if err != nil {
+		t.Fatalf("preferences: %v", err)
+	}
+	if !bp.AutoAccept || bp.TargetPrepMinutes != 30 || bp.DefaultTipPercent != 15 {
+		t.Fatalf("behaviour prefs wrong: %+v", bp)
+	}
+}
+
+// #29 — the three tax-display booleans round-trip through the typed schema and reach the behavioural
+// projection (guest menu reads ShowPricesWithTaxIncluded; receipts read the other two).
+func TestPreferences_TaxDisplayBooleans(t *testing.T) {
+	f := newFakeRepo()
+	bizID, _ := seedBiz(f)
+	svc := NewService(f, nil)
+	// default: all off
+	bp0, _ := svc.Preferences(context.Background(), bizID)
+	if bp0.ShowPricesWithTaxIncluded || bp0.RoundTaxToNearestNaira || bp0.PrintTaxNumbersOnReceipts {
+		t.Fatalf("tax booleans must default off: %+v", bp0)
+	}
+	r := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`{"showPricesWithTaxIncluded":true,"roundTaxToNearestNaira":true,"printTaxNumbersOnReceipts":true}`))
+	if !r.IsOk() {
+		t.Fatalf("update: %+v", r.Failure())
+	}
+	bp, _ := svc.Preferences(context.Background(), bizID)
+	if !bp.ShowPricesWithTaxIncluded || !bp.RoundTaxToNearestNaira || !bp.PrintTaxNumbersOnReceipts {
+		t.Fatalf("tax booleans not persisted: %+v", bp)
+	}
+}
+
+func TestPreferences_InvalidTipClampedAndDefaults(t *testing.T) {
+	f := newFakeRepo()
+	bizID, _ := seedBiz(f)
+	svc := NewService(f, nil)
+	// an out-of-range tip + blank prep get normalised
+	r := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`{"defaultTip":99,"prepTime":"","lateAfter":""}`))
+	if !r.IsOk() {
+		t.Fatalf("update: %+v", r.Failure())
+	}
+	bp, _ := svc.Preferences(context.Background(), bizID)
+	if bp.DefaultTipPercent != 10 {
+		t.Fatalf("invalid tip must clamp to 10, got %d", bp.DefaultTipPercent)
+	}
+	if bp.TargetPrepMinutes != 20 || bp.LateAfterMinutes != 25 {
+		t.Fatalf("blank prep/late must fall back: prep=%d late=%d", bp.TargetPrepMinutes, bp.LateAfterMinutes)
+	}
+}
+
+// Preferences on a business with nothing saved returns the complete defaults (no error, no empty set).
+func TestPreferences_DefaultsWhenUnsaved(t *testing.T) {
+	f := newFakeRepo()
+	bizID, _ := seedBiz(f)
+	bp, err := NewService(f, nil).Preferences(context.Background(), bizID)
+	if err != nil {
+		t.Fatalf("preferences: %v", err)
+	}
+	if bp.AutoAccept || !bp.TipsEnabled || bp.DefaultTipPercent != 10 || bp.TargetPrepMinutes != 20 {
+		t.Fatalf("unsaved defaults wrong: %+v", bp)
 	}
 }
 
 func TestBranchExists_Seam(t *testing.T) {
 	f := newFakeRepo()
 	bizID, branchID := seedBiz(f)
-	svc := NewService(f)
+	svc := NewService(f, nil)
 	if ok, _ := svc.BranchExists(context.Background(), bizID, branchID); !ok {
 		t.Fatal("own branch should exist")
 	}
 	if ok, _ := svc.BranchExists(context.Background(), uuid.New(), branchID); ok {
 		t.Fatal("branch must not exist for another tenant")
+	}
+}
+
+// --- #14 owner audit log ---
+
+// fakeAudit records the Query it was asked, and returns a canned event list. It lets the test assert
+// the CRITICAL property: the service forces the caller's business id onto the query (tenant isolation).
+type fakeAudit struct {
+	gotQuery audit.Query
+	events   []audit.Event
+}
+
+func (f *fakeAudit) List(ctx context.Context, q audit.Query) ([]audit.Event, error) {
+	f.gotQuery = q
+	return f.events, nil
+}
+
+func TestListAudit_ForcesCallerBusinessAndMaps(t *testing.T) {
+	biz := uuid.New()
+	fa := &fakeAudit{events: []audit.Event{
+		{ID: "e1", BusinessID: biz.String(), Actor: audit.Actor{UserID: "u1", Role: "manager"},
+			Action: audit.ActionRefundIssued, Where: "register·Lekki", At: time.Now().UTC(),
+			Details: map[string]any{"amountMinor": int64(50000)}},
+	}}
+	svc := NewService(newFakeRepo(), fa)
+
+	res := svc.ListAudit(context.Background(), biz, AuditQuery{Action: "refund_issued", Limit: 50})
+	if !res.IsOk() {
+		t.Fatalf("list audit failed: %+v", res.Failure())
+	}
+	// tenant isolation: the service MUST force the caller's business id onto the query.
+	if fa.gotQuery.BusinessID != biz.String() {
+		t.Fatalf("audit query must be scoped to the caller's business, got %q", fa.gotQuery.BusinessID)
+	}
+	if fa.gotQuery.Action != "refund_issued" || fa.gotQuery.Limit != 50 {
+		t.Fatalf("filters not passed through: %+v", fa.gotQuery)
+	}
+	rows := res.Value()
+	if len(rows) != 1 || rows[0].ActorID != "u1" || rows[0].Action != "refund_issued" || rows[0].Where != "register·Lekki" {
+		t.Fatalf("event not mapped to view correctly: %+v", rows)
+	}
+	if res.SuccessCode().Identity != CodeAuditList.Identity {
+		t.Fatalf("want %s, got %s", CodeAuditList.Identity, res.SuccessCode().Identity)
+	}
+}
+
+// TestListAudit_UnwiredIsServerFault: if the audit reader wasn't configured, the endpoint fails loud
+// (server fault) rather than panicking on a nil reader.
+func TestListAudit_UnwiredIsServerFault(t *testing.T) {
+	svc := NewService(newFakeRepo(), nil)
+	res := svc.ListAudit(context.Background(), uuid.New(), AuditQuery{})
+	if res.IsOk() || res.Failure().Code.Identity != CodePersist.Identity {
+		t.Fatalf("want a server-fault when audit is unwired, got %+v", res)
+	}
+}
+
+// --- #28 onboarding / setup-progress ---
+
+// TestOnboarding_DerivesStepsFromRealSignals: step done-ness comes from logo_url + live counts, not a
+// stored guess. Here: logo set + menu exists (done), tables/staff absent (not done) → 2/4.
+func TestOnboarding_DerivesStepsFromRealSignals(t *testing.T) {
+	f := newFakeRepo()
+	bizID, _ := seedBiz(f)
+	logo := "https://cdn.example/logo.png"
+	b := f.biz[bizID]
+	b.LogoUrl = &logo
+	f.biz[bizID] = b
+	f.counts[bizID] = [3]int64{2, 0, 0} // 2 menu groups, 0 tables, 0 staff
+
+	res := svc28(f).GetOnboarding(context.Background(), bizID)
+	if !res.IsOk() {
+		t.Fatalf("get onboarding failed: %+v", res.Failure())
+	}
+	v := res.Value()
+	want := map[string]bool{"logo": true, "menu": true, "tables": false, "staff": false}
+	for _, s := range v.Steps {
+		if s.Done != want[s.ID] {
+			t.Fatalf("step %s done=%v, want %v", s.ID, s.Done, want[s.ID])
+		}
+	}
+	if v.CompletedCount != 2 || v.Total != 4 || v.Dismissed {
+		t.Fatalf("want 2/4 not-dismissed, got %d/%d dismissed=%v", v.CompletedCount, v.Total, v.Dismissed)
+	}
+	if res.SuccessCode().Identity != CodeOnboarding.Identity {
+		t.Fatalf("want %s, got %s", CodeOnboarding.Identity, res.SuccessCode().Identity)
+	}
+}
+
+// TestOnboarding_LogoBlankIsNotDone: a present-but-blank logo_url must not count as done (the old
+// bug was a hardcoded true; empty string is still "no logo").
+func TestOnboarding_LogoBlankIsNotDone(t *testing.T) {
+	f := newFakeRepo()
+	bizID, _ := seedBiz(f)
+	blank := "  "
+	b := f.biz[bizID]
+	b.LogoUrl = &blank
+	f.biz[bizID] = b
+
+	v := svc28(f).GetOnboarding(context.Background(), bizID).Value()
+	for _, s := range v.Steps {
+		if s.ID == "logo" && s.Done {
+			t.Fatal("blank logo_url must not count the logo step as done")
+		}
+	}
+}
+
+// TestOnboarding_Dismiss: dismissing persists and the returned view reflects it.
+func TestOnboarding_Dismiss(t *testing.T) {
+	f := newFakeRepo()
+	bizID, _ := seedBiz(f)
+	svc := svc28(f)
+
+	if svc.GetOnboarding(context.Background(), bizID).Value().Dismissed {
+		t.Fatal("should start not dismissed")
+	}
+	res := svc.DismissOnboarding(context.Background(), bizID)
+	if !res.IsOk() || !res.Value().Dismissed {
+		t.Fatalf("dismiss should return dismissed:true, got %+v", res.Value())
+	}
+	if !svc.GetOnboarding(context.Background(), bizID).Value().Dismissed {
+		t.Fatal("dismissal should persist")
+	}
+}
+
+// svc28 builds a service with no audit reader (onboarding doesn't use it).
+func svc28(f *fakeRepo) *service { return NewService(f, nil) }
+
+// --- gap c: account soft-delete ---
+
+func TestDeleteAccount_RequiresMatchingName(t *testing.T) {
+	f := newFakeRepo()
+	bizID, _ := seedBiz(f) // "Jollof Palace"
+	svc := NewService(f, nil)
+
+	// wrong name → rejected, nothing deleted, no sessions revoked
+	r := svc.DeleteAccount(context.Background(), bizID, DeleteAccountInput{ConfirmName: "Wrong Name"})
+	if r.IsOk() || r.Failure().Code.Identity != CodeConfirmNameMismatch.Identity {
+		t.Fatalf("want confirm-name-mismatch, got %+v", r)
+	}
+	if f.biz[bizID].Status != "active" {
+		t.Fatal("business must NOT be deleted on a name mismatch")
+	}
+	if f.sessionsRevoked[bizID] {
+		t.Fatal("sessions must NOT be revoked on a name mismatch")
+	}
+}
+
+func TestDeleteAccount_HappyPathSoftDeletesAndRevokes(t *testing.T) {
+	f := newFakeRepo()
+	bizID, _ := seedBiz(f)
+	svc := NewService(f, nil)
+
+	// name match is trim + case-insensitive
+	r := svc.DeleteAccount(context.Background(), bizID, DeleteAccountInput{ConfirmName: "  jollof palace ", Reason: "closing down"})
+	if !r.IsOk() || r.SuccessCode().Identity != CodeAccountDeleted.Identity {
+		t.Fatalf("delete failed: %+v", r)
+	}
+	if f.biz[bizID].Status != "deleted" {
+		t.Fatalf("business should be soft-deleted, status=%q", f.biz[bizID].Status)
+	}
+	if f.biz[bizID].DeletedReason == nil || *f.biz[bizID].DeletedReason != "closing down" {
+		t.Fatalf("reason not stored: %+v", f.biz[bizID].DeletedReason)
+	}
+	if !f.sessionsRevoked[bizID] {
+		t.Fatal("tenant sessions must be revoked on delete")
+	}
+}
+
+func TestDeleteAccount_AlreadyDeleted(t *testing.T) {
+	f := newFakeRepo()
+	bizID, _ := seedBiz(f)
+	svc := NewService(f, nil)
+	first := svc.DeleteAccount(context.Background(), bizID, DeleteAccountInput{ConfirmName: "Jollof Palace"})
+	if !first.IsOk() {
+		t.Fatalf("first delete should succeed: %+v", first)
+	}
+	// a second delete → already-deleted (before the name check even matters)
+	second := svc.DeleteAccount(context.Background(), bizID, DeleteAccountInput{ConfirmName: "Jollof Palace"})
+	if second.IsOk() || second.Failure().Code.Identity != CodeAlreadyDeleted.Identity {
+		t.Fatalf("want already-deleted, got %+v", second)
+	}
+}
+
+func TestDeleteAccount_NotFound(t *testing.T) {
+	svc := NewService(newFakeRepo(), nil)
+	r := svc.DeleteAccount(context.Background(), uuid.New(), DeleteAccountInput{ConfirmName: "x"})
+	if r.IsOk() || r.Failure().Code.Identity != CodeNotFound.Identity {
+		t.Fatalf("want not-found, got %+v", r)
 	}
 }

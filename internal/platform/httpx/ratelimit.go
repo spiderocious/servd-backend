@@ -116,6 +116,11 @@ func (rl *RateLimiter) take(ctx context.Context, key string) (allowed bool, retr
 //	trustedProxies = 0 → trust no header, use the socket peer (direct bind / local dev).
 //	trustedProxies = n → client = XFF entry at index len-1-n; if the client sent fewer entries than
 //	                     that (a short/absent header), fall back to the socket peer.
+// ClientIP exposes the same spoof-resistant client-IP resolution the rate limiter uses (XFF counted
+// from the right by trustedProxies hops), for other call sites that need the real caller IP — e.g.
+// capturing the IP a login session was created from. Same rules as clientIP.
+func ClientIP(c *gin.Context, trustedProxies int) string { return clientIP(c, trustedProxies) }
+
 func clientIP(c *gin.Context, trustedProxies int) string {
 	if trustedProxies <= 0 {
 		return c.RemoteIP()

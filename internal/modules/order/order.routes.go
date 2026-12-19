@@ -81,6 +81,14 @@ func (m *Module) WireTables(t TableResolver) {
 	}
 }
 
+// WirePrefs injects the business-preferences reader (#30 auto-accept + target prep). Post-construction
+// wire like WireTables. A no-op if the service isn't the concrete type.
+func (m *Module) WirePrefs(p PrefsReader) {
+	if s, ok := m.Service.(*service); ok {
+		s.WithPrefs(p)
+	}
+}
+
 // Register mounts the order + ticket + table-session routes (RFC §10).
 func (m *Module) Register(r *gin.RouterGroup) {
 	// ---- guest (public, rate-limited) ----

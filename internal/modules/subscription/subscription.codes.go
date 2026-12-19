@@ -24,6 +24,8 @@ var (
 	// CodeCardSetupInitiated — a hosted add-card session was opened (FLAG-02); the view carries the
 	// hostedUrl the owner is sent to. 201 (a new setup intent), distinct from 0009 (card now stored).
 	CodeCardSetupInitiated = codes.New("SV-SUB-OK-0010", "subscription.card_setup_initiated", codes.SevOK, http.StatusCreated)
+	// CodeBillingContactSet (#12): the billing contact email was set/cleared; the view echoes it.
+	CodeBillingContactSet = codes.New("SV-SUB-OK-0011", "subscription.billing_contact_set", codes.SevOK, http.StatusOK)
 
 	// validation
 	CodeValidation = codes.New("SV-SUB-ERR-0001", "subscription.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
@@ -63,6 +65,7 @@ func init() {
 		"subscription.invoice_detail":       "OK",
 		"subscription.card_auth_set":        "Your card has been saved for billing.",
 		"subscription.card_setup_initiated": "Continue to add your card securely.",
+		"subscription.billing_contact_set":  "Billing contact updated.",
 		"subscription.validation":           "Some fields need attention.",
 		"subscription.bad_cycle":            "Choose monthly, quarterly, or annual.",
 		"subscription.bad_pause_window":     "A subscription can be paused for up to 3 months.",
@@ -88,7 +91,7 @@ func requiredMessageKeys() []string {
 		"subscription.plan_list", "subscription.billing_detail", "subscription.plan_changed",
 		"subscription.cancel_scheduled", "subscription.paused", "subscription.resumed",
 		"subscription.invoice_list", "subscription.invoice_detail", "subscription.card_auth_set",
-		"subscription.card_setup_initiated",
+		"subscription.card_setup_initiated", "subscription.billing_contact_set",
 		"subscription.validation", "subscription.bad_cycle", "subscription.bad_pause_window",
 		"subscription.plan_not_found", "subscription.not_found", "subscription.invoice_not_found",
 		"subscription.not_pausable", "subscription.not_resumable", "subscription.already_on_plan",

@@ -2,6 +2,8 @@ package business
 
 import (
 	"io"
+	"strconv"
+	"time"
 
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
@@ -68,6 +70,63 @@ func (ct *controller) updateProfile(c *gin.Context) {
 	}
 	id, _ := parseID(bizID)
 	httpx.Result(ct.ru, c, ct.svc.UpdateProfile(c.Request.Context(), id, in))
+}
+
+// deleteAccount soft-deletes the restaurant account (gap c, danger zone). Owner-gated at the route;
+// the confirm-by-name check is in the service. Body: {confirmName, reason?}.
+func (ct *controller) deleteAccount(c *gin.Context) {
+	bizID, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	var in DeleteAccountInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	id, _ := parseID(bizID)
+	httpx.Result(ct.ru, c, ct.svc.DeleteAccount(c.Request.Context(), id, in))
+}
+
+// --- audit log (#14) ---
+
+// listAudit serves GET /owner/audit?action=&since=&limit= — the owner's own audit events. The
+// business id comes from the token (never a query param), so an owner can only read their own log.
+func (ct *controller) listAudit(c *gin.Context) {
+	bizID, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	id, _ := parseID(bizID)
+	q := AuditQuery{Action: c.Query("action")}
+	if v := c.Query("limit"); v != "" {
+		q.Limit, _ = strconv.ParseInt(v, 10, 64)
+	}
+	if v := c.Query("since"); v != "" {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			q.Since = t
+		}
+	}
+	httpx.Result(ct.ru, c, ct.svc.ListAudit(c.Request.Context(), id, q))
+}
+
+// --- onboarding / setup-progress (#28) ---
+
+func (ct *controller) getOnboarding(c *gin.Context) {
+	bizID, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	id, _ := parseID(bizID)
+	httpx.Result(ct.ru, c, ct.svc.GetOnboarding(c.Request.Context(), id))
+}
+
+func (ct *controller) dismissOnboarding(c *gin.Context) {
+	bizID, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	id, _ := parseID(bizID)
+	httpx.Result(ct.ru, c, ct.svc.DismissOnboarding(c.Request.Context(), id))
 }
 
 // --- branches ---

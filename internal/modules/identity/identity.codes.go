@@ -35,6 +35,15 @@ var (
 	CodeStaffUpdated = codes.New("SV-AUTH-OK-0012", "auth.staff_updated", codes.SevOK, http.StatusOK)
 	// CodeStaffRemoved — a staff member was hard-deleted (#7, DELETE /owner/staff/:id). 200.
 	CodeStaffRemoved = codes.New("SV-AUTH-OK-0013", "auth.staff_removed", codes.SevOK, http.StatusOK)
+	// account-security success codes (#1/#2/#4).
+	CodePasswordChanged = codes.New("SV-AUTH-OK-0014", "auth.password_changed", codes.SevOK, http.StatusOK)
+	CodeTotpEnrolled    = codes.New("SV-AUTH-OK-0015", "auth.totp_enrolled", codes.SevOK, http.StatusOK)
+	CodeTotpEnabled     = codes.New("SV-AUTH-OK-0016", "auth.totp_enabled", codes.SevOK, http.StatusOK)
+	CodeTotpDisabled    = codes.New("SV-AUTH-OK-0017", "auth.totp_disabled", codes.SevOK, http.StatusOK)
+	CodeTwoFactorStatus = codes.New("SV-AUTH-OK-0018", "auth.two_factor_status", codes.SevOK, http.StatusOK)
+	CodeBackupRegenerated = codes.New("SV-AUTH-OK-0019", "auth.backup_codes_regenerated", codes.SevOK, http.StatusOK)
+	CodeSessions        = codes.New("SV-AUTH-OK-0020", "auth.sessions", codes.SevOK, http.StatusOK)
+	CodeSessionRevoked  = codes.New("SV-AUTH-OK-0021", "auth.session_revoked", codes.SevOK, http.StatusOK)
 
 	// failures — each a distinct branch; module band starts at 0100.
 	CodeOTPResendTooSoon = codes.New("SV-AUTH-ERR-0100", "auth.otp_resend_too_soon", codes.SevRateLimited, http.StatusTooManyRequests)
@@ -53,6 +62,15 @@ var (
 	// staff-create (FLAG-01) branches.
 	CodeRoleNotFound     = codes.New("SV-AUTH-ERR-0113", "auth.role_not_found", codes.SevNotFound, http.StatusNotFound)
 	CodeCannotAssignOwner = codes.New("SV-AUTH-ERR-0114", "auth.cannot_assign_owner_role", codes.SevBusinessRule, http.StatusConflict)
+	// account-security failures (#1/#2/#4).
+	CodeWrongPassword    = codes.New("SV-AUTH-ERR-0115", "auth.wrong_password", codes.SevAuth, http.StatusUnauthorized)      // current password incorrect
+	CodeWeakPassword     = codes.New("SV-AUTH-ERR-0116", "auth.weak_password", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeTotpNotEnrolling = codes.New("SV-AUTH-ERR-0117", "auth.totp_not_enrolling", codes.SevBusinessRule, http.StatusConflict) // verify/enable with no staged secret
+	CodeTotpWrong        = codes.New("SV-AUTH-ERR-0118", "auth.totp_wrong", codes.SevAuth, http.StatusUnauthorized)         // bad TOTP code
+	CodeTotpNotEnabled   = codes.New("SV-AUTH-ERR-0119", "auth.totp_not_enabled", codes.SevBusinessRule, http.StatusConflict)  // disable/regen when 2FA off
+	CodeSessionNotFound  = codes.New("SV-AUTH-ERR-0120", "auth.session_not_found", codes.SevNotFound, http.StatusNotFound)
+
+	CodeBranchNotFound   = codes.New("SV-AUTH-ERR-0121", "auth.branch_not_found", codes.SevBodyValidation, http.StatusUnprocessableEntity) // #11: a branchId isn't a branch of this business
 )
 
 func init() {
@@ -69,6 +87,21 @@ func init() {
 		"auth.staff_updated":        "Staff member updated.",
 		"auth.staff_removed":        "Staff member removed.",
 		"auth.staff_list":           "OK",
+		"auth.password_changed":     "Your password has been changed.",
+		"auth.totp_enrolled":        "Scan the code with your authenticator app, then enter a code to turn on two-step verification.",
+		"auth.totp_enabled":         "Two-step verification is on. Save your backup codes.",
+		"auth.totp_disabled":        "Two-step verification is off.",
+		"auth.two_factor_status":    "OK",
+		"auth.backup_codes_regenerated": "New backup codes generated. Save them — the old ones no longer work.",
+		"auth.sessions":             "OK",
+		"auth.session_revoked":      "Signed out of that device.",
+		"auth.wrong_password":       "That current password isn't right.",
+		"auth.weak_password":        "Your new password is too short.",
+		"auth.totp_not_enrolling":   "Start two-step setup again — there's nothing to verify.",
+		"auth.totp_wrong":           "That code isn't right. Try again.",
+		"auth.totp_not_enabled":     "Two-step verification isn't on.",
+		"auth.session_not_found":    "We couldn't find that device session.",
+		"auth.branch_not_found":     "One of the selected branches isn't part of this business.",
 		"auth.challenge_issued":     "We've sent you a code.",
 		"auth.role_not_found":       "We couldn't find that role.",
 		"auth.cannot_assign_owner_role": "You can't assign the owner role to a staff member.",
@@ -95,9 +128,13 @@ func requiredMessageKeys() []string {
 		"auth.signed_up", "auth.otp_sent", "auth.logged_in", "auth.refreshed", "auth.pin_ok",
 		"auth.signed_out", "auth.me", "auth.role_saved", "auth.staff_saved", "auth.staff_list",
 		"auth.challenge_issued", "auth.staff_updated", "auth.staff_removed",
+		"auth.password_changed", "auth.totp_enrolled", "auth.totp_enabled", "auth.totp_disabled",
+		"auth.two_factor_status", "auth.backup_codes_regenerated", "auth.sessions", "auth.session_revoked",
+		"auth.wrong_password", "auth.weak_password", "auth.totp_not_enrolling", "auth.totp_wrong",
+		"auth.totp_not_enabled", "auth.session_not_found",
 		"auth.otp_resend_too_soon", "auth.otp_no_challenge", "auth.otp_wrong", "auth.otp_too_many",
 		"auth.invalid_refresh", "auth.pin_wrong", "auth.pin_locked", "auth.user_not_found",
 		"auth.email_taken", "auth.validation", "auth.role_limit", "auth.otp_send_failed", "auth.persist",
-		"auth.role_not_found", "auth.cannot_assign_owner_role",
+		"auth.role_not_found", "auth.cannot_assign_owner_role", "auth.branch_not_found",
 	}
 }

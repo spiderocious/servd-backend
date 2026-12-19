@@ -75,6 +75,42 @@ func (s *service) GetBilling(ctx context.Context, businessID uuid.UUID) httpx.Se
 	return httpx.Ok(toBillingView(sub, plan), CodeBillingDetail)
 }
 
+// SetBillingContact sets or clears the billing contact email (#12). A blank email clears it; a
+// non-blank one must look like an email. The updated billing view is returned so the client needn't
+// refetch.
+func (s *service) SetBillingContact(ctx context.Context, businessID uuid.UUID, req SetBillingContactReq) httpx.ServiceResult[BillingView] {
+	var email *string
+	if e := strings.TrimSpace(req.Email); e != "" {
+		if !looksLikeEmail(e) {
+			return failFields[BillingView](CodeValidation, map[string]string{"email": "enter a valid email"})
+		}
+		email = &e
+	}
+	sub, found, err := s.repo.UpdateBillingEmail(ctx, businessID, email)
+	if err != nil {
+		return persist[BillingView]("update billing email", err)
+	}
+	if !found {
+		return fail[BillingView](CodeSubNotFound)
+	}
+	plan, pfound, err := s.repo.GetPlan(ctx, sub.PlanID)
+	if err != nil || !pfound {
+		return persist[BillingView]("load plan", err)
+	}
+	return httpx.Ok(toBillingView(sub, plan), CodeBillingContactSet)
+}
+
+// looksLikeEmail is a minimal shape check (one @, non-empty local + domain, a dot in the domain).
+// Deliverability is proven by sending, not by a regex; this just rejects obvious garbage.
+func looksLikeEmail(s string) bool {
+	at := strings.IndexByte(s, '@')
+	if at <= 0 || at == len(s)-1 {
+		return false
+	}
+	domain := s[at+1:]
+	return !strings.ContainsAny(s, " \t\r\n") && strings.Contains(domain, ".") && domain[len(domain)-1] != '.'
+}
+
 // load resolves a business's subscription + its plan in one place.
 func (s *service) load(ctx context.Context, businessID uuid.UUID) (db.Subscription, db.Plan, bool, error) {
 	sub, found, err := s.repo.GetForBusiness(ctx, businessID)
@@ -428,6 +464,7 @@ func (s *service) renewOne(ctx context.Context, sub db.Subscription) error {
 		inv, err := tr.CreateInvoice(ctx, db.CreateInvoiceParams{
 			SubscriptionID: sub.ID, BusinessID: sub.BusinessID, AmountMinor: price.Amount(),
 			Currency: string(price.Currency()), PeriodStart: periodStart, PeriodEnd: newEnd, Status: "paid",
+			PlanCode: &plan.Code, PlanName: &plan.Name, Cycle: &sub.Cycle, // #13 snapshot
 		})
 		if err != nil {
 			return err
@@ -465,6 +502,7 @@ func (s *service) markChargeFailed(ctx context.Context, sub db.Subscription, pla
 		if _, err := tr.CreateInvoice(ctx, db.CreateInvoiceParams{
 			SubscriptionID: sub.ID, BusinessID: sub.BusinessID, AmountMinor: price.Amount(),
 			Currency: string(price.Currency()), PeriodStart: periodStart, PeriodEnd: periodEnd, Status: "failed",
+			PlanCode: &plan.Code, PlanName: &plan.Name, Cycle: &sub.Cycle, // #13 snapshot
 		}); err != nil {
 			return err
 		}

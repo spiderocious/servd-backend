@@ -29,8 +29,15 @@ UPDATE payments SET provider_ref = sqlc.arg(provider_ref), hosted_url = sqlc.nar
 WHERE id = sqlc.arg(id);
 
 -- name: MarkPaymentSuccessful :one
+-- #18: also persists the method detail the provider reported (card brand/last-4, sending bank, USSD
+-- code). COALESCE keeps any value already stored if a later replay carries none, so the detail is
+-- never wiped by a thinner event.
 UPDATE payments SET status = 'successful', provider_ref = COALESCE(provider_ref, sqlc.narg(provider_ref)),
-    fee_minor = sqlc.arg(fee_minor), paid_at = now()
+    fee_minor = sqlc.arg(fee_minor), paid_at = now(),
+    card_brand = COALESCE(sqlc.narg(card_brand), card_brand),
+    card_last4 = COALESCE(sqlc.narg(card_last4), card_last4),
+    bank_name  = COALESCE(sqlc.narg(bank_name),  bank_name),
+    ussd_code  = COALESCE(sqlc.narg(ussd_code),  ussd_code)
 WHERE id = sqlc.arg(id) AND status = 'pending'
 RETURNING *;
 
@@ -63,3 +70,19 @@ SELECT * FROM payments
 WHERE status = 'pending' AND provider_ref IS NOT NULL AND created_at < sqlc.arg(older_than)
 ORDER BY created_at
 LIMIT sqlc.arg(lim);
+
+-- name: ListOrderLinesForPayment :many
+-- #19: the order lines behind a payment, so a refund can be apportioned across them. Read inside the
+-- refund tx (the payment module owns the refund record; this is a read of the order's lines purely to
+-- build the financial attribution). item_id/name_snapshot/qty/line_total feed the apportionment.
+SELECT ol.id, ol.item_id, ol.item_name_snapshot, ol.qty, ol.line_total_minor
+FROM order_lines ol
+JOIN payments p ON p.order_id = ol.order_id
+WHERE p.id = sqlc.arg(payment_id)
+ORDER BY ol.line_total_minor DESC, ol.created_at;
+
+-- name: InsertRefundLine :exec
+-- #19: one apportioned refund line.
+INSERT INTO refund_lines (refund_id, payment_id, order_id, order_line_id, item_id, item_name_snapshot, qty, amount_minor)
+VALUES (sqlc.arg(refund_id), sqlc.arg(payment_id), sqlc.narg(order_id), sqlc.arg(order_line_id),
+        sqlc.arg(item_id), sqlc.arg(item_name_snapshot), sqlc.arg(qty), sqlc.arg(amount_minor));

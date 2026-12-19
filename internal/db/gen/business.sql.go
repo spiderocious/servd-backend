@@ -12,6 +12,42 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countMenuGroups = `-- name: CountMenuGroups :one
+SELECT count(*) FROM menu_groups WHERE business_id = $1
+`
+
+func (q *Queries) CountMenuGroups(ctx context.Context, businessID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMenuGroups, businessID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countStaff = `-- name: CountStaff :one
+SELECT count(*) FROM users u
+LEFT JOIN roles r ON r.id = u.role_id
+WHERE u.business_id = $1 AND (r.kind IS NULL OR r.kind <> 'owner')
+`
+
+// Non-owner users only — the owner always exists, so "has staff" means at least one invited member.
+func (q *Queries) CountStaff(ctx context.Context, businessID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countStaff, businessID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countTables = `-- name: CountTables :one
+SELECT count(*) FROM tables WHERE business_id = $1
+`
+
+func (q *Queries) CountTables(ctx context.Context, businessID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countTables, businessID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createArea = `-- name: CreateArea :one
 INSERT INTO areas (business_id, branch_id, name, sort_order)
 VALUES ($1, $2, $3, $4)
@@ -88,7 +124,7 @@ const createBusiness = `-- name: CreateBusiness :one
 
 INSERT INTO businesses (name, slug, type, timezone, currency)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url
+RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url, deleted_at, deleted_reason
 `
 
 type CreateBusinessParams struct {
@@ -129,6 +165,28 @@ func (q *Queries) CreateBusiness(ctx context.Context, arg CreateBusinessParams) 
 		&i.CacNumber,
 		&i.TaxID,
 		&i.LogoUrl,
+		&i.DeletedAt,
+		&i.DeletedReason,
+	)
+	return i, err
+}
+
+const dismissOnboarding = `-- name: DismissOnboarding :one
+INSERT INTO onboarding (business_id, dismissed, dismissed_at)
+VALUES ($1, true, now())
+ON CONFLICT (business_id) DO UPDATE SET dismissed = true, dismissed_at = now(), updated_at = now()
+RETURNING business_id, dismissed, dismissed_at, updated_at
+`
+
+// Upsert: mark the setup card dismissed (created lazily on first dismiss).
+func (q *Queries) DismissOnboarding(ctx context.Context, businessID uuid.UUID) (Onboarding, error) {
+	row := q.db.QueryRow(ctx, dismissOnboarding, businessID)
+	var i Onboarding
+	err := row.Scan(
+		&i.BusinessID,
+		&i.Dismissed,
+		&i.DismissedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -184,7 +242,7 @@ func (q *Queries) GetBranch(ctx context.Context, arg GetBranchParams) (Branch, e
 }
 
 const getBusiness = `-- name: GetBusiness :one
-SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url FROM businesses WHERE id = $1
+SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url, deleted_at, deleted_reason FROM businesses WHERE id = $1
 `
 
 func (q *Queries) GetBusiness(ctx context.Context, id uuid.UUID) (Business, error) {
@@ -210,12 +268,14 @@ func (q *Queries) GetBusiness(ctx context.Context, id uuid.UUID) (Business, erro
 		&i.CacNumber,
 		&i.TaxID,
 		&i.LogoUrl,
+		&i.DeletedAt,
+		&i.DeletedReason,
 	)
 	return i, err
 }
 
 const getBusinessBySlug = `-- name: GetBusinessBySlug :one
-SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url FROM businesses WHERE slug = $1
+SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url, deleted_at, deleted_reason FROM businesses WHERE slug = $1
 `
 
 func (q *Queries) GetBusinessBySlug(ctx context.Context, slug string) (Business, error) {
@@ -241,6 +301,8 @@ func (q *Queries) GetBusinessBySlug(ctx context.Context, slug string) (Business,
 		&i.CacNumber,
 		&i.TaxID,
 		&i.LogoUrl,
+		&i.DeletedAt,
+		&i.DeletedReason,
 	)
 	return i, err
 }
@@ -287,6 +349,24 @@ func (q *Queries) GetDefaultBranch(ctx context.Context, businessID uuid.UUID) (B
 		&i.IsDefault,
 		&i.Status,
 		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getOnboarding = `-- name: GetOnboarding :one
+
+SELECT business_id, dismissed, dismissed_at, updated_at FROM onboarding WHERE business_id = $1
+`
+
+// #28 onboarding / setup-progress ---------------------------------------------------------------
+func (q *Queries) GetOnboarding(ctx context.Context, businessID uuid.UUID) (Onboarding, error) {
+	row := q.db.QueryRow(ctx, getOnboarding, businessID)
+	var i Onboarding
+	err := row.Scan(
+		&i.BusinessID,
+		&i.Dismissed,
+		&i.DismissedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
@@ -390,6 +470,29 @@ func (q *Queries) SetBranchStatus(ctx context.Context, arg SetBranchStatusParams
 	return err
 }
 
+const softDeleteBusiness = `-- name: SoftDeleteBusiness :execrows
+UPDATE businesses
+SET status = 'deleted', deleted_at = now(), deleted_reason = $2, updated_at = now()
+WHERE id = $1 AND status <> 'deleted'
+`
+
+type SoftDeleteBusinessParams struct {
+	ID     uuid.UUID
+	Reason *string
+}
+
+// Owner gap (c): soft-delete. Marks the business 'deleted' + records when/why; NO row purge. Only an
+// active or suspended business can be deleted (a second delete is a no-op → 0 rows affected, which
+// the service maps to already-deleted). The money-path suspension gate then locks it out (status !=
+// active); the service also revokes the tenant's sessions so it bites immediately.
+func (q *Queries) SoftDeleteBusiness(ctx context.Context, arg SoftDeleteBusinessParams) (int64, error) {
+	result, err := q.db.Exec(ctx, softDeleteBusiness, arg.ID, arg.Reason)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const suspendBusiness = `-- name: SuspendBusiness :exec
 UPDATE businesses
 SET status = 'suspended',
@@ -461,7 +564,7 @@ SET name = $1, type = $2, cuisine = $3,
     cac_number = $8, tax_id = $9, logo_url = $10,
     updated_at = now()
 WHERE id = $11
-RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url
+RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url, deleted_at, deleted_reason
 `
 
 type UpdateBusinessProfileParams struct {
@@ -515,6 +618,8 @@ func (q *Queries) UpdateBusinessProfile(ctx context.Context, arg UpdateBusinessP
 		&i.CacNumber,
 		&i.TaxID,
 		&i.LogoUrl,
+		&i.DeletedAt,
+		&i.DeletedReason,
 	)
 	return i, err
 }

@@ -15,12 +15,18 @@ type Service interface {
 	BranchExists(ctx context.Context, businessID, branchID uuid.UUID) (bool, error)
 	// GetBusiness loads the business profile (used for currency/timezone by pricing + reports).
 	GetBusiness(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[BusinessView]
+	// Preferences exposes the typed behavioural preferences (#30) to other modules — order placement
+	// (auto-accept), guest flows (tipping/prep/sold-out) and reports (target prep time). Always
+	// complete (defaults when unsaved).
+	Preferences(ctx context.Context, businessID uuid.UUID) (BehaviourPrefs, error)
 }
 
 // Repository is the Postgres persistence seam for the business module.
 type Repository interface {
 	GetBusiness(ctx context.Context, id uuid.UUID) (BusinessRow, bool, error)
 	UpdateProfile(ctx context.Context, id uuid.UUID, name string, typ, cuisine *string, tz string, in ProfileInput) (BusinessRow, error)
+	SoftDelete(ctx context.Context, id uuid.UUID, reason *string) (int64, error) // owner gap c
+	RevokeBusinessSessions(ctx context.Context, id uuid.UUID) error              // owner gap c
 
 	ListBranches(ctx context.Context, businessID uuid.UUID) ([]BranchRow, error)
 	GetBranch(ctx context.Context, businessID, branchID uuid.UUID) (BranchRow, bool, error)
@@ -38,4 +44,9 @@ type Repository interface {
 
 	GetSettings(ctx context.Context, businessID uuid.UUID) (SettingsRow, bool, error)
 	UpsertSettings(ctx context.Context, businessID uuid.UUID, settingsJSON string) (SettingsRow, error)
+
+	// onboarding (#28)
+	GetOnboarding(ctx context.Context, businessID uuid.UUID) (OnboardingRow, bool, error)
+	DismissOnboarding(ctx context.Context, businessID uuid.UUID) (OnboardingRow, error)
+	SetupCounts(ctx context.Context, businessID uuid.UUID) (menuGroups, tables, staff int64, err error)
 }

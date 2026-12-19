@@ -26,6 +26,7 @@ type fakeRepo struct {
 	sessions  map[uuid.UUID]SessionRow
 	byRefresh map[string]uuid.UUID
 	tokens    map[string]TableTokenRow
+	userBranches map[uuid.UUID][]uuid.UUID // #11 staff branch sets
 	customN   int64
 	failPersist bool
 	events    []string // outbox event kinds enqueued (for assertions)
@@ -38,6 +39,7 @@ func newFakeRepo() *fakeRepo {
 		branches: map[uuid.UUID]BranchRow{},
 		sessions: map[uuid.UUID]SessionRow{}, byRefresh: map[string]uuid.UUID{},
 		tokens: map[string]TableTokenRow{},
+		userBranches: map[uuid.UUID][]uuid.UUID{},
 	}
 }
 
@@ -106,8 +108,8 @@ func (f *fakeRepo) DeleteStaff(ctx context.Context, businessID, userID uuid.UUID
 	}
 	return 1, nil
 }
-func (f *fakeRepo) CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool) (RoleRow, error) {
-	r := RoleRow{ID: uuid.New(), BusinessID: businessID, Name: name, Kind: kind, Permissions: perms, BranchOnly: branchOnly}
+func (f *fakeRepo) CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool, description *string) (RoleRow, error) {
+	r := RoleRow{ID: uuid.New(), BusinessID: businessID, Name: name, Kind: kind, Permissions: perms, BranchOnly: branchOnly, Description: description}
 	f.roles[r.ID] = r
 	if kind == "custom" {
 		f.customN++
@@ -198,8 +200,43 @@ func (f *fakeRepo) UnlockPin(ctx context.Context, userID uuid.UUID) error {
 	f.creds[userID] = c
 	return nil
 }
+func (f *fakeRepo) TouchLastSeen(ctx context.Context, userID uuid.UUID) error {
+	if u, ok := f.users[userID]; ok {
+		now := time.Now()
+		u.LastSeenAt = &now
+		f.users[userID] = u
+	}
+	return nil
+}
+func (f *fakeRepo) CountBranchesInBusiness(ctx context.Context, businessID uuid.UUID, branchIDs []uuid.UUID) (int, error) {
+	n := 0
+	for _, id := range branchIDs {
+		if b, ok := f.branches[id]; ok && b.BusinessID == businessID {
+			n++
+		}
+	}
+	return n, nil
+}
+func (f *fakeRepo) SetUserBranches(ctx context.Context, userID uuid.UUID, branchIDs []uuid.UUID) error {
+	cp := make([]uuid.UUID, len(branchIDs))
+	copy(cp, branchIDs)
+	f.userBranches[userID] = cp
+	return nil
+}
+func (f *fakeRepo) ListUserBranches(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	return f.userBranches[userID], nil
+}
+func (f *fakeRepo) ListUserBranchesForUsers(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error) {
+	out := map[uuid.UUID][]uuid.UUID{}
+	for _, id := range userIDs {
+		if b, ok := f.userBranches[id]; ok {
+			out[id] = b
+		}
+	}
+	return out, nil
+}
 func (f *fakeRepo) CreateSession(ctx context.Context, p NewSession) (SessionRow, error) {
-	s := SessionRow{ID: uuid.New(), UserID: p.UserID, BusinessID: p.BusinessID, RefreshHash: p.RefreshHash, ExpiresAt: p.ExpiresAt, CreatedAt: time.Now(), LastUsedAt: time.Now()}
+	s := SessionRow{ID: uuid.New(), UserID: p.UserID, BusinessID: p.BusinessID, DeviceLabel: p.DeviceLabel, Ip: p.IP, Location: p.Location, RefreshHash: p.RefreshHash, ExpiresAt: p.ExpiresAt, CreatedAt: time.Now(), LastUsedAt: time.Now()}
 	f.sessions[s.ID] = s
 	f.byRefresh[p.RefreshHash] = s.ID
 	return s, nil
@@ -221,7 +258,69 @@ func (f *fakeRepo) RotateSession(ctx context.Context, id uuid.UUID, newHash stri
 	return s, nil
 }
 func (f *fakeRepo) RevokeSession(ctx context.Context, id, userID uuid.UUID) error {
-	delete(f.sessions, id)
+	if s, ok := f.sessions[id]; ok && s.UserID == userID {
+		delete(f.sessions, id)
+	}
+	return nil
+}
+func (f *fakeRepo) ListSessions(ctx context.Context, userID uuid.UUID) ([]SessionListRow, error) {
+	out := []SessionListRow{}
+	for _, s := range f.sessions {
+		if s.UserID == userID {
+			name := ""
+			if u, ok := f.users[s.UserID]; ok {
+				name = u.Name
+			}
+			out = append(out, SessionListRow{
+				ID: s.ID, UserID: s.UserID, BusinessID: s.BusinessID, DeviceLabel: s.DeviceLabel,
+				Ip: s.Ip, Location: s.Location, RefreshHash: s.RefreshHash,
+				CreatedAt: s.CreatedAt, LastUsedAt: s.LastUsedAt, ExpiresAt: s.ExpiresAt, RevokedAt: s.RevokedAt,
+				UserName: name,
+			})
+		}
+	}
+	return out, nil
+}
+func (f *fakeRepo) RevokeOtherSessions(ctx context.Context, userID, keepID uuid.UUID) error {
+	for id, s := range f.sessions {
+		if s.UserID == userID && id != keepID {
+			delete(f.sessions, id)
+		}
+	}
+	return nil
+}
+func (f *fakeRepo) SetPassword(ctx context.Context, userID uuid.UUID, passwordHash string) error {
+	c := f.creds[userID]
+	c.UserID = userID
+	c.PasswordHash = &passwordHash
+	f.creds[userID] = c
+	return nil
+}
+func (f *fakeRepo) StageTotpSecret(ctx context.Context, userID uuid.UUID, secret string) error {
+	c := f.creds[userID]
+	c.UserID = userID
+	c.TotpSecret = &secret
+	c.BackupCodes = []string{}
+	f.creds[userID] = c
+	return nil
+}
+func (f *fakeRepo) EnableTotp(ctx context.Context, userID uuid.UUID, backupCodeHashes []string) error {
+	c := f.creds[userID]
+	c.BackupCodes = backupCodeHashes
+	f.creds[userID] = c
+	return nil
+}
+func (f *fakeRepo) SetBackupCodes(ctx context.Context, userID uuid.UUID, backupCodeHashes []string) error {
+	c := f.creds[userID]
+	c.BackupCodes = backupCodeHashes
+	f.creds[userID] = c
+	return nil
+}
+func (f *fakeRepo) DisableTotp(ctx context.Context, userID uuid.UUID) error {
+	c := f.creds[userID]
+	c.TotpSecret = nil
+	c.BackupCodes = []string{}
+	f.creds[userID] = c
 	return nil
 }
 func (f *fakeRepo) ListRoles(ctx context.Context, businessID uuid.UUID) ([]RoleRow, error) {
@@ -243,10 +342,11 @@ func (f *fakeRepo) GetRole(ctx context.Context, businessID, roleID uuid.UUID) (R
 	}
 	return r, true, nil
 }
-func (f *fakeRepo) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, name string, perms []string, branchOnly bool) (RoleRow, error) {
+func (f *fakeRepo) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, name string, perms []string, branchOnly bool, description *string) (RoleRow, error) {
 	r := f.roles[roleID]
 	r.Permissions = perms
 	r.BranchOnly = branchOnly
+	r.Description = description
 	if name != "" { // mirrors the SQL NULLIF: a blank name leaves the stored one untouched
 		r.Name = name
 	}
@@ -514,6 +614,64 @@ func TestLogin_And_Refresh(t *testing.T) {
 	}
 }
 
+// #8 (owner Staff screen "Last active"): an invited staffer who has never signed in shows no
+// last-active time; once they authenticate, the staff roster reflects the stamp. The stamp is
+// written on every token mint (login + refresh), so it is visible on the NEXT read, not baked
+// into the login response itself (which still reflects the prior sign-in).
+func TestStaffLastSeen_NilUntilLoginThenStamped(t *testing.T) {
+	repo := newFakeRepo()
+	otp := &fakeOTP{code: "111111"}
+	svc := newTestService(repo, otp, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+
+	cs := svc.CreateStaff(context.Background(), biz, StaffInput{
+		Name: "Bola", Email: "bola@shop.com", RoleID: roleID.String(),
+	})
+	if !cs.IsOk() {
+		t.Fatalf("create staff: %s", cs.Failure().Code.Identity)
+	}
+
+	// Freshly invited, never signed in → no last-active time on the roster.
+	before := svc.ListStaff(context.Background(), biz)
+	if !before.IsOk() {
+		t.Fatalf("list staff: %s", before.Failure().Code.Identity)
+	}
+	var found bool
+	for _, u := range before.Value() {
+		if u.Email != nil && *u.Email == "bola@shop.com" {
+			found = true
+			if u.LastSeenAt != nil {
+				t.Fatalf("invited staffer should have nil lastSeenAt, got %q", *u.LastSeenAt)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("staffer not found in roster")
+	}
+
+	// The staffer signs in (staff log in by email OTP, same as the owner).
+	li := svc.Login(context.Background(), LoginInput{Email: "bola@shop.com", Code: "111111"})
+	if !li.IsOk() {
+		t.Fatalf("staff login: %+v", li.Failure())
+	}
+
+	// Next read of the roster carries the stamp as an ISO-8601 instant.
+	after := svc.ListStaff(context.Background(), biz)
+	if !after.IsOk() {
+		t.Fatalf("list staff (after): %s", after.Failure().Code.Identity)
+	}
+	for _, u := range after.Value() {
+		if u.Email != nil && *u.Email == "bola@shop.com" {
+			if u.LastSeenAt == nil {
+				t.Fatalf("expected lastSeenAt to be stamped after login")
+			}
+			if _, err := time.Parse(time.RFC3339, *u.LastSeenAt); err != nil {
+				t.Fatalf("lastSeenAt not RFC3339: %q (%v)", *u.LastSeenAt, err)
+			}
+		}
+	}
+}
+
 func TestLogin_UnknownUser(t *testing.T) {
 	svc := newTestService(newFakeRepo(), &fakeOTP{code: "111111"}, stubProviders{})
 	r := svc.Login(context.Background(), LoginInput{Email: "nobody@shop.com", Code: "111111"})
@@ -614,7 +772,7 @@ func TestUpdateRole_OwnerImmutable(t *testing.T) {
 	repo := newFakeRepo()
 	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
 	biz := uuid.New()
-	ownerRole, _ := repo.CreateRole(context.Background(), biz, "Owner", "owner", nil, false)
+	ownerRole, _ := repo.CreateRole(context.Background(), biz, "Owner", "owner", nil, false, nil)
 	res := svc.UpdateRole(context.Background(), biz, ownerRole.ID, RoleInput{Name: "Hacked"})
 	if res.IsOk() || res.Failure().Code.Identity != CodeRoleLimit.Identity {
 		t.Fatalf("owner role must be immutable, got %+v", res)
@@ -674,6 +832,102 @@ func TestCreateStaff_HappyPath(t *testing.T) {
 	}
 	if !sawStaff {
 		t.Fatalf("expected a %s event, got %v", EventStaffCreated, repo.events)
+	}
+}
+
+// #11: the invite's "Branches" multi-select persists as the staffer's visibility set, with the home
+// branch always folded in, and the set round-trips on the view and the roster.
+func TestCreateStaff_MultiBranchSet(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+
+	home, ok, _ := repo.GetDefaultBranch(context.Background(), biz)
+	if !ok {
+		t.Fatalf("expected a default branch")
+	}
+	// A second real branch in the same business.
+	lekki, _ := repo.CreateBranch(context.Background(), biz, "Lekki", false)
+
+	// Invite scoped to the second branch only; the home branch must still be folded in.
+	res := svc.CreateStaff(context.Background(), biz, StaffInput{
+		Name: "Bola", Email: "bola@shop.com", RoleID: roleID.String(),
+		BranchIDs: []string{lekki.ID.String()},
+	})
+	if !res.IsOk() {
+		t.Fatalf("create staff: %s / %s", res.Failure().Code.Identity, res.Failure().Diagnostic)
+	}
+	got := map[string]bool{}
+	for _, b := range res.Value().BranchIDs {
+		got[b] = true
+	}
+	if len(got) != 2 || !got[home.ID.String()] || !got[lekki.ID.String()] {
+		t.Fatalf("branchIds should be {home, lekki}, got %v", res.Value().BranchIDs)
+	}
+
+	// The roster carries the same set.
+	list := svc.ListStaff(context.Background(), biz)
+	if !list.IsOk() {
+		t.Fatalf("list staff: %s", list.Failure().Code.Identity)
+	}
+	for _, u := range list.Value() {
+		if u.Email != nil && *u.Email == "bola@shop.com" {
+			if len(u.BranchIDs) != 2 {
+				t.Fatalf("roster branchIds want 2, got %v", u.BranchIDs)
+			}
+		}
+	}
+}
+
+// #11: a branchId that isn't a branch of this business is rejected before any write (no cross-tenant
+// or phantom-branch scoping).
+func TestCreateStaff_RejectsForeignBranch(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+
+	res := svc.CreateStaff(context.Background(), biz, StaffInput{
+		Name: "Bola", Email: "bola@shop.com", RoleID: roleID.String(),
+		BranchIDs: []string{uuid.New().String()}, // not a branch of this business
+	})
+	if res.IsOk() {
+		t.Fatalf("expected rejection for a foreign branch id")
+	}
+	if res.Failure().Code.Identity != CodeBranchNotFound.Identity {
+		t.Fatalf("want %s, got %s", CodeBranchNotFound.Identity, res.Failure().Code.Identity)
+	}
+}
+
+// #11: UpdateStaff replaces the branch set when branchIds is sent; the home branch stays folded in.
+func TestUpdateStaff_ReplacesBranchSet(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+	home, _, _ := repo.GetDefaultBranch(context.Background(), biz)
+	lekki, _ := repo.CreateBranch(context.Background(), biz, "Lekki", false)
+	ikeja, _ := repo.CreateBranch(context.Background(), biz, "Ikeja", false)
+
+	cs := svc.CreateStaff(context.Background(), biz, StaffInput{
+		Name: "Bola", Email: "bola@shop.com", RoleID: roleID.String(),
+		BranchIDs: []string{lekki.ID.String()},
+	})
+	if !cs.IsOk() {
+		t.Fatalf("create staff: %s", cs.Failure().Code.Identity)
+	}
+	uid := uuid.MustParse(cs.Value().ID)
+
+	// Replace the set with Ikeja only; expect {home, ikeja}, NOT lekki.
+	ids := []string{ikeja.ID.String()}
+	up := svc.UpdateStaff(context.Background(), biz, uid, StaffUpdateInput{BranchIDs: &ids})
+	if !up.IsOk() {
+		t.Fatalf("update staff: %s", up.Failure().Code.Identity)
+	}
+	got := map[string]bool{}
+	for _, b := range up.Value().BranchIDs {
+		got[b] = true
+	}
+	if len(got) != 2 || !got[home.ID.String()] || !got[ikeja.ID.String()] || got[lekki.ID.String()] {
+		t.Fatalf("after replace want {home, ikeja}, got %v", up.Value().BranchIDs)
 	}
 }
 

@@ -114,6 +114,14 @@ func TestIntegration_Renewal_ChargesAdvancesAndPostsBalancedLedger(t *testing.T)
 		t.Fatalf("invoice count=%d amount=%d status=%s want 1/1500000/paid", invCount, amount, invStatus)
 	}
 
+	// #13: the invoice snapshots the plan + cycle it was for (so billing history labels each row).
+	var planCode, planName, cycle *string
+	h.Pool.QueryRow(ctx, `SELECT plan_code, plan_name, cycle FROM invoices WHERE subscription_id=$1`, sub.ID).
+		Scan(&planCode, &planName, &cycle)
+	if planCode == nil || *planCode != "pro" || cycle == nil || *cycle != CycleMonthly || planName == nil || *planName == "" {
+		t.Fatalf("invoice plan snapshot wrong: code=%v name=%v cycle=%v", planCode, planName, cycle)
+	}
+
 	// the ledger stays balanced and a subscription_charge journal exists
 	r := ledger.NewReader(h.Pool)
 	if im, _ := r.ImbalanceCount(ctx); im != 0 {

@@ -71,6 +71,45 @@ SELECT * FROM users WHERE lower(email) = lower($1) AND email IS NOT NULL LIMIT 1
 -- name: ListUsers :many
 SELECT * FROM users WHERE business_id = $1 ORDER BY created_at DESC;
 
+-- name: TouchLastSeen :exec
+-- #8: stamp a user's last activity (set on every token mint — login/refresh). The Staff screen's
+-- "Last active" column reads this; a never-signed-in invited staffer keeps NULL.
+UPDATE users SET last_seen_at = now() WHERE id = $1;
+
+-- name: ClearUserBranches :exec
+-- #11: wipe a staffer's branch set before rewriting it (set-replace semantics).
+DELETE FROM user_branches WHERE user_id = $1;
+
+-- name: AddUserBranch :exec
+-- #11: add one branch to a staffer's set. ON CONFLICT keeps the write idempotent.
+INSERT INTO user_branches (user_id, branch_id) VALUES ($1, $2)
+ON CONFLICT (user_id, branch_id) DO NOTHING;
+
+-- name: ListUserBranches :many
+-- #11: the branch ids one staffer is scoped to, oldest-assigned first by branch creation.
+SELECT ub.branch_id
+FROM user_branches ub
+JOIN branches b ON b.id = ub.branch_id
+WHERE ub.user_id = $1
+ORDER BY b.created_at;
+
+-- name: CountBranchesInBusiness :one
+-- #11: how many of the given branch ids actually belong to this business. The service compares the
+-- count to the requested set to reject a cross-tenant or unknown branch id (403/422) BEFORE writing,
+-- since the user_branches FK only proves a branch exists, not that it is this tenant's.
+SELECT count(*) FROM branches
+WHERE business_id = sqlc.arg(business_id)
+  AND id = ANY(sqlc.arg(branch_ids)::text[]::uuid[]);
+
+-- name: ListUserBranchesForUsers :many
+-- #11: branch ids for a set of staffers in one round-trip (the roster). Returns (user_id, branch_id)
+-- pairs the caller groups by user.
+SELECT ub.user_id, ub.branch_id
+FROM user_branches ub
+JOIN branches b ON b.id = ub.branch_id
+WHERE ub.user_id = ANY(sqlc.arg(user_ids)::text[]::uuid[])
+ORDER BY ub.user_id, b.created_at;
+
 -- name: DisableUser :exec
 UPDATE users SET status = 'disabled', updated_at = now() WHERE id = $1 AND business_id = $2;
 
@@ -102,9 +141,34 @@ RETURNING pin_fails, pin_locked;
 -- name: UnlockPin :exec
 UPDATE credentials SET pin_fails = 0, pin_locked = false, updated_at = now() WHERE user_id = $1;
 
+-- #1 change password: upsert the password hash only (leaves totp/pin untouched). A credentials row
+-- may not exist yet (owner/staff sign in by OTP, no password) — so ON CONFLICT upserts.
+-- name: SetPassword :exec
+INSERT INTO credentials (user_id, password_hash)
+VALUES (sqlc.arg(user_id), sqlc.arg(password_hash))
+ON CONFLICT (user_id) DO UPDATE SET password_hash = EXCLUDED.password_hash, updated_at = now();
+
+-- #2 2FA (TOTP). Enrolment is two-phase: StageTotpSecret stores the pending secret (NOT yet active —
+-- enabled only once the user proves a code), then EnableTotp writes the backup codes to mark it live.
+-- We treat "totp_secret present AND backup_codes non-empty" as "2FA enabled" (a staged-but-unverified
+-- secret has no backup codes yet). Disable clears both.
+-- name: StageTotpSecret :exec
+INSERT INTO credentials (user_id, totp_secret, backup_codes)
+VALUES (sqlc.arg(user_id), sqlc.arg(totp_secret), '{}')
+ON CONFLICT (user_id) DO UPDATE SET totp_secret = EXCLUDED.totp_secret, backup_codes = '{}', updated_at = now();
+
+-- name: EnableTotp :exec
+UPDATE credentials SET backup_codes = sqlc.arg(backup_codes), updated_at = now() WHERE user_id = $1;
+
+-- name: SetBackupCodes :exec
+UPDATE credentials SET backup_codes = sqlc.arg(backup_codes), updated_at = now() WHERE user_id = $1;
+
+-- name: DisableTotp :exec
+UPDATE credentials SET totp_secret = NULL, backup_codes = '{}', updated_at = now() WHERE user_id = $1;
+
 -- name: CreateSession :one
-INSERT INTO sessions (user_id, business_id, device_label, refresh_hash, expires_at)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO sessions (user_id, business_id, device_label, ip, location, refresh_hash, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING *;
 
 -- name: GetSessionByRefresh :one
@@ -116,7 +180,13 @@ WHERE id = $1 AND revoked_at IS NULL
 RETURNING *;
 
 -- name: ListSessions :many
-SELECT * FROM sessions WHERE user_id = $1 AND revoked_at IS NULL ORDER BY last_used_at DESC;
+-- Owner gap d: the signed-in-devices list carries the acting user's display name alongside the
+-- device context (label/ip/location), so the UI can render "MacBook Pro · Chrome / Lagos · Adaeze".
+SELECT s.*, u.name AS user_name
+FROM sessions s
+JOIN users u ON u.id = s.user_id
+WHERE s.user_id = $1 AND s.revoked_at IS NULL
+ORDER BY s.last_used_at DESC;
 
 -- name: RevokeSession :exec
 UPDATE sessions SET revoked_at = now() WHERE id = $1 AND user_id = $2;

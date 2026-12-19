@@ -9,4 +9,7 @@ const (
 	EventSettingsUpdated = "business.settings.updated"
 	// EventDeviceLocked — a POS/KDS device was locked or unlocked.
 	EventDeviceLocked = "business.device.locked"
+	// EventBusinessDeleted — the owner soft-deleted the business (gap c). The worker fans this out to
+	// the audit log + any downstream cleanup when the outbox seam is wired here.
+	EventBusinessDeleted = "business.deleted"
 )

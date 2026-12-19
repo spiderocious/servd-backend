@@ -55,11 +55,24 @@ type Repository interface {
 	SetPinHash(ctx context.Context, userID uuid.UUID, pinHash string) error
 	BumpPinFail(ctx context.Context, userID uuid.UUID) (fails int32, locked bool, err error)
 	UnlockPin(ctx context.Context, userID uuid.UUID) error
+	SetPassword(ctx context.Context, userID uuid.UUID, passwordHash string) error       // #1
+	StageTotpSecret(ctx context.Context, userID uuid.UUID, secret string) error         // #2
+	EnableTotp(ctx context.Context, userID uuid.UUID, backupCodeHashes []string) error  // #2
+	SetBackupCodes(ctx context.Context, userID uuid.UUID, backupCodeHashes []string) error // #2
+	DisableTotp(ctx context.Context, userID uuid.UUID) error                            // #2
 
+	TouchLastSeen(ctx context.Context, userID uuid.UUID) error // #8 last-active stamp
+	// #11 staff branch scoping
+	CountBranchesInBusiness(ctx context.Context, businessID uuid.UUID, branchIDs []uuid.UUID) (int, error)
+	SetUserBranches(ctx context.Context, userID uuid.UUID, branchIDs []uuid.UUID) error
+	ListUserBranches(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+	ListUserBranchesForUsers(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error)
 	CreateSession(ctx context.Context, p NewSession) (SessionRow, error)
 	GetSessionByRefresh(ctx context.Context, refreshHash string) (SessionRow, bool, error)
 	RotateSession(ctx context.Context, id uuid.UUID, newHash string, expiresAt time.Time) (SessionRow, error)
 	RevokeSession(ctx context.Context, id, userID uuid.UUID) error
+	ListSessions(ctx context.Context, userID uuid.UUID) ([]SessionListRow, error)       // #4
+	RevokeOtherSessions(ctx context.Context, userID, keepID uuid.UUID) error            // #4
 
 	ListRoles(ctx context.Context, businessID uuid.UUID) ([]RoleRow, error)
 	CountCustomRoles(ctx context.Context, businessID uuid.UUID) (int64, error)

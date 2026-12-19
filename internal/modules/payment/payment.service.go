@@ -110,6 +110,51 @@ func captureLines(sourceAccount string, gross money.Money) []ledger.Entry {
 // full refund (prior == 0, amt == gross) feeForThis == the original fee exactly — the reported case.
 // When the fee truncates to 0 (tiny orders, BUG-05 — no fee line was posted at capture), the reversal
 // collapses to the original two-line post, still balanced.
+// apportionRefund splits a refund amount across an order's lines in proportion to each line's total
+// (#19), so the sales report can show per-item refunds. The lines arrive largest-first; each gets
+// floor(amt * lineTotal / sumTotals) and the rounding remainder is added to the first (largest)
+// line, so the per-line amounts sum EXACTLY to amt — no minor unit is lost or invented. A line that
+// is refunded in full (its whole total) carries its full qty; a partial value split carries qty 0
+// (the attribution is by value, since the UI doesn't pick line quantities). A zero-amount line is
+// skipped. With no lines (or zero totals) it returns nothing — the payment-level refund still stands.
+func apportionRefund(refundID, paymentID uuid.UUID, orderID *uuid.UUID, amt int64, lines []RefundableLine) []RefundLineWrite {
+	var sum int64
+	for _, l := range lines {
+		sum += l.LineTotalMinor
+	}
+	if amt <= 0 || sum <= 0 || len(lines) == 0 {
+		return nil
+	}
+	out := make([]RefundLineWrite, 0, len(lines))
+	var assigned int64
+	for _, l := range lines {
+		share := amt * l.LineTotalMinor / sum // floor
+		assigned += share
+		out = append(out, RefundLineWrite{
+			RefundID: refundID, PaymentID: paymentID, OrderID: orderID, OrderLineID: l.OrderLineID,
+			ItemID: l.ItemID, ItemName: l.ItemName, AmountMinor: share,
+		})
+	}
+	// Remainder (amt - sum of floors) goes on the largest line (index 0), keeping the total exact.
+	if rem := amt - assigned; rem > 0 {
+		out[0].AmountMinor += rem
+	}
+	// Qty: a line refunded for its whole total gets its full qty; otherwise qty 0 (value-only split).
+	for i := range out {
+		if out[i].AmountMinor == lines[i].LineTotalMinor {
+			out[i].Qty = lines[i].Qty
+		}
+	}
+	// Drop zero-amount lines (a tiny refund can floor some lines to 0).
+	kept := out[:0]
+	for _, w := range out {
+		if w.AmountMinor > 0 {
+			kept = append(kept, w)
+		}
+	}
+	return kept
+}
+
 func refundLines(cur money.Currency, gross, prior, amt int64) (lines []ledger.Entry, feeForThis int64) {
 	if prior+amt >= gross {
 		feeForThis = feeOn(gross) - feeOn(prior) // completing refund: true up to the exact fee taken
@@ -392,7 +437,7 @@ func (s *service) reconcilePayment(ctx context.Context, pmt db.Payment) error {
 			return nil
 		}
 		ev := providers.WebhookEvent{
-			ProviderID: res.ProviderRef, Amount: stored,
+			ProviderID: res.ProviderRef, Amount: stored, Auth: res.Auth, // #18 method detail
 		}
 		if err := s.captureSuccess(ctx, pmt, ev); err != nil {
 			return err
@@ -532,7 +577,7 @@ func (s *service) clearSchedule(ctx context.Context, ref string) {
 func (s *service) captureSuccess(ctx context.Context, pmt db.Payment, ev providers.WebhookEvent) error {
 	return s.repo.Tx(ctx, func(tr TxRepository) error {
 		providerRef := ev.ProviderID
-		marked, ok, err := tr.MarkSuccessful(ctx, pmt.ID, &providerRef, ev.Amount.Amount())
+		marked, ok, err := tr.MarkSuccessful(ctx, pmt.ID, &providerRef, ev.Amount.Amount(), ev.Auth)
 		if err != nil {
 			return err
 		}
@@ -657,6 +702,22 @@ func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundRe
 		}
 		if err := tr.SetRefundStatus(ctx, businessID, pmt.ID, status); err != nil {
 			return err
+		}
+		// #19: attribute this refund to the order's lines so the sales report can show per-item
+		// refunds. The UI refunds a whole payment (or an amount), not picked lines, so the amount is
+		// apportioned across the lines in proportion to each line's total, with the rounding remainder
+		// on the largest line so the per-line amounts sum EXACTLY to amtMinor. Best-effort for a
+		// payment with no order lines (e.g. a non-order payment) — it simply writes nothing.
+		if orderIDOpt != nil {
+			lines, lerr := tr.ListOrderLinesForPayment(ctx, pmt.ID)
+			if lerr != nil {
+				return lerr
+			}
+			for _, rl := range apportionRefund(refundID, pmt.ID, orderIDOpt, amtMinor, lines) {
+				if werr := tr.InsertRefundLine(ctx, rl); werr != nil {
+					return werr
+				}
+			}
 		}
 		if orderIDOpt != nil {
 			if err := tr.SetOrderPaymentState(ctx, businessID, *orderIDOpt, orderState); err != nil {

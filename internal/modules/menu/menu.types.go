@@ -30,6 +30,20 @@ type GuestMenuView struct {
 	MenuGroup  GuestGroup      `json:"menuGroup"`
 	Categories []GuestCategory `json:"categories"`
 	Currency   string          `json:"currency"`
+	Settings   GuestSettings   `json:"settings"` // #30 preference-driven guest flags
+}
+
+// GuestSettings are the owner preferences (#30) the guest storefront + checkout must read instead of
+// hardcoding: whether to show per-dish prep times, whether sold-out dishes are greyed-out (vs hidden),
+// and the tipping config (enabled + suggested percent). The guest app reads these so a flipped owner
+// toggle actually changes the guest experience.
+type GuestSettings struct {
+	ShowPrepTimes     bool `json:"showPrepTimes"`
+	ShowSoldOut       bool `json:"showSoldOut"`
+	TipsEnabled       bool `json:"tipsEnabled"`
+	DefaultTipPercent int  `json:"defaultTipPercent"`
+	// #29: when true, the guest menu shows prices with tax already included.
+	ShowPricesWithTaxIncluded bool `json:"showPricesWithTaxIncluded"`
 }
 
 type GuestBusiness struct {

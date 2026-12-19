@@ -55,6 +55,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	{
 		bill.GET("", m.controller.billing)
 		bill.POST("/plan", m.controller.changePlan)
+		bill.PATCH("/contact", m.controller.setBillingContact) // #12 billing contact email
 		bill.POST("/card/initiate", m.controller.initiateCardSetup) // FLAG-02: hosted add-card session
 		bill.POST("/card", m.controller.setCard)
 		bill.POST("/cancel", m.controller.cancel)

@@ -119,6 +119,15 @@ func (f *fakeRepo) ScheduleCancel(ctx context.Context, businessID, id uuid.UUID)
 	f.subs[businessID] = s
 	return s, nil
 }
+func (f *fakeRepo) UpdateBillingEmail(ctx context.Context, businessID uuid.UUID, email *string) (db.Subscription, bool, error) {
+	s, ok := f.subs[businessID]
+	if !ok {
+		return db.Subscription{}, false, nil
+	}
+	s.BillingEmail = email
+	f.subs[businessID] = s
+	return s, true, nil
+}
 func (f *fakeRepo) ListDue(ctx context.Context, now time.Time, limit int32) ([]db.Subscription, error) {
 	return nil, nil
 }
@@ -244,6 +253,38 @@ func TestGetBilling_OK(t *testing.T) {
 	if v.HasCard {
 		t.Fatal("HasCard should be false (no card seeded)")
 	}
+}
+
+// #12: the billing contact email can be set, echoed on the view, and cleared with a blank value.
+func TestSetBillingContact_SetAndClear(t *testing.T) {
+	f := newFakeRepo()
+	biz := uuid.New()
+	f.seed(biz, "starter", StatusTrialing, CycleMonthly, false)
+	svc := newSvc(f)
+
+	set := svc.SetBillingContact(context.Background(), biz, SetBillingContactReq{Email: "billing@diner.test"})
+	assertOk(t, set, CodeBillingContactSet)
+	if set.Value().BillingEmail == nil || *set.Value().BillingEmail != "billing@diner.test" {
+		t.Fatalf("billingEmail should echo, got %+v", set.Value().BillingEmail)
+	}
+
+	// Clearing with a blank value nulls it.
+	clr := svc.SetBillingContact(context.Background(), biz, SetBillingContactReq{Email: "  "})
+	assertOk(t, clr, CodeBillingContactSet)
+	if clr.Value().BillingEmail != nil {
+		t.Fatalf("blank should clear billingEmail, got %+v", clr.Value().BillingEmail)
+	}
+}
+
+// #12: a malformed email is rejected (validation), and a missing subscription is a 404.
+func TestSetBillingContact_ValidationAndNotFound(t *testing.T) {
+	f := newFakeRepo()
+	biz := uuid.New()
+	f.seed(biz, "starter", StatusTrialing, CycleMonthly, false)
+	svc := newSvc(f)
+
+	assertFail(t, svc.SetBillingContact(context.Background(), biz, SetBillingContactReq{Email: "not-an-email"}), CodeValidation)
+	assertFail(t, svc.SetBillingContact(context.Background(), uuid.New(), SetBillingContactReq{Email: "a@b.com"}), CodeSubNotFound)
 }
 
 func TestChangePlan(t *testing.T) {

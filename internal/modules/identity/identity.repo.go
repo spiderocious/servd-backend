@@ -240,6 +240,86 @@ func (r *pgRepo) UnlockPin(ctx context.Context, userID uuid.UUID) error {
 	return r.q.UnlockPin(ctx, userID)
 }
 
+// --- #1 password ---
+
+func (r *pgRepo) SetPassword(ctx context.Context, userID uuid.UUID, passwordHash string) error {
+	return r.q.SetPassword(ctx, db.SetPasswordParams{UserID: userID, PasswordHash: &passwordHash})
+}
+
+// --- #2 2FA (TOTP) ---
+
+func (r *pgRepo) StageTotpSecret(ctx context.Context, userID uuid.UUID, secret string) error {
+	return r.q.StageTotpSecret(ctx, db.StageTotpSecretParams{UserID: userID, TotpSecret: &secret})
+}
+
+func (r *pgRepo) EnableTotp(ctx context.Context, userID uuid.UUID, backupCodeHashes []string) error {
+	return r.q.EnableTotp(ctx, db.EnableTotpParams{UserID: userID, BackupCodes: backupCodeHashes})
+}
+
+func (r *pgRepo) SetBackupCodes(ctx context.Context, userID uuid.UUID, backupCodeHashes []string) error {
+	return r.q.SetBackupCodes(ctx, db.SetBackupCodesParams{UserID: userID, BackupCodes: backupCodeHashes})
+}
+
+func (r *pgRepo) DisableTotp(ctx context.Context, userID uuid.UUID) error {
+	return r.q.DisableTotp(ctx, userID)
+}
+
+// TouchLastSeen stamps a user's last activity (#8). Best-effort: a failure never blocks a login.
+func (r *pgRepo) TouchLastSeen(ctx context.Context, userID uuid.UUID) error {
+	return r.q.TouchLastSeen(ctx, userID)
+}
+
+// --- staff branch scoping (#11) ---
+
+// uuidStrings renders a uuid slice as text so array params encode under QueryExecModeExec (no
+// server type describe); the SQL casts text[] back to uuid[].
+func uuidStrings(ids []uuid.UUID) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = id.String()
+	}
+	return out
+}
+
+// CountBranchesInBusiness reports how many of branchIDs belong to businessID — the service uses it
+// to reject a cross-tenant or unknown branch before writing the set.
+func (r *pgRepo) CountBranchesInBusiness(ctx context.Context, businessID uuid.UUID, branchIDs []uuid.UUID) (int, error) {
+	n, err := r.q.CountBranchesInBusiness(ctx, db.CountBranchesInBusinessParams{BusinessID: businessID, BranchIds: uuidStrings(branchIDs)})
+	return int(n), err
+}
+
+// SetUserBranches replaces a staffer's branch set (clear-then-add). Call it inside a Tx so the
+// replacement is atomic.
+func (r *pgRepo) SetUserBranches(ctx context.Context, userID uuid.UUID, branchIDs []uuid.UUID) error {
+	if err := r.q.ClearUserBranches(ctx, userID); err != nil {
+		return err
+	}
+	for _, b := range branchIDs {
+		if err := r.q.AddUserBranch(ctx, db.AddUserBranchParams{UserID: userID, BranchID: b}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ListUserBranches returns one staffer's branch set (branch creation order).
+func (r *pgRepo) ListUserBranches(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	return r.q.ListUserBranches(ctx, userID)
+}
+
+// ListUserBranchesForUsers returns (userID → branchIDs) for a set of staffers, grouped per user.
+func (r *pgRepo) ListUserBranchesForUsers(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error) {
+	rows, err := r.q.ListUserBranchesForUsers(ctx, uuidStrings(userIDs))
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID][]uuid.UUID, len(userIDs))
+	for _, row := range rows {
+		out[row.UserID] = append(out[row.UserID], row.BranchID)
+	}
+	return out, nil
+}
+
 // --- sessions ---
 
 func (r *pgRepo) CreateSession(ctx context.Context, p NewSession) (SessionRow, error) {
@@ -247,6 +327,8 @@ func (r *pgRepo) CreateSession(ctx context.Context, p NewSession) (SessionRow, e
 		UserID:      p.UserID,
 		BusinessID:  p.BusinessID,
 		DeviceLabel: p.DeviceLabel,
+		Ip:          p.IP,
+		Location:    p.Location,
 		RefreshHash: p.RefreshHash,
 		ExpiresAt:   p.ExpiresAt,
 	})
@@ -266,6 +348,17 @@ func (r *pgRepo) RotateSession(ctx context.Context, id uuid.UUID, newHash string
 
 func (r *pgRepo) RevokeSession(ctx context.Context, id, userID uuid.UUID) error {
 	return r.q.RevokeSession(ctx, db.RevokeSessionParams{ID: id, UserID: userID})
+}
+
+// #4: list the user's live (non-revoked) sessions, newest-used first, with device context + the
+// user's display name joined (owner gap d).
+func (r *pgRepo) ListSessions(ctx context.Context, userID uuid.UUID) ([]SessionListRow, error) {
+	return r.q.ListSessions(ctx, userID)
+}
+
+// #4: revoke every live session for the user EXCEPT the one given (the current device).
+func (r *pgRepo) RevokeOtherSessions(ctx context.Context, userID, keepID uuid.UUID) error {
+	return r.q.RevokeOtherSessions(ctx, db.RevokeOtherSessionsParams{UserID: userID, ID: keepID})
 }
 
 // --- table tokens (guest scope) ---

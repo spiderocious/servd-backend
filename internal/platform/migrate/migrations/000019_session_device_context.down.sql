@@ -1,0 +1,3 @@
+ALTER TABLE sessions
+    DROP COLUMN IF EXISTS location,
+    DROP COLUMN IF EXISTS ip;

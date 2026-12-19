@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"servd/backend/internal/platform/auth"
+	"servd/backend/internal/platform/geoip"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
 	"servd/backend/internal/platform/providers"
@@ -24,6 +25,12 @@ type Deps struct {
 	Providers providerResolver    // *providers.Registry
 	Currency  string              // platform default currency for new businesses
 	Log       *slog.Logger
+	// TrustedProxyCount is how many reverse-proxy hops sit in front of the app, so the login path can
+	// resolve the real client IP (owner gap d) with the same spoof-resistant rule as the rate limiter.
+	TrustedProxyCount int
+	// GeoIP resolves a login IP to a location for the signed-in-devices list. Optional; nil ⇒ no-op
+	// (locations stay null). Never blocks login.
+	GeoIP geoip.Resolver
 }
 
 // Module is the assembled identity feature. Built once at startup. It exposes Service (the
@@ -44,10 +51,13 @@ func New(d Deps) *Module {
 	if d.Currency != "" {
 		opts = append(opts, WithCurrency(d.Currency))
 	}
+	if d.GeoIP != nil {
+		opts = append(opts, WithGeoIP(d.GeoIP))
+	}
 	svc := NewService(repo, d.Issuer, d.OTP, d.Providers, opts...)
 	return &Module{
 		Service:    svc,
-		controller: newController(svc, d.RU),
+		controller: newController(svc, d.RU, d.TrustedProxyCount),
 		repo:       repo,
 		ru:         d.RU,
 		issuer:     d.Issuer,
@@ -96,6 +106,25 @@ func (m *Module) Register(r *gin.RouterGroup, publicMW ...gin.HandlerFunc) {
 		sec.GET("/me", m.controller.me)
 		sec.POST("/pin", m.controller.setPIN)
 		sec.POST("/pin/verify", m.controller.verifyPIN)
+	}
+
+	// Account security — the signed-in user managing their OWN account (#1 password, #2 2FA, #4
+	// sessions). Authenticated self-service: every handler reads the user + sid from the token, so a
+	// plain Authenticator() gate is the whole authz (no per-user permission — you can always manage
+	// yourself). Mounted under /owner/account to match the owner Settings → Security screen, though
+	// the actions are user-level (a staff member could use the same surface if the UI exposed it).
+	acct := r.Group("/owner/account")
+	acct.Use(m.Authenticator())
+	{
+		acct.POST("/password", m.controller.changePassword)
+		acct.GET("/2fa", m.controller.twoFactorStatus)
+		acct.POST("/2fa/totp/enrol", m.controller.enrolTotp)
+		acct.POST("/2fa/totp/verify", m.controller.verifyTotp)
+		acct.POST("/2fa/totp/disable", m.controller.disableTotp)
+		acct.POST("/2fa/backup-codes", m.controller.regenerateBackupCodes)
+		acct.GET("/sessions", m.controller.listSessions)
+		acct.DELETE("/sessions/:sessionId", m.controller.revokeSession)
+		acct.POST("/sessions/revoke-others", m.controller.revokeOtherSessions)
 	}
 
 	// owner-only: roles + the permission catalogue (RFC §5e).

@@ -89,11 +89,36 @@ type TxRepository interface {
 	// available-debit lines), read under the payment lock.
 	SumRefundedMinor(ctx context.Context, paymentID uuid.UUID) (int64, error)
 	CreatePayment(ctx context.Context, p db.CreatePaymentParams) (db.Payment, error)
-	MarkSuccessful(ctx context.Context, id uuid.UUID, providerRef *string, feeMinor int64) (db.Payment, bool, error)
+	MarkSuccessful(ctx context.Context, id uuid.UUID, providerRef *string, feeMinor int64, auth *providers.PaymentAuthDetail) (db.Payment, bool, error) // auth: #18 method detail, nil when none reported
 	MarkFailed(ctx context.Context, id uuid.UUID) (db.Payment, bool, error)
 	SetRefundStatus(ctx context.Context, businessID, id uuid.UUID, status string) error
 	SetOrderPaymentState(ctx context.Context, businessID, orderID uuid.UUID, state string) error
+	// #19: the order lines behind a payment (for per-item refund attribution) + the writer for one
+	// apportioned refund line.
+	ListOrderLinesForPayment(ctx context.Context, paymentID uuid.UUID) ([]RefundableLine, error)
+	InsertRefundLine(ctx context.Context, in RefundLineWrite) error
 	Enqueue(ctx context.Context, kind string, businessID, branchID *uuid.UUID, payload any) error
+}
+
+// RefundableLine is one order line a refund can be apportioned onto (#19).
+type RefundableLine struct {
+	OrderLineID    uuid.UUID
+	ItemID         uuid.UUID
+	ItemName       string
+	Qty            int32
+	LineTotalMinor int64
+}
+
+// RefundLineWrite is one apportioned refund line to persist (#19).
+type RefundLineWrite struct {
+	RefundID    uuid.UUID
+	PaymentID   uuid.UUID
+	OrderID     *uuid.UUID
+	OrderLineID uuid.UUID
+	ItemID      uuid.UUID
+	ItemName    string
+	Qty         int32
+	AmountMinor int64
 }
 
 // Provider gives the active PaymentProvider (global selection) at call time.

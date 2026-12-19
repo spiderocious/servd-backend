@@ -129,6 +129,14 @@ type bachsCheckoutResp struct {
 	Amount      string `json:"amount"`    // decimal string (present on retrieve)
 	Currency    string `json:"currency"`  // ISO code (present on retrieve)
 	Reference   string `json:"reference"` // our order reference
+	// #18 method detail on a completed checkout. [VERIFY exact field names vs a real retrieve payload;
+	// unknown shape ⇒ Auth stays nil (no fabrication).]
+	PaymentMethod struct {
+		Brand string `json:"brand"`
+		Last4 string `json:"last4"`
+		Bank  string `json:"bank_name"`
+		USSD  string `json:"ussd_code"`
+	} `json:"payment_method"`
 }
 
 func (b *bachs) CreateCharge(ctx context.Context, req ChargeReq) (ChargeResult, error) {
@@ -184,6 +192,9 @@ func (b *bachs) VerifyCharge(ctx context.Context, ref string) (ChargeResult, err
 		if m, err := decimalStringToMinor(out.Amount, cur); err == nil {
 			res.Amount = m
 		}
+	}
+	if d := (PaymentAuthDetail{CardBrand: strings.ToLower(out.PaymentMethod.Brand), CardLast4: out.PaymentMethod.Last4, BankName: out.PaymentMethod.Bank, UssdCode: out.PaymentMethod.USSD}); d != (PaymentAuthDetail{}) {
+		res.Auth = &d // #18
 	}
 	return res, nil
 }
@@ -283,6 +294,15 @@ func (b *bachs) VerifyWebhook(ctx context.Context, raw []byte, headers map[strin
 			Status     string `json:"status"`
 			Amount     string `json:"amount"`
 			Currency   string `json:"currency"`
+			// #18 method detail. [VERIFY: Bachs's exact field names for masked card / bank on a
+			// completed checkout — the common shape; confirm against a real payload. Unknown shape ⇒
+			// Auth stays nil, no fabrication.]
+			PaymentMethod struct {
+				Brand string `json:"brand"`
+				Last4 string `json:"last4"`
+				Bank  string `json:"bank_name"`
+				USSD  string `json:"ussd_code"`
+			} `json:"payment_method"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil {
@@ -298,13 +318,17 @@ func (b *bachs) VerifyWebhook(ctx context.Context, raw []byte, headers map[strin
 			amt = m
 		}
 	}
-	return WebhookEvent{
+	ev := WebhookEvent{
 		Kind:       mapBachsEvent(body.Type),
 		Reference:  refOr(body.Data.Reference, body.Data.CheckoutID),
 		ProviderID: refOr(body.Data.CheckoutID, body.Data.ChargeID),
 		Amount:     amt,
 		Verified:   true,
-	}, nil
+	}
+	if d := (PaymentAuthDetail{CardBrand: strings.ToLower(body.Data.PaymentMethod.Brand), CardLast4: body.Data.PaymentMethod.Last4, BankName: body.Data.PaymentMethod.Bank, UssdCode: body.Data.PaymentMethod.USSD}); d != (PaymentAuthDetail{}) {
+		ev.Auth = &d
+	}
+	return ev, nil
 }
 
 // mapBachsEvent maps Bachs event types onto our generic kinds. checkout.completed / collection.succeeded

@@ -40,6 +40,19 @@ func (r *pgRepo) UpdateProfile(ctx context.Context, id uuid.UUID, name string, t
 	})
 }
 
+// SoftDelete marks the business 'deleted' (owner gap c). Returns rows affected: 0 means it was
+// already deleted. No purge.
+func (r *pgRepo) SoftDelete(ctx context.Context, id uuid.UUID, reason *string) (int64, error) {
+	return r.q.SoftDeleteBusiness(ctx, db.SoftDeleteBusinessParams{ID: id, Reason: reason})
+}
+
+// RevokeBusinessSessions revokes every live refresh session of the business so a soft-delete bites
+// immediately (the owner can't keep minting access tokens through the refresh window). Reuses the
+// same query admin suspend uses.
+func (r *pgRepo) RevokeBusinessSessions(ctx context.Context, id uuid.UUID) error {
+	return r.q.RevokeBusinessSessions(ctx, id)
+}
+
 // --- branches ---
 
 func (r *pgRepo) ListBranches(ctx context.Context, businessID uuid.UUID) ([]BranchRow, error) {
@@ -118,4 +131,32 @@ func (r *pgRepo) GetSettings(ctx context.Context, businessID uuid.UUID) (Setting
 
 func (r *pgRepo) UpsertSettings(ctx context.Context, businessID uuid.UUID, settingsJSON string) (SettingsRow, error) {
 	return r.q.UpsertBusinessSettings(ctx, db.UpsertBusinessSettingsParams{BusinessID: businessID, Settings: settingsJSON})
+}
+
+// --- onboarding (#28) ---
+
+// GetOnboarding returns the dismissed flag; ok=false when no row exists yet (⇒ not dismissed).
+func (r *pgRepo) GetOnboarding(ctx context.Context, businessID uuid.UUID) (OnboardingRow, bool, error) {
+	row, err := r.q.GetOnboarding(ctx, businessID)
+	if isNoRows(err) {
+		return OnboardingRow{}, false, nil
+	}
+	return row, err == nil, err
+}
+
+// DismissOnboarding marks the setup card dismissed (upsert, lazy-creates the row).
+func (r *pgRepo) DismissOnboarding(ctx context.Context, businessID uuid.UUID) (OnboardingRow, error) {
+	return r.q.DismissOnboarding(ctx, businessID)
+}
+
+// SetupCounts returns the live counts that derive the menu/tables/staff step completion.
+func (r *pgRepo) SetupCounts(ctx context.Context, businessID uuid.UUID) (menuGroups, tables, staff int64, err error) {
+	if menuGroups, err = r.q.CountMenuGroups(ctx, businessID); err != nil {
+		return
+	}
+	if tables, err = r.q.CountTables(ctx, businessID); err != nil {
+		return
+	}
+	staff, err = r.q.CountStaff(ctx, businessID)
+	return
 }

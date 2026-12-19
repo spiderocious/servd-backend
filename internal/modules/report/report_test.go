@@ -22,10 +22,15 @@ type fakeRepo struct {
 	firstFrom   *time.Time
 	sales       []db.ReportSalesByDayRow
 	pays        []db.ReportPaymentsByMethodRow
+	payItems    []db.ReportPaymentItemsRow
+	gotStatus   *string
+	gotLimit    int32
 	calls       db.ReportWaiterCallsRow
 	items       []db.ReportSalesByItemRow
 	byWaiter    []db.ReportWaiterCallsByWaiterRow
 	byReason    []db.ReportWaiterCallsByReasonRow
+	refundTotal int64                          // #19
+	refundItems []db.ReportRefundsByItemRow    // #19
 	err         error
 	gotBranch   *uuid.UUID
 }
@@ -50,6 +55,10 @@ func (f *fakeRepo) SalesByDay(_ context.Context, _ uuid.UUID, _ *uuid.UUID, _ Ra
 func (f *fakeRepo) PaymentsByMethod(_ context.Context, _ uuid.UUID, _ Range) ([]db.ReportPaymentsByMethodRow, error) {
 	return f.pays, f.err
 }
+func (f *fakeRepo) PaymentItems(_ context.Context, _ uuid.UUID, _ Range, status *string, limit int32) ([]db.ReportPaymentItemsRow, error) {
+	f.gotStatus, f.gotLimit = status, limit
+	return f.payItems, f.err
+}
 func (f *fakeRepo) WaiterCalls(_ context.Context, _ uuid.UUID, _ *uuid.UUID, _ Range) (db.ReportWaiterCallsRow, error) {
 	return f.calls, f.err
 }
@@ -61,6 +70,12 @@ func (f *fakeRepo) WaiterCallsByWaiter(_ context.Context, _ uuid.UUID, _ *uuid.U
 }
 func (f *fakeRepo) WaiterCallsByReason(_ context.Context, _ uuid.UUID, _ *uuid.UUID, _ Range) ([]db.ReportWaiterCallsByReasonRow, error) {
 	return f.byReason, f.err
+}
+func (f *fakeRepo) RefundsTotal(_ context.Context, _ uuid.UUID, _ *uuid.UUID, _ Range) (int64, error) {
+	return f.refundTotal, f.err
+}
+func (f *fakeRepo) RefundsByItem(_ context.Context, _ uuid.UUID, _ *uuid.UUID, _ Range) ([]db.ReportRefundsByItemRow, error) {
+	return f.refundItems, f.err
 }
 
 func okRange() Range {
@@ -219,6 +234,70 @@ func TestSalesByItem_TopLowestAndCap(t *testing.T) {
 	}
 }
 
+// #17: each item-sales row carries the item's current category (id + name); a deleted item (no
+// current category row) reads null for both.
+func TestSalesByItem_CarriesCategory(t *testing.T) {
+	catID := uuid.New()
+	repo := &fakeRepo{items: []db.ReportSalesByItemRow{
+		{ItemID: uuid.New(), ItemName: "Jollof", CategoryID: pgUUID(catID), CategoryName: strptr("Mains"), Qty: 40, Orders: 30, GrossMinor: 400000},
+		{ItemID: uuid.New(), ItemName: "Deleted dish", Qty: 5, Orders: 5, GrossMinor: 5000}, // category null
+	}}
+	s := NewService(repo, "NGN")
+	r := s.SalesByItem(context.Background(), uuid.New(), nil, okRange(), 0)
+	if !r.IsOk() {
+		t.Fatalf("want OK, got %v", codeOf(r))
+	}
+	items := r.Value().Items
+	if items[0].CategoryID == nil || *items[0].CategoryID != catID.String() {
+		t.Fatalf("Jollof categoryId should map through, got %+v", items[0].CategoryID)
+	}
+	if items[0].CategoryName == nil || *items[0].CategoryName != "Mains" {
+		t.Fatalf("Jollof categoryName should be Mains, got %+v", items[0].CategoryName)
+	}
+	if items[1].CategoryID != nil || items[1].CategoryName != nil {
+		t.Fatalf("deleted item should have null category, got id=%+v name=%+v", items[1].CategoryID, items[1].CategoryName)
+	}
+}
+
+// #19: the sales report folds per-item refunds onto each row (net = gross − refund) and the summary
+// carries a top-level Refunds + Net (paidGross − refunds).
+func TestSalesByItem_FoldsRefunds(t *testing.T) {
+	jollof := uuid.New()
+	repo := &fakeRepo{
+		items: []db.ReportSalesByItemRow{
+			{ItemID: jollof, ItemName: "Jollof", Qty: 10, Orders: 8, GrossMinor: 1000000},
+			{ItemID: uuid.New(), ItemName: "Water", Qty: 5, Orders: 5, GrossMinor: 50000}, // no refunds
+		},
+		refundItems: []db.ReportRefundsByItemRow{
+			{ItemID: jollof, RefundedMinor: 300000, RefundedQty: 3},
+		},
+	}
+	v := NewService(repo, "NGN").SalesByItem(context.Background(), uuid.New(), nil, okRange(), 0).Value()
+	if v.Items[0].Refund.Amount() != 300000 || v.Items[0].RefundedQty != 3 {
+		t.Fatalf("Jollof refund mismapped: %+v", v.Items[0])
+	}
+	if v.Items[0].Net.Amount() != 700000 { // 1000000 − 300000
+		t.Fatalf("Jollof net should be 700000, got %d", v.Items[0].Net.Amount())
+	}
+	if v.Items[1].Refund.Amount() != 0 || v.Items[1].Net.Amount() != 50000 {
+		t.Fatalf("Water (no refund) net should equal gross: %+v", v.Items[1])
+	}
+}
+
+func TestSummary_CarriesRefundsAndNet(t *testing.T) {
+	repo := &fakeRepo{
+		summary:     db.ReportOrderSummaryRow{Orders: 10, PaidGrossMinor: 1000000, GrossMinor: 1000000},
+		refundTotal: 250000,
+	}
+	v := NewService(repo, "NGN").Summary(context.Background(), uuid.New(), nil, okRange()).Value()
+	if v.Refunds.Amount() != 250000 {
+		t.Fatalf("summary refunds should be 250000, got %d", v.Refunds.Amount())
+	}
+	if v.Net.Amount() != 750000 { // paidGross 1000000 − refunds 250000
+		t.Fatalf("summary net should be 750000, got %d", v.Net.Amount())
+	}
+}
+
 func TestSalesByItem_Empty_NonNilSlice(t *testing.T) {
 	s := NewService(&fakeRepo{}, "NGN")
 	r := s.SalesByItem(context.Background(), uuid.New(), nil, okRange(), 0)
@@ -238,7 +317,10 @@ func TestWaiterCallsBreakdown_WaiterAndReason(t *testing.T) {
 	rid := uuid.New()
 	repo := &fakeRepo{
 		byWaiter: []db.ReportWaiterCallsByWaiterRow{
-			{WaiterID: pgUUID(wid), WaiterName: "Ada", Calls: 12, Completed: 11, AvgResponseSeconds: 55.0},
+			{WaiterID: pgUUID(wid), WaiterName: "Ada", Calls: 12, Completed: 11, AvgResponseSeconds: 55.0,
+				FastestResponseSeconds: 12.0, TopAreaName: "Terrace", TopTableLabel: "T4"}, // #21
+			{WaiterID: pgUUID(uuid.New()), WaiterName: "Bimpe", Calls: 3, Completed: 3, AvgResponseSeconds: 40.0,
+				FastestResponseSeconds: 20.0, TopAreaName: "", TopTableLabel: ""}, // #21 no area/table → null
 		},
 		byReason: []db.ReportWaiterCallsByReasonRow{
 			{ReasonID: pgUUID(rid), ReasonLabel: "Need cutlery", Calls: 7, Completed: 7},
@@ -251,8 +333,19 @@ func TestWaiterCallsBreakdown_WaiterAndReason(t *testing.T) {
 		t.Fatalf("want breakdown OK, got ok=%v code=%v", r.IsOk(), codeOf(r))
 	}
 	v := r.Value()
-	if len(v.ByWaiter) != 1 || v.ByWaiter[0].Name != "Ada" || v.ByWaiter[0].WaiterID != wid.String() {
+	if len(v.ByWaiter) != 2 || v.ByWaiter[0].Name != "Ada" || v.ByWaiter[0].WaiterID != wid.String() {
 		t.Fatalf("waiter row mismapped: %+v", v.ByWaiter)
+	}
+	// #21: fastest + top area + top table map through; blank area/table → null.
+	ada := v.ByWaiter[0]
+	if ada.FastestResponseSecs != 12.0 {
+		t.Fatalf("fastest should be 12, got %v", ada.FastestResponseSecs)
+	}
+	if ada.TopAreaName == nil || *ada.TopAreaName != "Terrace" || ada.TopTable == nil || *ada.TopTable != "T4" {
+		t.Fatalf("Ada top area/table mismapped: area=%v table=%v", ada.TopAreaName, ada.TopTable)
+	}
+	if bimpe := v.ByWaiter[1]; bimpe.TopAreaName != nil || bimpe.TopTable != nil {
+		t.Fatalf("blank area/table should be null, got area=%v table=%v", bimpe.TopAreaName, bimpe.TopTable)
 	}
 	if len(v.ByReason) != 2 {
 		t.Fatalf("want 2 reason rows, got %d", len(v.ByReason))
@@ -296,3 +389,159 @@ func TestSummaryCompare_DeltasAndZeroBase(t *testing.T) {
 }
 
 func pgUUID(id uuid.UUID) pgtype.UUID { return pgtype.UUID{Bytes: id, Valid: true} }
+func strptr(s string) *string         { return &s }
+
+// --- #18 itemized payments ---
+
+func TestPaymentItems_BadRange(t *testing.T) {
+	s := NewService(&fakeRepo{}, "NGN")
+	inverted := Range{From: time.Now(), To: time.Now().Add(-time.Hour)}
+	r := s.PaymentItems(context.Background(), uuid.New(), inverted, "", 0)
+	if r.IsOk() || codeOf(r) != CodeBadRange.Identity {
+		t.Fatalf("want bad-range, got ok=%v code=%v", r.IsOk(), codeOf(r))
+	}
+}
+
+func TestPaymentItems_UnknownStatusRejected(t *testing.T) {
+	s := NewService(&fakeRepo{}, "NGN")
+	r := s.PaymentItems(context.Background(), uuid.New(), okRange(), "bogus", 0)
+	if r.IsOk() || codeOf(r) != CodeBadRange.Identity {
+		t.Fatalf("unknown status must be rejected, got ok=%v code=%v", r.IsOk(), codeOf(r))
+	}
+}
+
+func TestPaymentItems_DefaultsAndClampLimit(t *testing.T) {
+	repo := &fakeRepo{}
+	s := NewService(repo, "NGN")
+
+	// no limit → default 100, no status filter
+	s.PaymentItems(context.Background(), uuid.New(), okRange(), "", 0)
+	if repo.gotLimit != paymentItemsDefaultLimit {
+		t.Fatalf("want default limit %d, got %d", paymentItemsDefaultLimit, repo.gotLimit)
+	}
+	if repo.gotStatus != nil {
+		t.Fatalf("empty status must pass nil, got %v", *repo.gotStatus)
+	}
+
+	// over-max → clamped
+	s.PaymentItems(context.Background(), uuid.New(), okRange(), "successful", 99999)
+	if repo.gotLimit != paymentItemsMaxLimit {
+		t.Fatalf("want clamped limit %d, got %d", paymentItemsMaxLimit, repo.gotLimit)
+	}
+	if repo.gotStatus == nil || *repo.gotStatus != "successful" {
+		t.Fatalf("status filter must pass through, got %v", repo.gotStatus)
+	}
+}
+
+func TestPaymentItems_MapsRowsAndDerivesLabel(t *testing.T) {
+	orderID := uuid.New()
+	oref := "SV-ORD-ABC123"
+	bank := "BANK_TRANSFER"
+	paid := time.Now()
+	repo := &fakeRepo{payItems: []db.ReportPaymentItemsRow{
+		{
+			ID: uuid.New(), Ref: "SV-PAY-1", OrderID: pgUUID(orderID), OrderRef: &oref,
+			Method: "transfer", Channel: &bank, Provider: "paystack",
+			AmountMinor: 500000, FeeMinor: 15000, Currency: "NGN", Status: "successful",
+			CreatedAt: time.Now(), PaidAt: &paid,
+		},
+		{
+			ID: uuid.New(), Ref: "SV-PAY-2", Method: "cash", Provider: "mock",
+			AmountMinor: 200000, Currency: "NGN", Status: "successful", CreatedAt: time.Now(),
+		},
+	}}
+	r := NewService(repo, "NGN").PaymentItems(context.Background(), uuid.New(), okRange(), "", 50)
+	if !r.IsOk() || codeOf(r) != CodePaymentItems.Identity {
+		t.Fatalf("want ok payment-items, got ok=%v code=%v", r.IsOk(), codeOf(r))
+	}
+	rows := r.Value()
+	if len(rows) != 2 {
+		t.Fatalf("want 2 rows, got %d", len(rows))
+	}
+	// transfer + BANK_TRANSFER channel → "Bank transfer · BANK_TRANSFER"; order linked
+	if rows[0].MethodLabel != "Bank transfer · BANK_TRANSFER" {
+		t.Fatalf("derived label wrong: %q", rows[0].MethodLabel)
+	}
+	if rows[0].OrderID == nil || *rows[0].OrderID != orderID.String() || rows[0].OrderRef == nil || *rows[0].OrderRef != oref {
+		t.Fatalf("order linkage wrong: %+v", rows[0])
+	}
+	if rows[0].Amount.Amount() != 500000 || rows[0].Fee.Amount() != 15000 {
+		t.Fatalf("money mapping wrong: %d", rows[0].Amount.Amount())
+	}
+	if rows[0].PaidAt == nil {
+		t.Fatal("paidAt should map when set")
+	}
+	// cash, no channel, no order → plain "Cash", null order fields
+	if rows[1].MethodLabel != "Cash" || rows[1].OrderID != nil || rows[1].OrderRef != nil || rows[1].PaidAt != nil {
+		t.Fatalf("cash row mapping wrong: %+v", rows[1])
+	}
+}
+
+// #18: when the provider reported masked method detail, methodLabel weaves it in (card brand+last-4,
+// sending bank, USSD code); with none, it falls back to method + channel without fabricating.
+func TestPaymentItems_RichMethodLabel(t *testing.T) {
+	brand, last4, bank, ussd := "visa", "4417", "GTBank", "*737#"
+	cardCh, bankCh, ussdCh := "CARD", "BANK_TRANSFER", "USSD"
+	repo := &fakeRepo{payItems: []db.ReportPaymentItemsRow{
+		{ID: uuid.New(), Ref: "SV-PAY-C", Method: "card", Channel: &cardCh, Provider: "paystack",
+			CardBrand: &brand, CardLast4: &last4, AmountMinor: 500000, Currency: "NGN", Status: "successful", CreatedAt: time.Now()},
+		{ID: uuid.New(), Ref: "SV-PAY-B", Method: "transfer", Channel: &bankCh, Provider: "paystack",
+			BankName: &bank, AmountMinor: 500000, Currency: "NGN", Status: "successful", CreatedAt: time.Now()},
+		{ID: uuid.New(), Ref: "SV-PAY-U", Method: "ussd", Channel: &ussdCh, Provider: "paystack",
+			UssdCode: &ussd, AmountMinor: 500000, Currency: "NGN", Status: "successful", CreatedAt: time.Now()},
+		{ID: uuid.New(), Ref: "SV-PAY-CPLAIN", Method: "card", Channel: &cardCh, Provider: "paystack",
+			AmountMinor: 500000, Currency: "NGN", Status: "successful", CreatedAt: time.Now()}, // no last-4 → no fabrication
+	}}
+	rows := NewService(repo, "NGN").PaymentItems(context.Background(), uuid.New(), okRange(), "", 50).Value()
+	// last row: card with a "CARD" channel (== method, case-insensitive) and no last-4 → plain "Card".
+	want := []string{"Visa •• 4417", "Bank transfer · GTBank", "USSD · *737#", "Card"}
+	for i, w := range want {
+		if rows[i].MethodLabel != w {
+			t.Fatalf("row %d label = %q, want %q", i, rows[i].MethodLabel, w)
+		}
+	}
+}
+
+// #20: the CSV export builders render the same report data as rows — money as major-unit decimals
+// with a currency column, nullable category/order as an empty cell — in a stable column order.
+func TestSalesItemsCSV_Rows(t *testing.T) {
+	cat := "Mains"
+	v := ItemSalesView{Items: []ItemSales{
+		{Name: "Jollof", CategoryName: &cat, Qty: 3, Orders: 2, Gross: money.New(450000, money.NGN)},
+		{Name: "Retired", CategoryName: nil, Qty: 1, Orders: 1, Gross: money.New(150000, money.NGN)},
+	}}
+	header, rows := salesItemsCSV(v)
+	if len(header) != 8 || header[0] != "Item" || header[4] != "Gross" || header[5] != "Refund" || header[7] != "Currency" {
+		t.Fatalf("header wrong: %v", header)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("want 2 rows, got %d", len(rows))
+	}
+	// NGN has 2 decimals → 450000 minor = 4500 major. Currency is now the last column (index 7).
+	if rows[0][1] != "Mains" || rows[0][4] != "4500" || rows[0][7] != "NGN" {
+		t.Fatalf("jollof row wrong: %v", rows[0])
+	}
+	if rows[1][1] != "" { // null category → empty cell
+		t.Fatalf("null category should be empty, got %q", rows[1][1])
+	}
+}
+
+func TestPaymentItemsCSV_Rows(t *testing.T) {
+	ordRef := "SV-ORD-1"
+	items := []PaymentItemView{
+		{Ref: "SV-PAY-1", OrderRef: &ordRef, MethodLabel: "Card", Provider: "mock",
+			Amount: money.New(500000, money.NGN), Fee: money.New(7500, money.NGN), Status: "successful", CreatedAt: "2026-12-19T10:00:00Z"},
+		{Ref: "SV-PAY-2", OrderRef: nil, MethodLabel: "Bank transfer", Provider: "mock",
+			Amount: money.New(250000, money.NGN), Fee: money.New(0, money.NGN), Status: "refunded", CreatedAt: "2026-12-19T11:00:00Z"},
+	}
+	header, rows := paymentItemsCSV(items)
+	if len(header) != 9 || header[0] != "Time" || header[8] != "Status" {
+		t.Fatalf("header wrong: %v", header)
+	}
+	if rows[0][1] != "SV-PAY-1" || rows[0][2] != "SV-ORD-1" || rows[0][5] != "5000" || rows[0][7] != "NGN" {
+		t.Fatalf("payment row 0 wrong: %v", rows[0])
+	}
+	if rows[1][2] != "" { // null order → empty cell
+		t.Fatalf("null order should be empty, got %q", rows[1][2])
+	}
+}

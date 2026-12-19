@@ -14,12 +14,23 @@ import (
 // hand the ServiceResult to ResponseUtil. It never contains business logic and never touches a
 // datastore. *gin.Context stops here.
 type controller struct {
-	svc *service
-	ru  *httpx.ResponseUtil
+	svc               *service
+	ru                *httpx.ResponseUtil
+	trustedProxyCount int // for resolving the real client IP of a login (owner gap d)
 }
 
-func newController(svc *service, ru *httpx.ResponseUtil) *controller {
-	return &controller{svc: svc, ru: ru}
+func newController(svc *service, ru *httpx.ResponseUtil, trustedProxyCount int) *controller {
+	return &controller{svc: svc, ru: ru, trustedProxyCount: trustedProxyCount}
+}
+
+// deviceFrom derives the login's device context from the request: a human device label parsed from
+// the User-Agent + the real client IP (spoof-resistant, same rule as the rate limiter). Server-side
+// only — never read from the body. Owner gap d.
+func (ct *controller) deviceFrom(c *gin.Context) DeviceInfo {
+	return DeviceInfo{
+		Label: deviceLabel(c.Request.UserAgent()),
+		IP:    httpx.ClientIP(c, ct.trustedProxyCount),
+	}
 }
 
 // bindJSON decodes the body; a malformed body is SV-REQ-ERR-0001 (client 400), not a 500.
@@ -56,6 +67,7 @@ func (ct *controller) signup(c *gin.Context) {
 		httpx.Result(ct.ru, c, ct.svc.SignupInitiate(c.Request.Context(), in.Email))
 		return
 	}
+	in.Device = ct.deviceFrom(c)
 	httpx.Result(ct.ru, c, ct.svc.Signup(c.Request.Context(), in))
 }
 
@@ -70,6 +82,7 @@ func (ct *controller) login(c *gin.Context) {
 		httpx.Result(ct.ru, c, ct.svc.LoginInitiate(c.Request.Context(), in.Email))
 		return
 	}
+	in.Device = ct.deviceFrom(c)
 	httpx.Result(ct.ru, c, ct.svc.Login(c.Request.Context(), in))
 }
 

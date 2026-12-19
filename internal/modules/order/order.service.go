@@ -38,6 +38,7 @@ type service struct {
 	taxer    Taxer
 	tokens   TokenResolver
 	tables   TableResolver // optional: resolves a table id → branch for the staff order path; may be nil
+	prefs    PrefsReader   // optional: business preferences (#30 auto-accept + target prep); may be nil
 	currency money.Currency
 	log      *slog.Logger
 }
@@ -55,6 +56,25 @@ func NewService(repo Repository, pricer Pricer, taxer Taxer, tokens TokenResolve
 // WithTables wires the table resolver used by the staff order-placement path (composition root).
 // Without it, PlaceStaffOrder returns CodeStaffOrderUnavailable rather than placing blind.
 func (s *service) WithTables(t TableResolver) *service { s.tables = t; return s }
+
+// WithPrefs wires the business-preferences reader (#30). Without it, orders never auto-accept and use
+// the default prep target — placement stays correct, just not preference-driven.
+func (s *service) WithPrefs(p PrefsReader) *service { s.prefs = p; return s }
+
+// placementPrefs resolves auto-accept + the target prep minutes for a business, with safe defaults
+// when no reader is wired or none are set. A prefs read never fails placement: an error/zero target
+// falls back to the default.
+func (s *service) placementPrefs(ctx context.Context, businessID uuid.UUID) (autoAccept bool, prepTarget int32) {
+	prepTarget = defaultPrepTargetMinutes
+	if s.prefs == nil {
+		return false, prepTarget
+	}
+	auto, target := s.prefs.OrderPrefs(ctx, businessID)
+	if target > 0 {
+		prepTarget = int32(target)
+	}
+	return auto, prepTarget
+}
 
 func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
 func failFields[T any](c codes.Code, f map[string]string) httpx.ServiceResult[T] {
@@ -194,16 +214,30 @@ func (s *service) placeInScope(ctx context.Context, scope GuestScope, req PlaceO
 		sessionID = pgtype.UUID{Bytes: sess.ID, Valid: true}
 	}
 
+	// #30 — business preferences drive placement: auto-accept skips the 'incoming' hold (the order +
+	// its ticket start 'preparing' immediately, no 30s wait), and the target prep minutes come from
+	// the owner's "Target prep time" rather than a hardcoded default (also backs the reports card, #16).
+	autoAccept, prepTarget := s.placementPrefs(ctx, scope.BusinessID)
+	orderStatus := StatusIncoming
+	if autoAccept {
+		orderStatus = StatusPreparing
+	}
+
 	ref := newOrderRef()
 	var out OrderView
 	txErr := s.repo.Tx(ctx, func(r Repository) error {
+		var startedAt *time.Time
+		if autoAccept {
+			now := time.Now().UTC()
+			startedAt = &now
+		}
 		order, err := r.CreateOrder(ctx, db.CreateOrderParams{
 			Ref:                ref,
 			BusinessID:         scope.BusinessID,
 			BranchID:           branch,
 			TableID:            pgtype.UUID{Bytes: scope.TableID, Valid: true},
 			SessionID:          sessionID,
-			Status:             StatusIncoming,
+			Status:             orderStatus,
 			Currency:           string(s.currency),
 			SubtotalMinor:      subtotal,
 			DiscountMinor:      0,
@@ -213,11 +247,21 @@ func (s *service) placeInScope(ctx context.Context, scope GuestScope, req PlaceO
 			TaxLines:           taxRes.RawLines,
 			PaymentState:       PayUnpaid,
 			PaymentMode:        ModePayAfter,
-			PrepTargetMinutes:  defaultPrepTargetMinutes,
+			PrepTargetMinutes:  prepTarget,
 			Note:               req.Note,
 		})
 		if err != nil {
 			return err
+		}
+		// Auto-accept: stamp the order's started_at so the kitchen timer + prep metrics run from now.
+		if autoAccept && startedAt != nil {
+			if o2, err := r.SetOrderStatus(ctx, db.SetOrderStatusParams{
+				Status: StatusPreparing, StartedAt: startedAt, ID: order.ID, BusinessID: scope.BusinessID,
+			}); err == nil {
+				order = o2
+			} else {
+				return err
+			}
 		}
 
 		lines := make([]db.OrderLine, 0, len(pending))
@@ -234,6 +278,13 @@ func (s *service) placeInScope(ctx context.Context, scope GuestScope, req PlaceO
 		ticket, err := r.CreateTicket(ctx, order.ID, scope.BusinessID, branch, nil)
 		if err != nil {
 			return err
+		}
+		// Auto-accept: advance the fresh ticket straight to 'preparing' (started), so the kitchen sees
+		// an accepted ticket, not one waiting to be tapped in.
+		if autoAccept {
+			if _, err := r.SetTicketStatus(ctx, scope.BusinessID, ticket.ID, TicketPreparing, true, false); err != nil {
+				return err
+			}
 		}
 		for _, ln := range lines {
 			if err := r.CreateTicketLineState(ctx, ticket.ID, ln.ID); err != nil {

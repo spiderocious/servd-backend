@@ -75,6 +75,8 @@ type Business struct {
 	CacNumber       *string
 	TaxID           *string
 	LogoUrl         *string
+	DeletedAt       *time.Time
+	DeletedReason   *string
 }
 
 type BusinessSetting struct {
@@ -206,6 +208,9 @@ type Invoice struct {
 	PaymentID      pgtype.UUID
 	PdfRef         *string
 	CreatedAt      time.Time
+	PlanCode       *string
+	PlanName       *string
+	Cycle          *string
 }
 
 type Item struct {
@@ -273,6 +278,13 @@ type MenuGroup struct {
 type MenuGroupTable struct {
 	MenuGroupID uuid.UUID
 	TableID     uuid.UUID
+}
+
+type Onboarding struct {
+	BusinessID  uuid.UUID
+	Dismissed   bool
+	DismissedAt *time.Time
+	UpdatedAt   time.Time
 }
 
 type Order struct {
@@ -350,6 +362,10 @@ type Payment struct {
 	HostedUrl      *string
 	CreatedAt      time.Time
 	PaidAt         *time.Time
+	CardBrand      *string
+	CardLast4      *string
+	BankName       *string
+	UssdCode       *string
 }
 
 type Payout struct {
@@ -395,6 +411,19 @@ type Plan struct {
 	CreatedAt time.Time
 }
 
+type RefundLine struct {
+	ID               uuid.UUID
+	RefundID         uuid.UUID
+	PaymentID        uuid.UUID
+	OrderID          pgtype.UUID
+	OrderLineID      uuid.UUID
+	ItemID           uuid.UUID
+	ItemNameSnapshot string
+	Qty              int32
+	AmountMinor      int64
+	CreatedAt        time.Time
+}
+
 type RestaurantType struct {
 	Code      string
 	Label     string
@@ -423,6 +452,8 @@ type Session struct {
 	LastUsedAt  time.Time
 	ExpiresAt   time.Time
 	RevokedAt   *time.Time
+	Ip          *string
+	Location    *string
 }
 
 type Shift struct {
@@ -486,6 +517,7 @@ type Subscription struct {
 	FailedCharges     int32
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+	BillingEmail      *string
 }
 
 type Table struct {
@@ -583,6 +615,12 @@ type User struct {
 	HomeBranchID pgtype.UUID
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+	LastSeenAt   *time.Time
+}
+
+type UserBranch struct {
+	UserID   uuid.UUID
+	BranchID uuid.UUID
 }
 
 type Variation struct {

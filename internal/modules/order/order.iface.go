@@ -79,6 +79,15 @@ type TableResolver interface {
 	ResolveTable(ctx context.Context, businessID, tableID uuid.UUID) (branchID uuid.UUID, ok bool)
 }
 
+// PrefsReader is the one-way seam onto the business module's typed preferences (#30): the order
+// module reads only the two fields that change placement — whether to auto-accept, and the target
+// prep minutes — never the whole settings object, and never imports the business package. The
+// composition root adapts business.Service.Preferences to this. A nil reader (unwired) means "no
+// auto-accept, default prep", so placement degrades safely.
+type PrefsReader interface {
+	OrderPrefs(ctx context.Context, businessID uuid.UUID) (autoAccept bool, targetPrepMinutes int)
+}
+
 // Repository is the Postgres persistence seam for the order domain. Write paths that must be atomic
 // (place an order + its lines + its ticket + the outbox event) run inside Tx; Enqueue is only valid
 // inside Tx so the event is durable exactly when the rows commit.

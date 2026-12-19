@@ -47,8 +47,11 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		g.GET("/summary", m.controller.summary)
 		g.GET("/summary/compare", m.controller.summaryCompare) // FLAG-21: period-over-period deltas
 		g.GET("/sales", m.controller.sales)
-		g.GET("/sales/items", m.controller.salesItems) // FLAG-21: per-item breakdown (?top=N)
+		g.GET("/sales/items", m.controller.salesItems)              // FLAG-21: per-item breakdown (?top=N)
+		g.GET("/sales/items/export", m.controller.salesItemsExport) // #20: CSV export of the per-item sales
 		g.GET("/payments", m.controller.payments)
+		g.GET("/payments/items", m.controller.paymentItems)              // #18: itemized per-payment history
+		g.GET("/payments/items/export", m.controller.paymentItemsExport) // #20: CSV export of the payments history
 		g.GET("/waiter-calls", m.controller.waiterCalls)
 		g.GET("/waiter-calls/breakdown", m.controller.waiterCallsBreakdown) // FLAG-21: by waiter + reason
 	}

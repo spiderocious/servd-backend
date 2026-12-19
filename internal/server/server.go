@@ -35,6 +35,7 @@ import (
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/config"
 	"servd/backend/internal/platform/configstore"
+	"servd/backend/internal/platform/geoip"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/ledger"
 	"servd/backend/internal/platform/metrics"
@@ -145,13 +146,17 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	leadMod.Register(v1, demoLimiter.Middleware())
 
 	identityMod := identity.New(identity.Deps{
-		Pool:      pg.Pool(),
-		RU:        ru,
-		Issuer:    issuer,
-		OTP:       otpStore,
-		Providers: registry,
-		Currency:  cfg.Currency,
-		Log:       log,
+		Pool:              pg.Pool(),
+		RU:                ru,
+		Issuer:            issuer,
+		OTP:               otpStore,
+		Providers:         registry,
+		Currency:          cfg.Currency,
+		Log:               log,
+		TrustedProxyCount: cfg.TrustedProxyCount,
+		// GeoIP left nil ⇒ no-op resolver (session locations stay null until a geo provider is wired).
+		// A real provider is an opt-in enrichment; sign-in never depends on it.
+		GeoIP: geoip.NewNoop(log),
 	})
 	if err := identityMod.Init(ctx); err != nil {
 		return nil, err
@@ -161,11 +166,21 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// Business module: owner-facing profile / branches / areas / devices / settings. It reuses the
 	// identity module's auth middleware and permission gate, and a principal accessor — so it never
 	// imports the identity package (one-directional dependency, RFC §9c).
+	// Audit log (Mongo, 12-month TTL) — a platform read+write seam shared by the owner read model
+	// (business module, owner-scoped) and the admin console. Built here so both can hold it.
+	auditLog := audit.New(mc.Collection(audit.Collection()))
+	if err := auditLog.EnsureIndexes(ctx); err != nil {
+		return nil, err
+	}
+
 	businessMod := business.New(business.Deps{
 		Pool:          pg.Pool(),
 		RU:            ru,
 		Auth:          identityMod.Authenticator(),
 		RequireManage: identityMod.RequirePerm(auth.PermManageBranches),
+		RequireOwner:  identityMod.RequireOwner(),
+		RequireViewReports: identityMod.RequirePerm(auth.PermViewReports),
+		Audit:         auditLog,
 		Principal: func(c *gin.Context) (string, string, bool) {
 			p, ok := identity.CurrentPrincipal(c)
 			if !ok {
@@ -287,6 +302,9 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	if err := orderMod.Init(ctx); err != nil {
 		return nil, err
 	}
+	// #30 — wire the owner's typed preferences into placement (auto-accept + target prep). businessMod
+	// is already built above, so this is a straight post-construction wire.
+	orderMod.WirePrefs(orderPrefs{svc: businessMod.Service})
 	orderMod.Register(v1)
 	s.orderSvc = orderMod.Service
 
@@ -493,11 +511,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// Admin console (RFC §7): a SEPARATE audience (aud:admin) with its own OTP login, permission
 	// namespace, and operator table. It reuses the shared Issuer, OTP store, email provider, provider
 	// registry, config store, and the payment/payout domain services through narrow seams — admin
-	// NEVER posts to the ledger directly. The audit log (Mongo, 12-month TTL) records every mutation.
-	auditLog := audit.New(mc.Collection(audit.Collection()))
-	if err := auditLog.EnsureIndexes(ctx); err != nil {
-		return nil, err
-	}
+	// NEVER posts to the ledger directly. It shares the audit log built above.
 	adminLoginLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
 		Max:               cfg.RateLimitMax,
 		Window:            cfg.RateLimitWindow,
@@ -695,6 +709,16 @@ func (b businessInfo) NameAndCurrency(ctx context.Context, businessID uuid.UUID)
 	return v.Name, v.Currency, true
 }
 
+// GuestPrefs adapts business.Service.Preferences to menu.BusinessInfo (#30), exposing the guest-facing
+// flags to the guest menu builder. A read error ⇒ ok=false, so the menu falls back to its defaults.
+func (b businessInfo) GuestPrefs(ctx context.Context, businessID uuid.UUID) (bool, bool, bool, int, bool, bool) {
+	p, err := b.svc.Preferences(ctx, businessID)
+	if err != nil {
+		return true, true, true, 10, false, false
+	}
+	return p.ShowPrepTimes, p.ShowSoldOut, p.TipsEnabled, p.DefaultTipPercent, p.ShowPricesWithTaxIncluded, true
+}
+
 // --- order module seam adapters (one-way deps, defined here at the composition root) ---
 
 // orderPricer adapts menu.Service.PriceLine to order.Pricer. The order module prices + snapshots
@@ -835,6 +859,19 @@ func (o orderTables) ResolveTable(ctx context.Context, businessID, tableID uuid.
 		return uuid.Nil, false
 	}
 	return branchID, true
+}
+
+// orderPrefs adapts business.Service.Preferences to order.PrefsReader (#30), handing the order module
+// only the two placement-relevant fields. A read error degrades to "no auto-accept, default prep" so
+// placement never fails on a settings hiccup. One-way seam; order never imports business.
+type orderPrefs struct{ svc business.Service }
+
+func (o orderPrefs) OrderPrefs(ctx context.Context, businessID uuid.UUID) (bool, int) {
+	p, err := o.svc.Preferences(ctx, businessID)
+	if err != nil {
+		return false, 0
+	}
+	return p.AutoAccept, p.TargetPrepMinutes
 }
 
 // mongoRawCapture stores a provider's raw webhook body to Mongo before processing (RFC §6f.ii).

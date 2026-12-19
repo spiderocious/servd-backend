@@ -33,6 +33,9 @@ var (
 	// variation/side set lists (#22): the owner Add-ons/Variations tab + the dish editor's set picker.
 	CodeVariationSets = codes.New("SV-MENU-OK-0017", "menu.variation_sets", codes.SevOK, http.StatusOK)
 	CodeSideSets      = codes.New("SV-MENU-OK-0018", "menu.side_sets", codes.SevOK, http.StatusOK)
+	// CodeCategoryUpdated (#23): rename / hide / reorder an existing category (PATCH, 200 — distinct
+	// from the 201 create).
+	CodeCategoryUpdated = codes.New("SV-MENU-OK-0019", "menu.category_updated", codes.SevOK, http.StatusOK)
 
 	// failures
 	CodeValidation   = codes.New("SV-MENU-ERR-0001", "menu.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
@@ -41,6 +44,7 @@ var (
 	CodeNoLiveMenu   = codes.New("SV-MENU-ERR-0004", "menu.no_live_menu", codes.SevNotFound, http.StatusNotFound)
 	CodeBadToken     = codes.New("SV-MENU-ERR-0005", "menu.bad_token", codes.SevForbidden, http.StatusForbidden)
 	CodePersist      = codes.New("SV-MENU-ERR-0006", "menu.persist", codes.SevServerFault, http.StatusInternalServerError)
+	CodeCategoryNotFound = codes.New("SV-MENU-ERR-0007", "menu.category_not_found", codes.SevNotFound, http.StatusNotFound) // #23 update a missing/foreign category
 )
 
 func init() {
@@ -51,6 +55,8 @@ func init() {
 		"menu.group_updated":    "Menu updated.",
 		"menu.group_removed":    "Menu removed.",
 		"menu.category_saved":   "Category saved.",
+		"menu.category_updated": "Category updated.",
+		"menu.category_not_found": "We couldn't find that category.",
 		"menu.items":            "OK",
 		"menu.categories":       "OK",
 		"menu.item_saved":       "Item saved.",
@@ -77,7 +83,8 @@ func init() {
 func requiredMessageKeys() []string {
 	return []string{
 		"menu.guest_menu", "menu.groups", "menu.group_saved", "menu.group_updated", "menu.group_removed",
-		"menu.category_saved", "menu.categories", "menu.items", "menu.item_saved", "menu.item_updated", "menu.item_removed",
+		"menu.category_saved", "menu.category_updated", "menu.category_not_found",
+		"menu.categories", "menu.items", "menu.item_saved", "menu.item_updated", "menu.item_removed",
 		"menu.kitchen_board", "menu.kitchen_items", "menu.variation_sets", "menu.side_sets",
 		"menu.availability_set", "menu.addon_saved", "menu.group_detail",
 		"menu.validation", "menu.group_not_found", "menu.item_not_found", "menu.no_live_menu",

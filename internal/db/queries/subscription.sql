@@ -105,10 +105,17 @@ LIMIT sqlc.arg(lim);
 
 -- name: CreateInvoice :one
 INSERT INTO invoices (subscription_id, business_id, amount_minor, currency, period_start,
-                      period_end, status, payment_id)
+                      period_end, status, payment_id, plan_code, plan_name, cycle)
 VALUES (sqlc.arg(subscription_id), sqlc.arg(business_id), sqlc.arg(amount_minor),
         sqlc.arg(currency), sqlc.arg(period_start), sqlc.arg(period_end), sqlc.arg(status),
-        sqlc.narg(payment_id))
+        sqlc.narg(payment_id), sqlc.narg(plan_code), sqlc.narg(plan_name), sqlc.narg(cycle))
+RETURNING *;
+
+-- name: UpdateBillingEmail :one
+-- #12: set/clear the billing contact email on a business's subscription. Blank clears it (NULL ⇒
+-- falls back to the owner's account email when invoices are sent).
+UPDATE subscriptions SET billing_email = sqlc.narg(billing_email), updated_at = now()
+WHERE business_id = sqlc.arg(business_id)
 RETURNING *;
 
 -- name: GetInvoice :one

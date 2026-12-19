@@ -96,16 +96,27 @@ func (p *payshiga) VerifyCharge(ctx context.Context, ref string) (ChargeResult, 
 			Status    string `json:"status"`
 			Reference string `json:"reference"`
 			AuthRef   string `json:"cardAuthReference"` // VERIFY field name for the card-auth
+			// #18 method detail. [VERIFY the exact field names against a real verify payload; unknown
+			// shape ⇒ Auth stays nil (no fabrication).]
+			Card struct {
+				Last4 string `json:"last4"`
+				Brand string `json:"brand"`
+			} `json:"card"`
+			Bank string `json:"bankName"`
 		} `json:"data"`
 	}
 	if err := p.http.do(ctx, "GET", "/transactions/"+ref, nil, &out); err != nil {
 		return ChargeResult{}, err
 	}
-	return ChargeResult{
+	res := ChargeResult{
 		ProviderRef: out.Data.Reference,
 		Status:      mapPayshigaStatus(out.Data.Status),
 		AuthRef:     out.Data.AuthRef,
-	}, nil
+	}
+	if d := (PaymentAuthDetail{CardBrand: strings.ToLower(out.Data.Card.Brand), CardLast4: out.Data.Card.Last4, BankName: out.Data.Bank}); d != (PaymentAuthDetail{}) {
+		res.Auth = &d // #18
+	}
+	return res, nil
 }
 
 func mapPayshigaStatus(s string) string {
@@ -269,6 +280,14 @@ func (p *payshiga) VerifyWebhook(ctx context.Context, raw []byte, headers map[st
 			Amount    int64  `json:"amount"`
 			Currency  string `json:"currency"`
 			Status    string `json:"status"`
+			// #18 method detail. [VERIFY: Payshiga's exact field names for the masked card/bank detail
+			// on a charge webhook — these are the common shape; confirm against a real payload and
+			// adjust the json tags. An unknown shape simply leaves Auth nil (no fabrication).]
+			Card struct {
+				Last4 string `json:"last4"`
+				Brand string `json:"brand"`
+			} `json:"card"`
+			Bank string `json:"bankName"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil {
@@ -278,13 +297,17 @@ func (p *payshiga) VerifyWebhook(ctx context.Context, raw []byte, headers map[st
 	if body.Data.Currency == "" {
 		cur = money.NGN
 	}
-	return WebhookEvent{
+	ev := WebhookEvent{
 		Kind:       mapPayshigaEvent(body.Event),
 		Reference:  body.Data.Reference,
 		ProviderID: refOr(body.Data.Reference, body.Data.ID),
 		Amount:     money.New(body.Data.Amount, cur),
 		Verified:   true,
-	}, nil
+	}
+	if d := (PaymentAuthDetail{CardBrand: strings.ToLower(body.Data.Card.Brand), CardLast4: body.Data.Card.Last4, BankName: body.Data.Bank}); d != (PaymentAuthDetail{}) {
+		ev.Auth = &d
+	}
+	return ev, nil
 }
 
 func mapPayshigaEvent(e string) string {

@@ -1,6 +1,7 @@
 package report
 
 import (
+	"encoding/csv"
 	"strconv"
 	"strings"
 	"time"
@@ -118,6 +119,18 @@ func (ct *controller) payments(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.Payments(c.Request.Context(), biz, rangeFrom(c)))
 }
 
+// paymentItems is the itemized payments history (#18). Optional ?status= (successful|refunded|
+// failed|partial|pending) and ?limit= (1–500, default 100); window via the shared range params.
+func (ct *controller) paymentItems(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	limit, _ := strconv.Atoi(strings.TrimSpace(c.Query("limit")))
+	status := strings.ToLower(strings.TrimSpace(c.Query("status")))
+	httpx.Result(ct.ru, c, ct.svc.PaymentItems(c.Request.Context(), biz, rangeFrom(c), status, limit))
+}
+
 func (ct *controller) waiterCalls(c *gin.Context) {
 	biz, ok := ct.biz(c)
 	if !ok {
@@ -149,6 +162,95 @@ func (ct *controller) waiterCallsBreakdown(c *gin.Context) {
 		return
 	}
 	httpx.Result(ct.ru, c, ct.svc.WaiterCallsBreakdown(c.Request.Context(), biz, branchFrom(c), rangeFrom(c)))
+}
+
+// --- CSV export (#20) ---
+//
+// The "Download CSV" affordances on the sales + payments report screens. Each export reuses the same
+// format-agnostic service result as the JSON endpoint and renders it as text/csv in the controller
+// (the only layer that may touch the response). On a service failure we fall back to the normal
+// code-system JSON envelope, so an error still carries its SV-… identity; success streams the file
+// with a Content-Disposition so the browser saves it. Amounts are written as major-unit decimals
+// with a separate currency column (never floats in storage — this is display only, at the edge).
+
+// writeCSV sends rows as an attachment. A write error mid-stream can't be turned back into a clean
+// JSON error (headers are already sent), so it's swallowed; the client sees a truncated download,
+// which is the standard outcome for a streamed export.
+func writeCSV(c *gin.Context, filename string, header []string, rows [][]string) {
+	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Status(200)
+	w := csv.NewWriter(c.Writer)
+	_ = w.Write(header)
+	_ = w.WriteAll(rows)
+	w.Flush()
+}
+
+func (ct *controller) salesItemsExport(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	res := ct.svc.SalesByItem(c.Request.Context(), biz, branchFrom(c), rangeFrom(c), 0)
+	if !res.IsOk() {
+		httpx.Result(ct.ru, c, res) // error → normal JSON envelope with the SV-… code
+		return
+	}
+	header, rows := salesItemsCSV(res.Value())
+	writeCSV(c, "sales-by-item.csv", header, rows)
+}
+
+// salesItemsCSV builds the per-item sales CSV header + rows (pure; no gin, so it is unit-tested).
+func salesItemsCSV(v ItemSalesView) ([]string, [][]string) {
+	rows := make([][]string, 0, len(v.Items))
+	for _, it := range v.Items {
+		rows = append(rows, []string{
+			it.Name, strval(it.CategoryName), strconv.FormatInt(it.Qty, 10), strconv.FormatInt(it.Orders, 10),
+			strconv.FormatFloat(it.Gross.Major(), 'f', -1, 64),
+			strconv.FormatFloat(it.Refund.Major(), 'f', -1, 64), // #19
+			strconv.FormatFloat(it.Net.Major(), 'f', -1, 64),    // #19
+			string(it.Gross.Currency()),
+		})
+	}
+	return []string{"Item", "Category", "Qty", "Orders", "Gross", "Refund", "Net", "Currency"}, rows
+}
+
+func (ct *controller) paymentItemsExport(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	limit, _ := strconv.Atoi(strings.TrimSpace(c.Query("limit")))
+	status := strings.ToLower(strings.TrimSpace(c.Query("status")))
+	res := ct.svc.PaymentItems(c.Request.Context(), biz, rangeFrom(c), status, limit)
+	if !res.IsOk() {
+		httpx.Result(ct.ru, c, res)
+		return
+	}
+	header, rows := paymentItemsCSV(res.Value())
+	writeCSV(c, "payments.csv", header, rows)
+}
+
+// paymentItemsCSV builds the payments CSV header + rows (pure; no gin). MethodLabel carries whatever
+// detail is real (plain method+channel today; card last-4 / bank after #18), never fabricated.
+func paymentItemsCSV(items []PaymentItemView) ([]string, [][]string) {
+	rows := make([][]string, 0, len(items))
+	for _, p := range items {
+		rows = append(rows, []string{
+			p.CreatedAt, p.Ref, strval(p.OrderRef), p.MethodLabel, p.Provider,
+			strconv.FormatFloat(p.Amount.Major(), 'f', -1, 64),
+			strconv.FormatFloat(p.Fee.Major(), 'f', -1, 64), string(p.Amount.Currency()), p.Status,
+		})
+	}
+	return []string{"Time", "Reference", "Order", "Method", "Provider", "Amount", "Fee", "Currency", "Status"}, rows
+}
+
+// strval renders a nullable string column as a plain cell ("" for null).
+func strval(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func (ct *controller) summaryCompare(c *gin.Context) {

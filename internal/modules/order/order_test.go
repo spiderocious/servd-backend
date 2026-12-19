@@ -463,6 +463,16 @@ type fakeTokens struct {
 
 func (t fakeTokens) Resolve(_ context.Context, _ string) (GuestScope, bool) { return t.scope, t.ok }
 
+// fakePrefs scripts the business-preferences seam (#30) for placement tests.
+type fakePrefs struct {
+	autoAccept bool
+	prepTarget int
+}
+
+func (p fakePrefs) OrderPrefs(_ context.Context, _ uuid.UUID) (bool, int) {
+	return p.autoAccept, p.prepTarget
+}
+
 // fakeTables is a scripted TableResolver: tableID → branch, within the business it was built for.
 type fakeTables struct {
 	biz    uuid.UUID
@@ -493,6 +503,56 @@ func build(t *testing.T) (*service, *fakeRepo, GuestScope, uuid.UUID) {
 }
 
 // ============================ place order ============================
+
+func TestPlaceOrder_AutoAccept_StartsPreparingWithPrefPrepTarget(t *testing.T) {
+	svc, repo, _, itemID := build(t)
+	svc.WithPrefs(fakePrefs{autoAccept: true, prepTarget: 35}) // #30
+
+	res := svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{
+		Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}},
+	})
+	if !res.IsOk() {
+		t.Fatalf("place failed: %s", res.Failure().Code.Identity)
+	}
+	v := res.Value()
+	// Auto-accept skips 'incoming' → the order (and its ticket) start 'preparing'.
+	if v.Status != StatusPreparing {
+		t.Fatalf("auto-accepted order status = %s, want preparing", v.Status)
+	}
+	if len(repo.tickets) != 1 {
+		t.Fatalf("expected one ticket, got %d", len(repo.tickets))
+	}
+	for _, tk := range repo.tickets {
+		if tk.Status != TicketPreparing {
+			t.Fatalf("auto-accepted ticket status = %s, want preparing", tk.Status)
+		}
+	}
+	// the owner's target prep time (35) rode onto the order, not the hardcoded default (20).
+	for _, o := range repo.orders {
+		if o.PrepTargetMinutes != 35 {
+			t.Fatalf("prep target = %d, want 35 (from prefs)", o.PrepTargetMinutes)
+		}
+	}
+}
+
+func TestPlaceOrder_NoAutoAccept_StaysIncoming(t *testing.T) {
+	svc, repo, _, itemID := build(t)
+	svc.WithPrefs(fakePrefs{autoAccept: false, prepTarget: 0}) // explicit off, no target
+
+	res := svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}})
+	if !res.IsOk() {
+		t.Fatalf("place failed: %s", res.Failure().Code.Identity)
+	}
+	if res.Value().Status != StatusIncoming {
+		t.Fatalf("status = %s, want incoming (no auto-accept)", res.Value().Status)
+	}
+	// prepTarget 0 from prefs → falls back to the default 20.
+	for _, o := range repo.orders {
+		if o.PrepTargetMinutes != defaultPrepTargetMinutes {
+			t.Fatalf("prep target = %d, want default %d", o.PrepTargetMinutes, defaultPrepTargetMinutes)
+		}
+	}
+}
 
 func TestPlaceOrder_HappyPath_PricesTaxesSnapshotsAndEmits(t *testing.T) {
 	svc, repo, _, itemID := build(t)

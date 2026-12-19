@@ -74,6 +74,58 @@ type PinInput struct {
 	PIN    string `json:"pin"`
 }
 
+// --- #1 change password ---
+
+// ChangePasswordInput is POST /owner/account/password. `current` is required ONLY when the account
+// already has a password set (OTP-only accounts set their first password with no current); the
+// service enforces that. `next` must meet the minimum length.
+type ChangePasswordInput struct {
+	Current string `json:"current"`
+	Next    string `json:"next"`
+}
+
+// --- #2 two-step verification (TOTP) ---
+
+// TotpEnrolView is returned by POST /owner/account/2fa/totp/enrol: the staged (not-yet-active) secret
+// and a provisioning URI the client renders as a QR for an authenticator app. 2FA is NOT on until
+// the user verifies a code (POST …/verify). The secret is also returned as text for manual entry.
+type TotpEnrolView struct {
+	Secret          string `json:"secret"`          // base32, for manual entry
+	ProvisioningURI string `json:"provisioningUri"` // otpauth://… — render as QR
+}
+
+// TotpVerifyInput proves possession of the authenticator during enrolment (activates 2FA) — the code
+// is the 6-digit TOTP.
+type TotpVerifyInput struct {
+	Code string `json:"code"`
+}
+
+// TotpEnabledView is returned once 2FA is activated: the one-time backup codes, shown ONCE (only
+// their hashes are stored). The client must tell the user to save them now.
+type TotpEnabledView struct {
+	BackupCodes []string `json:"backupCodes"`
+}
+
+// TwoFactorStatusView reports whether 2FA is currently active + how many backup codes remain.
+type TwoFactorStatusView struct {
+	Enabled          bool `json:"enabled"`
+	BackupCodesLeft  int  `json:"backupCodesLeft"`
+}
+
+// --- #4 signed-in devices / sessions ---
+
+// SessionView is one of the user's live sessions for the "signed-in devices" list.
+type SessionView struct {
+	ID          string    `json:"id"`
+	DeviceLabel *string   `json:"deviceLabel"` // "MacBook Pro · Chrome"; null if the UA was unparseable
+	Location    *string   `json:"location"`    // "Lagos, NG"; null when geo is unconfigured/unresolved
+	UserName    string    `json:"userName"`    // the acting user's display name (owner gap d)
+	Current     bool      `json:"current"`     // true for the session making this request
+	CreatedAt   time.Time `json:"createdAt"`
+	LastUsedAt  time.Time `json:"lastUsedAt"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+}
+
 type RoleInput struct {
 	Name        string   `json:"name"`
 	Permissions []string `json:"permissions"`
@@ -89,7 +141,11 @@ type StaffInput struct {
 	Phone        string `json:"phone"`
 	RoleID       string `json:"roleId"`
 	HomeBranchID string `json:"homeBranchId"`
-	PIN          string `json:"pin"` // optional, for passcode-only staff
+	// BranchIDs (#11) is the invite's "Branches" multi-select: the full set of branches this staffer
+	// may see. Empty ⇒ default to the home branch alone. The home branch is always folded in so a
+	// staffer can never be scoped away from their own primary branch.
+	BranchIDs []string `json:"branchIds"`
+	PIN       string   `json:"pin"` // optional, for passcode-only staff
 }
 
 // StaffUpdateInput is the PATCH /owner/staff/:id body (GAP 12): reassign a staff member's role or
@@ -101,6 +157,9 @@ type StaffUpdateInput struct {
 	Phone        *string `json:"phone"`
 	RoleID       *string `json:"roleId"`
 	HomeBranchID *string `json:"homeBranchId"`
+	// BranchIDs (#11) replaces the staffer's branch visibility set when sent. nil ⇒ set unchanged; a
+	// present (possibly empty) slice ⇒ replace. The (new or existing) home branch is always folded in.
+	BranchIDs *[]string `json:"branchIds"`
 	// Active toggles the member's access (#7): true ⇒ status "active", false ⇒ "disabled". A disabled
 	// staff member keeps their row/role but can't authenticate. nil ⇒ status unchanged.
 	Active *bool `json:"active"`
@@ -137,6 +196,8 @@ type UserView struct {
 	RoleName     string    `json:"roleName"` // role's display name ("Owner"/"Manager"/"Kitchen"/…); "" if unassigned
 	Permissions  []string  `json:"permissions"`
 	HomeBranchID *string   `json:"homeBranchId"`
+	BranchIDs    []string  `json:"branchIds"` // #11: full branch visibility set; empty = all branches
+	LastSeenAt   *string   `json:"lastSeenAt"` // #8: last sign-in/activity; null for a never-signed-in (invited) staffer
 	CreatedAt    time.Time `json:"createdAt"`
 }
 
@@ -173,6 +234,7 @@ type (
 	UserRow       = db.User
 	CredentialRow = db.Credential
 	SessionRow    = db.Session
+	SessionListRow = db.ListSessionsRow // sessions + user_name join for the signed-in-devices list
 	TableTokenRow = db.TableToken
 )
 
@@ -191,6 +253,8 @@ type NewSession struct {
 	UserID      uuid.UUID
 	BusinessID  uuid.UUID
 	DeviceLabel *string
+	IP          *string // client IP the session was created from (owner gap d)
+	Location    *string // human location resolved from IP at login; nil if unresolved
 	RefreshHash string
 	ExpiresAt   time.Time
 }
@@ -216,6 +280,10 @@ func toUserView(u db.User, perms []string, roleName string) UserView {
 	if u.HomeBranchID.Valid {
 		s := uuid.UUID(u.HomeBranchID.Bytes).String()
 		v.HomeBranchID = &s
+	}
+	if u.LastSeenAt != nil {
+		s := u.LastSeenAt.UTC().Format(time.RFC3339)
+		v.LastSeenAt = &s
 	}
 	return v
 }

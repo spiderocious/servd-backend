@@ -80,6 +80,10 @@ type ChargeResult struct {
 	// skips the amount check for it. When it IS set, the reconcile path refuses to settle unless it
 	// matches the amount Servd stored for the payment (the docs' "match amount before fulfilling").
 	Amount money.Money
+	// Auth is the masked method detail the provider reports on a verified charge (#18) — the primary
+	// settle path is poll-first (VerifyCharge), so the detail must ride here, not only on the webhook.
+	// nil when none is reported.
+	Auth *PaymentAuthDetail
 }
 type AuthChargeReq struct {
 	Reference string
@@ -118,6 +122,20 @@ type WebhookEvent struct {
 	ProviderID string
 	Amount     money.Money
 	Verified   bool
+	// Auth is the method detail the provider reports for a successful charge (#18): card brand +
+	// last-4, the sending bank for a transfer, the USSD short-code. nil when the provider reports
+	// none (or the method carries no such detail, e.g. cash). Never the full PAN/CVV — a provider
+	// returns at most the masked last-4.
+	Auth *PaymentAuthDetail
+}
+
+// PaymentAuthDetail is the masked, display-only method detail persisted on a payment (#18). Every
+// field is optional; only what the provider actually reports is set.
+type PaymentAuthDetail struct {
+	CardBrand string // e.g. "visa", "mastercard"
+	CardLast4 string // last 4 digits only
+	BankName  string // e.g. "GTBank" (transfer)
+	UssdCode  string // e.g. "*737#" (USSD)
 }
 
 // AccountQuery is a name-enquiry request (RFC §6h): resolve bank+account → account holder name.

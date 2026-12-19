@@ -69,7 +69,26 @@ func (f *fakeRepo) ListVisibleCategories(ctx context.Context, g uuid.UUID) ([]Ca
 	return out, nil
 }
 func (f *fakeRepo) CreateCategory(ctx context.Context, b, g uuid.UUID, in CategoryInput) (CategoryRow, error) {
-	return CategoryRow{ID: uuid.New(), MenuGroupID: g, Name: in.Name, Visible: in.Visible}, nil
+	row := CategoryRow{ID: uuid.New(), MenuGroupID: g, BusinessID: b, Name: in.Name, Visible: in.Visible, SortOrder: in.SortOrder}
+	if f.cats == nil {
+		f.cats = map[uuid.UUID][]CategoryRow{}
+	}
+	f.cats[g] = append(f.cats[g], row)
+	return row, nil
+}
+func (f *fakeRepo) UpdateCategory(ctx context.Context, b, categoryID uuid.UUID, in CategoryInput) (CategoryRow, bool, error) {
+	for g, list := range f.cats {
+		for i := range list {
+			if list[i].ID == categoryID && list[i].BusinessID == b {
+				list[i].Name = in.Name
+				list[i].Visible = in.Visible
+				list[i].SortOrder = in.SortOrder
+				f.cats[g] = list
+				return list[i], true, nil
+			}
+		}
+	}
+	return CategoryRow{}, false, nil
 }
 func (f *fakeRepo) CreateVariationSet(ctx context.Context, b, g uuid.UUID, name string) (db.VariationSet, error) {
 	set := db.VariationSet{ID: uuid.New(), MenuGroupID: g, BusinessID: b, Name: name}
@@ -166,10 +185,26 @@ type fakeTokens struct {
 
 func (t fakeTokens) Resolve(ctx context.Context, token string) (GuestScope, bool) { return t.scope, t.ok }
 
-type fakeBiz struct{}
+type fakeBiz struct {
+	// prefs override for #30 guest-settings tests; zero value (prefsSet=false) ⇒ GuestPrefs returns
+	// ok=false and the service uses its defaults.
+	prefsSet    bool
+	showPrep    bool
+	showSoldOut bool
+	tips        bool
+	tipPct      int
+	taxIncluded bool
+}
 
 func (fakeBiz) NameAndCurrency(ctx context.Context, b uuid.UUID) (string, string, bool) {
 	return "Jollof Palace", "NGN", true
+}
+
+func (f fakeBiz) GuestPrefs(ctx context.Context, b uuid.UUID) (bool, bool, bool, int, bool, bool) {
+	if !f.prefsSet {
+		return true, true, true, 10, false, false
+	}
+	return f.showPrep, f.showSoldOut, f.tips, f.tipPct, f.taxIncluded, true
 }
 
 func pgu(id uuid.UUID) pgtype.UUID { return pgtype.UUID{Bytes: id, Valid: true} }
@@ -281,6 +316,44 @@ func TestGuestMenuComposition(t *testing.T) {
 	}
 }
 
+// TestGuestMenu_PreferencesDefault proves the #30 guest settings default to all-on when the business
+// has no prefs (ok=false), and sold-out dishes are KEPT (greyed, not hidden).
+func TestGuestMenu_PreferencesDefault(t *testing.T) {
+	f, scope, _ := buildMenu()
+	svc := NewService(f, fakeTokens{scope: scope, ok: true}, fakeBiz{}, "NGN") // prefsSet=false
+	v := svc.GuestMenuByToken(context.Background(), "QR").Value()
+	if !v.Settings.ShowPrepTimes || !v.Settings.ShowSoldOut || !v.Settings.TipsEnabled || v.Settings.DefaultTipPercent != 10 {
+		t.Fatalf("default guest settings wrong: %+v", v.Settings)
+	}
+	// Water (sold out) still present when ShowSoldOut is on.
+	if len(v.Categories) != 1 || len(v.Categories[0].Items) != 2 {
+		t.Fatalf("sold-out item should be kept when ShowSoldOut on: %+v", v.Categories)
+	}
+}
+
+// TestGuestMenu_HideSoldOutAndPrep proves the owner toggles bite: sold-out dishes vanish and prep
+// minutes are stripped from the payload.
+func TestGuestMenu_HideSoldOutAndPrep(t *testing.T) {
+	f, scope, _ := buildMenu()
+	biz := fakeBiz{prefsSet: true, showPrep: false, showSoldOut: false, tips: false, tipPct: 15}
+	svc := NewService(f, fakeTokens{scope: scope, ok: true}, biz, "NGN")
+	v := svc.GuestMenuByToken(context.Background(), "QR").Value()
+
+	if v.Settings.ShowSoldOut || v.Settings.ShowPrepTimes || v.Settings.TipsEnabled || v.Settings.DefaultTipPercent != 15 {
+		t.Fatalf("settings not surfaced: %+v", v.Settings)
+	}
+	// Water (sold out) must be hidden entirely → only Jollof remains.
+	if len(v.Categories) != 1 || len(v.Categories[0].Items) != 1 || v.Categories[0].Items[0].Name != "Jollof" {
+		t.Fatalf("sold-out item should be hidden when ShowSoldOut off: %+v", v.Categories)
+	}
+	// prep minutes stripped
+	for _, it := range v.Categories[0].Items {
+		if it.PrepMinutes != nil {
+			t.Fatalf("prep minutes must be nil when ShowPrepTimes off, got %v", *it.PrepMinutes)
+		}
+	}
+}
+
 // TestListCategoriesReturnsNames guards FLAG-15: a group's categories must be refetchable by name so
 // a client doesn't lose a category's name (and fall back to "Uncategorized") the moment it leaves the
 // screen that created it. buildMenu seeds a "Mains" category under the group owned by `biz`.
@@ -308,6 +381,47 @@ func TestListCategoriesTenantScoped(t *testing.T) {
 	res := svc.ListCategories(context.Background(), scope.BusinessID, uuid.New()) // unknown group
 	if res.IsOk() {
 		t.Fatal("listing categories of an unknown/foreign group should fail, not return data")
+	}
+}
+
+// #23: an existing category can be renamed / hidden / reordered via UpdateCategory, tenant-scoped.
+func TestUpdateCategory_RenameHideReorder(t *testing.T) {
+	f, scope, groupID := buildMenu()
+	svc := NewService(f, fakeTokens{scope: scope, ok: true}, fakeBiz{}, "NGN")
+
+	// Create a category (CreateCategory stamps BusinessID so the tenant check can bite).
+	cr := svc.CreateCategory(context.Background(), scope.BusinessID, groupID, CategoryInput{Name: "Starters", Visible: true, SortOrder: 1})
+	if !cr.IsOk() {
+		t.Fatalf("create category: %+v", cr.Failure())
+	}
+	catID := uuid.MustParse(cr.Value().ID)
+
+	// Rename + hide + reorder.
+	up := svc.UpdateCategory(context.Background(), scope.BusinessID, catID, CategoryInput{Name: "Small chops", Visible: false, SortOrder: 3})
+	if !up.IsOk() {
+		t.Fatalf("update category: %+v", up.Failure())
+	}
+	if up.SuccessCode().Identity != CodeCategoryUpdated.Identity {
+		t.Fatalf("want %s, got %s", CodeCategoryUpdated.Identity, up.SuccessCode().Identity)
+	}
+	v := up.Value()
+	if v.Name != "Small chops" || v.Visible != false || v.SortOrder != 3 {
+		t.Fatalf("updated view wrong: %+v", v)
+	}
+
+	// Blank name is rejected.
+	if r := svc.UpdateCategory(context.Background(), scope.BusinessID, catID, CategoryInput{Name: "  "}); r.IsOk() || r.Failure().Code.Identity != CodeValidation.Identity {
+		t.Fatalf("blank name should fail validation, got %+v", r)
+	}
+}
+
+// #23: updating a category that isn't in the caller's business is a 404, not a server error.
+func TestUpdateCategory_TenantScoped(t *testing.T) {
+	f, scope, _ := buildMenu()
+	svc := NewService(f, fakeTokens{scope: scope, ok: true}, fakeBiz{}, "NGN")
+	r := svc.UpdateCategory(context.Background(), scope.BusinessID, uuid.New(), CategoryInput{Name: "X"})
+	if r.IsOk() || r.Failure().Code.Identity != CodeCategoryNotFound.Identity {
+		t.Fatalf("want category-not-found, got %+v", r)
 	}
 }
 

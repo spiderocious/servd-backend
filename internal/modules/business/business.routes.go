@@ -3,6 +3,7 @@ package business
 import (
 	"context"
 
+	"servd/backend/internal/platform/audit"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
 
@@ -21,6 +22,14 @@ type Deps struct {
 	// behind it. RequireManage gates the mutating routes on the manage-branches permission.
 	Auth          gin.HandlerFunc
 	RequireManage gin.HandlerFunc
+	// RequireOwner gates the danger-zone account deletion (gap c) — owner-only, stricter than
+	// manage-branches. May be nil (then the delete route is omitted).
+	RequireOwner gin.HandlerFunc
+	// RequireViewReports gates the owner audit-log read (#14) — the same permission reports use, so
+	// a role with reporting access can see the oversight log. May be nil (then the route is omitted).
+	RequireViewReports gin.HandlerFunc
+	// Audit is the owner audit read model (#14). May be nil (then the audit route is omitted).
+	Audit audit.Reader
 }
 
 // Module is the assembled business feature.
@@ -30,18 +39,24 @@ type Module struct {
 	repo       Repository
 	auth       gin.HandlerFunc
 	manage     gin.HandlerFunc
+	owner      gin.HandlerFunc
+	viewReports gin.HandlerFunc
+	audit      audit.Reader
 }
 
 // New assembles repo → service → controller.
 func New(d Deps) *Module {
 	repo := NewRepo(d.Pool)
-	svc := NewService(repo)
+	svc := NewService(repo, d.Audit)
 	return &Module{
 		Service:    svc,
 		controller: newController(svc, d.RU, d.Principal),
 		repo:       repo,
 		auth:       d.Auth,
 		manage:     d.RequireManage,
+		owner:      d.RequireOwner,
+		viewReports: d.RequireViewReports,
+		audit:      d.Audit,
 	}
 }
 
@@ -72,5 +87,27 @@ func (m *Module) Register(r *gin.RouterGroup) {
 
 		g.GET("/settings", m.controller.getSettings)
 		g.PUT("/settings", m.manage, m.controller.updateSettings)
+
+		// Danger zone (gap c): soft-delete the whole restaurant account. Owner-only (stricter than
+		// manage-branches); confirm-by-name is enforced in the service. Mounted only when the owner
+		// gate is wired, so this destructive route can never fall back to a weaker gate.
+		if m.owner != nil {
+			g.DELETE("", m.owner, m.controller.deleteAccount)
+		}
+	}
+
+	// Owner audit log (#14) — sits at /owner/audit (not under /owner/business), auth + view-reports.
+	// Business-scoped to the caller's own business in the service. Mounted only when wired.
+	if m.audit != nil && m.viewReports != nil {
+		r.GET("/owner/audit", m.auth, m.viewReports, m.controller.listAudit)
+	}
+
+	// Onboarding / setup-progress (#28) — the dashboard setup card. Owner-level (auth only — it's
+	// the caller's own dashboard, no special permission). GET reads derived progress; POST dismisses.
+	ob := r.Group("/owner/onboarding")
+	ob.Use(m.auth)
+	{
+		ob.GET("", m.controller.getOnboarding)
+		ob.POST("/dismiss", m.controller.dismissOnboarding)
 	}
 }

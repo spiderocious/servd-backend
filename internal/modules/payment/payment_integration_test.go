@@ -181,6 +181,42 @@ func TestIntegration_Webhook_CapturesAndIsIdempotent(t *testing.T) {
 	}
 }
 
+// TestIntegration_Webhook_PersistsMethodDetail proves #18 on real Postgres: a charge.success webhook
+// carrying masked method detail (card brand + last-4) persists it on the payment, and the itemized
+// payments report renders a rich methodLabel from it ("Visa •• 4417").
+func TestIntegration_Webhook_PersistsMethodDetail(t *testing.T) {
+	h := testinfra.New(t)
+	s := seed(t, h)
+	svc, mock := liveServiceWithMock(h)
+	ctx := context.Background()
+
+	// The capture path is poll-first: the webhook is a nudge, and the truth comes from VerifyCharge.
+	// So the method detail must ride on the verified charge — script the mock to report it.
+	mock.ScriptVerifyAuth(&providers.PaymentAuthDetail{CardBrand: "visa", CardLast4: "4417"})
+
+	init := svc.InitiateCharge(ctx, s.biz, InitiateChargeReq{OrderID: s.order.String(), Email: "guest@pay.test", Method: MethodCard})
+	if !init.IsOk() {
+		t.Fatalf("initiate failed: %s / %s", init.Failure().Code.Identity, init.Failure().Diagnostic)
+	}
+	payRef := init.Value().Ref
+
+	body, _ := json.Marshal(map[string]any{
+		"kind": "charge.success", "reference": payRef, "providerId": "mock_" + payRef,
+		"amountMinor": s.total, "currency": "NGN",
+	})
+	if r := svc.HandleWebhook(ctx, "mock", body, nil); !r.IsOk() {
+		t.Fatalf("webhook failed: %s", r.Failure().Code.Identity)
+	}
+
+	// the masked detail is persisted (last-4 only, never a full PAN). The report module renders this
+	// into a rich methodLabel ("Visa •• 4417") — covered by the report module's own integration test.
+	var brand, last4 *string
+	h.Pool.QueryRow(ctx, `SELECT card_brand, card_last4 FROM payments WHERE ref=$1`, payRef).Scan(&brand, &last4)
+	if brand == nil || *brand != "visa" || last4 == nil || *last4 != "4417" {
+		t.Fatalf("method detail not persisted: brand=%v last4=%v", brand, last4)
+	}
+}
+
 func TestIntegration_PollFirst_ReconcileSettlesWithoutWebhook(t *testing.T) {
 	h := testinfra.New(t)
 	s := seed(t, h)
@@ -279,6 +315,87 @@ func TestIntegration_PollFirst_AmountMismatchHoldsNotCaptures(t *testing.T) {
 	h.Pool.QueryRow(ctx, `SELECT status FROM payments WHERE ref=$1`, init.Value().Ref).Scan(&pstatus)
 	if pstatus != StatusSuccessful {
 		t.Fatalf("a matching amount should settle, got payment=%s", pstatus)
+	}
+}
+
+// seedLines adds two order lines to the seeded order so a refund can be apportioned across them.
+// Line A (Jollof) is twice Line B (Water) by line total, so a full-payment refund must split 2:1.
+func seedLines(t *testing.T, h *testinfra.Harness, s seeded) (jollof, water uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	jollof, water = uuid.New(), uuid.New()
+	ins := func(itemID uuid.UUID, name string, qty int, total int64) {
+		if _, err := h.Pool.Exec(ctx,
+			`INSERT INTO order_lines (order_id, item_id, item_name_snapshot, qty, unit_price_minor, line_total_minor)
+			 VALUES ($1,$2,$3,$4,$5,$6)`,
+			s.order, itemID, name, qty, total/int64(qty), total); err != nil {
+			t.Fatalf("seed line %s: %v", name, err)
+		}
+	}
+	ins(jollof, "Jollof", 2, 200000) // 2 × 1000.00
+	ins(water, "Water", 1, 100000)   // 1 × 1000.00
+	return
+}
+
+// #19: a full-payment refund is attributed across the order's lines (proportional to each line's
+// total) into refund_lines, so the sales report can show per-item refunds. Line totals are 2:1
+// (Jollof 200000 : Water 100000), so of the 322500 refund the split must be 2:1 and sum EXACTLY.
+func TestIntegration_Refund_WritesPerItemRefundLines(t *testing.T) {
+	h := testinfra.New(t)
+	s := seed(t, h)
+	jollof, water := seedLines(t, h, s)
+	svc := liveService(h)
+	ctx := context.Background()
+
+	cash := svc.RecordCash(ctx, s.biz, RecordCashReq{OrderID: s.order.String()})
+	if !cash.IsOk() {
+		t.Fatalf("cash failed: %s", cash.Failure().Code.Identity)
+	}
+	paymentID, _ := uuid.Parse(cash.Value().ID)
+
+	// full refund (no AmountMinor → the whole payment)
+	res := svc.Refund(ctx, s.biz, RefundReq{PaymentID: paymentID.String()})
+	if !res.IsOk() {
+		t.Fatalf("refund failed: %s / %s", res.Failure().Code.Identity, res.Failure().Diagnostic)
+	}
+
+	// two refund_lines, summing EXACTLY to the payment total, split 2:1 by line total.
+	type rl struct {
+		itemID uuid.UUID
+		amount int64
+		qty    int32
+	}
+	rows, err := h.Pool.Query(ctx,
+		`SELECT item_id, amount_minor, qty FROM refund_lines WHERE payment_id=$1 ORDER BY amount_minor DESC`, paymentID)
+	if err != nil {
+		t.Fatalf("query refund_lines: %v", err)
+	}
+	defer rows.Close()
+	var got []rl
+	var sum int64
+	for rows.Next() {
+		var r rl
+		if err := rows.Scan(&r.itemID, &r.amount, &r.qty); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		got = append(got, r)
+		sum += r.amount
+	}
+	if len(got) != 2 {
+		t.Fatalf("want 2 refund_lines, got %d: %+v", len(got), got)
+	}
+	if sum != s.total {
+		t.Fatalf("refund_lines must sum to payment total %d, got %d", s.total, sum)
+	}
+	// largest line is Jollof (2/3 of 322500 = 215000, remainder lands here); Water is the rest.
+	if got[0].itemID != jollof {
+		t.Fatalf("largest refund line should be Jollof, got %v", got[0].itemID)
+	}
+	if got[1].itemID != water {
+		t.Fatalf("second refund line should be Water, got %v", got[1].itemID)
+	}
+	if got[0].amount <= got[1].amount {
+		t.Fatalf("Jollof refund (%d) should exceed Water (%d)", got[0].amount, got[1].amount)
 	}
 }
 

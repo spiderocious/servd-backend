@@ -95,6 +95,22 @@ func (r *pgRepo) CreateCategory(ctx context.Context, businessID, groupID uuid.UU
 	})
 }
 
+// UpdateCategory renames / hides / reorders a category (#23), tenant-scoped by business_id in the
+// WHERE. A category not in this business returns found=false (pgx.ErrNoRows), which the service maps
+// to a 404 rather than a server error.
+func (r *pgRepo) UpdateCategory(ctx context.Context, businessID, categoryID uuid.UUID, in CategoryInput) (CategoryRow, bool, error) {
+	row, err := r.q.UpdateCategory(ctx, db.UpdateCategoryParams{
+		ID: categoryID, BusinessID: businessID, Name: in.Name, Visible: in.Visible, SortOrder: in.SortOrder,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CategoryRow{}, false, nil
+	}
+	if err != nil {
+		return CategoryRow{}, false, err
+	}
+	return row, true, nil
+}
+
 // --- variation / side sets ---
 
 func (r *pgRepo) CreateVariationSet(ctx context.Context, businessID, groupID uuid.UUID, name string) (db.VariationSet, error) {

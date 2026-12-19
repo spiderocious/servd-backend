@@ -18,6 +18,7 @@ var (
 	CodeSalesItems      = codes.New("SV-RPT-OK-0005", "report.sales_items", codes.SevOK, http.StatusOK)
 	CodeWaiterBreakdown = codes.New("SV-RPT-OK-0006", "report.waiter_breakdown", codes.SevOK, http.StatusOK)
 	CodeSummaryCompare  = codes.New("SV-RPT-OK-0007", "report.summary_compare", codes.SevOK, http.StatusOK)
+	CodePaymentItems    = codes.New("SV-RPT-OK-0008", "report.payment_items", codes.SevOK, http.StatusOK) // #18 itemized payments
 
 	CodeBadRange = codes.New("SV-RPT-ERR-0001", "report.bad_range", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 	CodePersist  = codes.New("SV-RPT-ERR-0040", "report.persist", codes.SevServerFault, http.StatusInternalServerError)
@@ -32,6 +33,7 @@ func init() {
 		"report.sales_items":      "OK",
 		"report.waiter_breakdown": "OK",
 		"report.summary_compare":  "OK",
+		"report.payment_items":    "OK",
 		"report.bad_range":        "The date range isn't valid.",
 		"report.persist":          "Something went wrong building the report.",
 	} {
@@ -43,6 +45,7 @@ func requiredMessageKeys() []string {
 	return []string{
 		"report.summary", "report.sales", "report.payments", "report.waiter_calls",
 		"report.sales_items", "report.waiter_breakdown", "report.summary_compare",
+		"report.payment_items",
 		"report.bad_range", "report.persist",
 	}
 }

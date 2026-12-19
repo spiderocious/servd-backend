@@ -75,6 +75,114 @@ func (q *Queries) ReportOrderSummary(ctx context.Context, arg ReportOrderSummary
 	return i, err
 }
 
+const reportPaymentItems = `-- name: ReportPaymentItems :many
+SELECT
+    p.id,
+    p.ref,
+    p.order_id,
+    o.ref           AS order_ref,
+    p.method,
+    p.channel,
+    p.provider,
+    p.amount_minor,
+    p.fee_minor,
+    p.currency,
+    p.status,
+    p.card_brand,
+    p.card_last4,
+    p.bank_name,
+    p.ussd_code,
+    p.created_at,
+    p.paid_at
+FROM payments p
+LEFT JOIN orders o ON o.id = p.order_id
+WHERE p.business_id = $1
+  AND p.created_at >= $2 AND p.created_at < $3
+  AND ($4::text IS NULL OR p.status = $4)
+ORDER BY p.created_at DESC, p.id DESC
+LIMIT $5
+`
+
+type ReportPaymentItemsParams struct {
+	BusinessID uuid.UUID
+	FromTs     time.Time
+	ToTs       time.Time
+	Status     *string
+	RowLimit   int32
+}
+
+type ReportPaymentItemsRow struct {
+	ID          uuid.UUID
+	Ref         string
+	OrderID     pgtype.UUID
+	OrderRef    *string
+	Method      string
+	Channel     *string
+	Provider    string
+	AmountMinor int64
+	FeeMinor    int64
+	Currency    string
+	Status      string
+	CardBrand   *string
+	CardLast4   *string
+	BankName    *string
+	UssdCode    *string
+	CreatedAt   time.Time
+	PaidAt      *time.Time
+}
+
+// #18 itemized payments: one row per payment over the window, newest first, for the owner's
+// Payments history table. Distinct from ReportPaymentsByMethod (the 4 summary cards) — this is the
+// line-by-line list. Includes every status (successful | refunded | failed | partial | pending) so
+// the history is truthful; the caller can narrow with the optional status filter. `channel` is the
+// coarse provider channel (CARD | BANK_TRANSFER | …). #18: card_brand/card_last4/bank_name/ussd_code
+// are the masked method detail the provider reported on capture (nullable — a provider that reported
+// none, or a cash payment, leaves them null); the view builds a rich methodLabel from them when
+// present and falls back to method + channel otherwise.
+func (q *Queries) ReportPaymentItems(ctx context.Context, arg ReportPaymentItemsParams) ([]ReportPaymentItemsRow, error) {
+	rows, err := q.db.Query(ctx, reportPaymentItems,
+		arg.BusinessID,
+		arg.FromTs,
+		arg.ToTs,
+		arg.Status,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ReportPaymentItemsRow{}
+	for rows.Next() {
+		var i ReportPaymentItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Ref,
+			&i.OrderID,
+			&i.OrderRef,
+			&i.Method,
+			&i.Channel,
+			&i.Provider,
+			&i.AmountMinor,
+			&i.FeeMinor,
+			&i.Currency,
+			&i.Status,
+			&i.CardBrand,
+			&i.CardLast4,
+			&i.BankName,
+			&i.UssdCode,
+			&i.CreatedAt,
+			&i.PaidAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reportPaymentsByMethod = `-- name: ReportPaymentsByMethod :many
 SELECT
     method,
@@ -126,6 +234,90 @@ func (q *Queries) ReportPaymentsByMethod(ctx context.Context, arg ReportPayments
 		return nil, err
 	}
 	return items, nil
+}
+
+const reportRefundsByItem = `-- name: ReportRefundsByItem :many
+SELECT rl.item_id, coalesce(sum(rl.amount_minor), 0)::bigint AS refunded_minor,
+       coalesce(sum(rl.qty), 0)::bigint AS refunded_qty
+FROM refund_lines rl
+JOIN payments p ON p.id = rl.payment_id
+LEFT JOIN orders o ON o.id = rl.order_id
+WHERE p.business_id = $1
+  AND ($2::uuid IS NULL OR o.branch_id = $2)
+  AND rl.created_at >= $3 AND rl.created_at < $4
+GROUP BY rl.item_id
+`
+
+type ReportRefundsByItemParams struct {
+	BusinessID uuid.UUID
+	BranchID   pgtype.UUID
+	FromTs     time.Time
+	ToTs       time.Time
+}
+
+type ReportRefundsByItemRow struct {
+	ItemID        uuid.UUID
+	RefundedMinor int64
+	RefundedQty   int64
+}
+
+// #19: refunded amount + attributed qty per item in the window (for the sales report's per-item
+// Refunds column). Same scope/basis as ReportRefundsTotal.
+func (q *Queries) ReportRefundsByItem(ctx context.Context, arg ReportRefundsByItemParams) ([]ReportRefundsByItemRow, error) {
+	rows, err := q.db.Query(ctx, reportRefundsByItem,
+		arg.BusinessID,
+		arg.BranchID,
+		arg.FromTs,
+		arg.ToTs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ReportRefundsByItemRow{}
+	for rows.Next() {
+		var i ReportRefundsByItemRow
+		if err := rows.Scan(&i.ItemID, &i.RefundedMinor, &i.RefundedQty); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reportRefundsTotal = `-- name: ReportRefundsTotal :one
+SELECT coalesce(sum(rl.amount_minor), 0)::bigint AS refunded_minor
+FROM refund_lines rl
+JOIN payments p ON p.id = rl.payment_id
+LEFT JOIN orders o ON o.id = rl.order_id
+WHERE p.business_id = $1
+  AND ($2::uuid IS NULL OR o.branch_id = $2)
+  AND rl.created_at >= $3 AND rl.created_at < $4
+`
+
+type ReportRefundsTotalParams struct {
+	BusinessID uuid.UUID
+	BranchID   pgtype.UUID
+	FromTs     time.Time
+	ToTs       time.Time
+}
+
+// #19: total refunded in the window (sum of attributed refund lines), tenant + branch scoped via the
+// payment's order. Basis is the refund's own time (refund_lines.created_at), not the order's placed
+// time, so it reflects money returned during the window.
+func (q *Queries) ReportRefundsTotal(ctx context.Context, arg ReportRefundsTotalParams) (int64, error) {
+	row := q.db.QueryRow(ctx, reportRefundsTotal,
+		arg.BusinessID,
+		arg.BranchID,
+		arg.FromTs,
+		arg.ToTs,
+	)
+	var refunded_minor int64
+	err := row.Scan(&refunded_minor)
+	return refunded_minor, err
 }
 
 const reportSalesByDay = `-- name: ReportSalesByDay :many
@@ -185,16 +377,20 @@ const reportSalesByItem = `-- name: ReportSalesByItem :many
 SELECT
     ol.item_id                                   AS item_id,
     ol.item_name_snapshot                        AS item_name,
+    i.category_id                                AS category_id,
+    c.name                                       AS category_name,
     coalesce(sum(ol.qty), 0)::bigint             AS qty,
     count(DISTINCT ol.order_id)                  AS orders,
     coalesce(sum(ol.line_total_minor), 0)::bigint AS gross_minor
 FROM order_lines ol
 JOIN orders o ON o.id = ol.order_id
+LEFT JOIN items i ON i.id = ol.item_id
+LEFT JOIN categories c ON c.id = i.category_id
 WHERE o.business_id = $1
   AND ($2::uuid IS NULL OR o.branch_id = $2)
   AND o.payment_state = 'paid'
   AND o.placed_at >= $3 AND o.placed_at < $4
-GROUP BY ol.item_id, ol.item_name_snapshot
+GROUP BY ol.item_id, ol.item_name_snapshot, i.category_id, c.name
 ORDER BY gross_minor DESC, qty DESC, item_name
 `
 
@@ -206,11 +402,13 @@ type ReportSalesByItemParams struct {
 }
 
 type ReportSalesByItemRow struct {
-	ItemID     uuid.UUID
-	ItemName   string
-	Qty        int64
-	Orders     int64
-	GrossMinor int64
+	ItemID       uuid.UUID
+	ItemName     string
+	CategoryID   pgtype.UUID
+	CategoryName *string
+	Qty          int64
+	Orders       int64
+	GrossMinor   int64
 }
 
 // Per-item sales breakdown (FLAG-21: top/lowest-selling items). Groups paid orders' lines by the
@@ -218,6 +416,10 @@ type ReportSalesByItemRow struct {
 // sold; gross is the summed line totals (minor units). Ordered best-selling first by revenue; the
 // caller slices the head for "top" and the tail for "lowest". Scoped via the parent order so branch
 // + window + paid-state all live on orders, matching the other roll-ups.
+// #17: each row also carries the item's CURRENT category (id + name) so the Reports screen can group
+// or filter item sales by category. The line itself has no category snapshot, so this is the item's
+// category today (LEFT JOIN via the soft item_id → items → categories): an item deleted since the
+// sale, or one whose category changed, reflects its current state, and a vanished item reads null.
 func (q *Queries) ReportSalesByItem(ctx context.Context, arg ReportSalesByItemParams) ([]ReportSalesByItemRow, error) {
 	rows, err := q.db.Query(ctx, reportSalesByItem,
 		arg.BusinessID,
@@ -235,6 +437,8 @@ func (q *Queries) ReportSalesByItem(ctx context.Context, arg ReportSalesByItemPa
 		if err := rows.Scan(
 			&i.ItemID,
 			&i.ItemName,
+			&i.CategoryID,
+			&i.CategoryName,
 			&i.Qty,
 			&i.Orders,
 			&i.GrossMinor,
@@ -366,7 +570,28 @@ SELECT
     coalesce(u.name, '')                                                          AS waiter_name,
     count(*)                                                                      AS calls,
     count(*) FILTER (WHERE c.status = 'done')                                     AS completed,
-    coalesce(avg(EXTRACT(EPOCH FROM (c.accepted_at - c.created_at))), 0)::float8   AS avg_response_seconds
+    coalesce(avg(EXTRACT(EPOCH FROM (c.accepted_at - c.created_at))), 0)::float8   AS avg_response_seconds,
+    coalesce(min(EXTRACT(EPOCH FROM (c.accepted_at - c.created_at))), 0)::float8   AS fastest_response_seconds,
+    coalesce((SELECT a.name
+       FROM calls c2
+       JOIN areas a ON a.id = c2.area_id
+      WHERE c2.accepted_by = c.accepted_by
+        AND c2.business_id = $1
+        AND ($2::uuid IS NULL OR c2.branch_id = $2)
+        AND c2.created_at >= $3 AND c2.created_at < $4
+      GROUP BY a.name
+      ORDER BY count(*) DESC, a.name
+      LIMIT 1), '')::text                                                     AS top_area_name,
+    coalesce((SELECT t.label
+       FROM calls c3
+       JOIN tables t ON t.id = c3.table_id
+      WHERE c3.accepted_by = c.accepted_by
+        AND c3.business_id = $1
+        AND ($2::uuid IS NULL OR c3.branch_id = $2)
+        AND c3.created_at >= $3 AND c3.created_at < $4
+      GROUP BY t.label
+      ORDER BY count(*) DESC, t.label
+      LIMIT 1), '')::text                                                     AS top_table_label
 FROM calls c
 LEFT JOIN users u ON u.id = c.accepted_by
 WHERE c.business_id = $1
@@ -385,16 +610,24 @@ type ReportWaiterCallsByWaiterParams struct {
 }
 
 type ReportWaiterCallsByWaiterRow struct {
-	WaiterID           pgtype.UUID
-	WaiterName         string
-	Calls              int64
-	Completed          int64
-	AvgResponseSeconds float64
+	WaiterID               pgtype.UUID
+	WaiterName             string
+	Calls                  int64
+	Completed              int64
+	AvgResponseSeconds     float64
+	FastestResponseSeconds float64
+	TopAreaName            string
+	TopTableLabel          string
 }
 
 // Per-waiter call breakdown (FLAG-21). Only calls that were accepted have a waiter; unaccepted calls
 // have no accepted_by and are excluded here (they still count in the headline ReportWaiterCalls).
 // avg_response_seconds is per waiter. Ordered by volume handled.
+// #21: also returns fastest_response_seconds (the waiter's single quickest accept), top_area_name
+// (the area they handled the most calls from) and top_table_label ("most calls from" origin). The
+// two "top" values use correlated subqueries that pick the modal area/table for this waiter in the
+// same window/branch scope; ties break by name/label for a stable answer. NULL when the waiter's
+// calls carried no area/table.
 func (q *Queries) ReportWaiterCallsByWaiter(ctx context.Context, arg ReportWaiterCallsByWaiterParams) ([]ReportWaiterCallsByWaiterRow, error) {
 	rows, err := q.db.Query(ctx, reportWaiterCallsByWaiter,
 		arg.BusinessID,
@@ -415,6 +648,9 @@ func (q *Queries) ReportWaiterCallsByWaiter(ctx context.Context, arg ReportWaite
 			&i.Calls,
 			&i.Completed,
 			&i.AvgResponseSeconds,
+			&i.FastestResponseSeconds,
+			&i.TopAreaName,
+			&i.TopTableLabel,
 		); err != nil {
 			return nil, err
 		}

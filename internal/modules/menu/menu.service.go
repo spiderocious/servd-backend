@@ -25,10 +25,15 @@ type TokenResolver interface {
 	Resolve(ctx context.Context, token string) (GuestScope, bool)
 }
 
-// BusinessInfo gives the menu module the display name + currency for the guest header. Adapted from
-// the business module's Service seam.
+// BusinessInfo gives the menu module the display name + currency for the guest header, and the
+// guest-facing behavioural preferences (#30). Adapted from the business module's Service seam.
 type BusinessInfo interface {
 	NameAndCurrency(ctx context.Context, businessID uuid.UUID) (name string, currency string, ok bool)
+	// GuestPrefs returns the preference flags that shape the guest storefront + checkout (#30/#29):
+	// whether to show prep times, whether to grey out (vs hide) sold-out dishes, the tipping config,
+	// and whether menu prices are shown tax-included (#29). ok=false ⇒ fall back to sensible defaults
+	// (show prep, grey out sold-out, tipping on 10%, prices tax-exclusive).
+	GuestPrefs(ctx context.Context, businessID uuid.UUID) (showPrep, showSoldOut, tipsEnabled bool, defaultTipPercent int, pricesTaxIncluded bool, ok bool)
 }
 
 // service composes the guest menu, drives owner authoring, and is the pricing seam for orders.
@@ -78,12 +83,17 @@ func (s *service) GuestMenuByToken(ctx context.Context, token string) httpx.Serv
 	}
 	cur := s.currency
 	bizName := ""
+	// #30 guest preferences: sensible defaults, overridden by the owner's saved settings.
+	settings := GuestSettings{ShowPrepTimes: true, ShowSoldOut: true, TipsEnabled: true, DefaultTipPercent: 10}
 	if s.biz != nil {
 		if n, c, ok := s.biz.NameAndCurrency(ctx, scope.BusinessID); ok {
 			bizName = n
 			if c != "" {
 				cur = money.Currency(c)
 			}
+		}
+		if sp, ss, te, tip, taxInc, ok := s.biz.GuestPrefs(ctx, scope.BusinessID); ok {
+			settings = GuestSettings{ShowPrepTimes: sp, ShowSoldOut: ss, TipsEnabled: te, DefaultTipPercent: tip, ShowPricesWithTaxIncluded: taxInc}
 		}
 	}
 
@@ -136,11 +146,22 @@ func (s *service) GuestMenuByToken(ctx context.Context, token string) httpx.Serv
 		Business:  GuestBusiness{ID: scope.BusinessID.String(), Name: bizName},
 		MenuGroup: GuestGroup{ID: group.ID.String(), Name: group.Name, Color: group.Color},
 		Currency:  string(cur),
+		Settings:  settings,
 	}
 	for _, c := range cats {
 		gc := GuestCategory{ID: c.ID.String(), Name: c.Name}
 		for _, it := range itemsByCat[c.ID] {
-			gc.Items = append(gc.Items, s.toGuestItem(it, cur, overlay, varsBySet, sidesBySet))
+			gi := s.toGuestItem(it, cur, overlay, varsBySet, sidesBySet)
+			// #30: when the owner turns OFF "show sold-out dishes", hide them entirely rather than
+			// greying them out. When ON, keep them in the list with SoldOut:true (the UI greys them).
+			if gi.SoldOut && !settings.ShowSoldOut {
+				continue
+			}
+			// When prep times are hidden, don't leak them to the guest payload at all.
+			if !settings.ShowPrepTimes {
+				gi.PrepMinutes = nil
+			}
+			gc.Items = append(gc.Items, gi)
 		}
 		// show a category even if empty? No — guests shouldn't see empty tabs.
 		if len(gc.Items) > 0 {
@@ -401,6 +422,25 @@ func (s *service) CreateCategory(ctx context.Context, businessID, groupID uuid.U
 		return persist[CategoryView]("create category", err)
 	}
 	return httpx.Ok(toCategoryView(row), CodeCategorySaved)
+}
+
+// UpdateCategory renames / hides / reorders an existing category (#23 — the Categories tab could
+// create but never edit one, so a typo'd or mis-ordered category was permanent). Tenant-scoped by
+// business_id in the query; a category not in this business is a 404, not a server error. The
+// category is addressed by its own id (not nested under a group) — its group never changes here.
+func (s *service) UpdateCategory(ctx context.Context, businessID, categoryID uuid.UUID, in CategoryInput) httpx.ServiceResult[CategoryView] {
+	if strings.TrimSpace(in.Name) == "" {
+		return failFields[CategoryView](CodeValidation, map[string]string{"name": "required"})
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	row, found, err := s.repo.UpdateCategory(ctx, businessID, categoryID, in)
+	if err != nil {
+		return persist[CategoryView]("update category", err)
+	}
+	if !found {
+		return fail[CategoryView](CodeCategoryNotFound)
+	}
+	return httpx.Ok(toCategoryView(row), CodeCategoryUpdated)
 }
 
 // ListCategories returns a group's categories (FLAG-15). Without this a client has no way to resolve

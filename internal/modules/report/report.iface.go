@@ -15,10 +15,13 @@ type Repository interface {
 	OrderSummary(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) (db.ReportOrderSummaryRow, error)
 	SalesByDay(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportSalesByDayRow, error)
 	PaymentsByMethod(ctx context.Context, businessID uuid.UUID, rng Range) ([]db.ReportPaymentsByMethodRow, error)
+	PaymentItems(ctx context.Context, businessID uuid.UUID, rng Range, status *string, limit int32) ([]db.ReportPaymentItemsRow, error)
 	WaiterCalls(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) (db.ReportWaiterCallsRow, error)
 	SalesByItem(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportSalesByItemRow, error)
 	WaiterCallsByWaiter(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportWaiterCallsByWaiterRow, error)
 	WaiterCallsByReason(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportWaiterCallsByReasonRow, error)
+	RefundsTotal(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) (int64, error)                      // #19
+	RefundsByItem(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportRefundsByItemRow, error) // #19
 }
 
 // controllerService is the owner-facing surface.
@@ -26,6 +29,7 @@ type controllerService interface {
 	Summary(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[SummaryView]
 	Sales(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[[]SalesPoint]
 	Payments(ctx context.Context, businessID uuid.UUID, rng Range) httpx.ServiceResult[[]PaymentSlice]
+	PaymentItems(ctx context.Context, businessID uuid.UUID, rng Range, status string, limit int) httpx.ServiceResult[[]PaymentItemView]
 	WaiterCalls(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[WaiterCallsView]
 	SalesByItem(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range, topN int) httpx.ServiceResult[ItemSalesView]
 	WaiterCallsBreakdown(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[WaiterCallsBreakdown]

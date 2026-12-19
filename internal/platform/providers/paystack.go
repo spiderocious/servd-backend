@@ -101,17 +101,24 @@ func (p *paystack) VerifyCharge(ctx context.Context, ref string) (ChargeResult, 
 			Reference     string `json:"reference"`
 			Authorization struct {
 				AuthorizationCode string `json:"authorization_code"`
+				Last4             string `json:"last4"`
+				CardType          string `json:"card_type"`
+				Bank              string `json:"bank"`
 			} `json:"authorization"`
 		} `json:"data"`
 	}
 	if err := p.http.do(ctx, "GET", "/transaction/verify/"+ref, nil, &out); err != nil {
 		return ChargeResult{}, err
 	}
-	return ChargeResult{
+	res := ChargeResult{
 		ProviderRef: out.Data.Reference,
 		Status:      mapPaystackChargeStatus(out.Data.Status),
 		AuthRef:     out.Data.Authorization.AuthorizationCode,
-	}, nil
+	}
+	if d := (PaymentAuthDetail{CardBrand: strings.ToLower(out.Data.Authorization.CardType), CardLast4: out.Data.Authorization.Last4, BankName: out.Data.Authorization.Bank}); d != (PaymentAuthDetail{}) {
+		res.Auth = &d // #18
+	}
+	return res, nil
 }
 
 func mapPaystackChargeStatus(s string) string {
@@ -283,9 +290,15 @@ func (p *paystack) VerifyWebhook(ctx context.Context, raw []byte, headers map[st
 	var body struct {
 		Event string `json:"event"`
 		Data  struct {
-			Reference string `json:"reference"`
-			Amount    int64  `json:"amount"`
-			Currency  string `json:"currency"`
+			Reference     string `json:"reference"`
+			Amount        int64  `json:"amount"`
+			Currency      string `json:"currency"`
+			Channel       string `json:"channel"` // card | bank | ussd | bank_transfer
+			Authorization struct {
+				Last4    string `json:"last4"`
+				CardType string `json:"card_type"` // e.g. "visa"
+				Bank     string `json:"bank"`       // e.g. "Guaranty Trust Bank"
+			} `json:"authorization"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil {
@@ -295,13 +308,18 @@ func (p *paystack) VerifyWebhook(ctx context.Context, raw []byte, headers map[st
 	if body.Data.Currency == "" {
 		cur = money.NGN
 	}
-	return WebhookEvent{
+	ev := WebhookEvent{
 		Kind:       mapPaystackEvent(body.Event),
 		Reference:  body.Data.Reference,
 		ProviderID: body.Data.Reference, // Paystack keys charges on reference
 		Amount:     money.New(body.Data.Amount, cur),
 		Verified:   true,
-	}, nil
+	}
+	// #18: lift the masked method detail Paystack reports (last-4 + card brand, or the sending bank).
+	if d := (PaymentAuthDetail{CardBrand: strings.ToLower(body.Data.Authorization.CardType), CardLast4: body.Data.Authorization.Last4, BankName: body.Data.Authorization.Bank}); d != (PaymentAuthDetail{}) {
+		ev.Auth = &d
+	}
+	return ev, nil
 }
 
 func mapPaystackEvent(e string) string {

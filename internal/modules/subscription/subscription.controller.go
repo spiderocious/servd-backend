@@ -77,6 +77,19 @@ func (ct *controller) changePlan(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.ChangePlan(c.Request.Context(), biz, req))
 }
 
+// setBillingContact sets/clears the billing contact email (#12).
+func (ct *controller) setBillingContact(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	var req SetBillingContactReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.SetBillingContact(c.Request.Context(), biz, req))
+}
+
 func (ct *controller) setCard(c *gin.Context) {
 	biz, ok := ct.biz(c)
 	if !ok {

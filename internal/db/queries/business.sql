@@ -17,6 +17,15 @@ SELECT * FROM businesses WHERE slug = $1;
 -- settle cash or withdraw within the ≤15m access-token window after suspension.
 SELECT status FROM businesses WHERE id = $1;
 
+-- name: SoftDeleteBusiness :execrows
+-- Owner gap (c): soft-delete. Marks the business 'deleted' + records when/why; NO row purge. Only an
+-- active or suspended business can be deleted (a second delete is a no-op → 0 rows affected, which
+-- the service maps to already-deleted). The money-path suspension gate then locks it out (status !=
+-- active); the service also revokes the tenant's sessions so it bites immediately.
+UPDATE businesses
+SET status = 'deleted', deleted_at = now(), deleted_reason = sqlc.narg(reason), updated_at = now()
+WHERE id = $1 AND status <> 'deleted';
+
 -- name: UpdateBusinessProfile :one
 -- The Profile tab submits the whole object, so the optional business fields (#6) are set to the
 -- value sent (NULL clears) rather than COALESCE'd — name/timezone remain required (arg, not narg).
@@ -92,3 +101,27 @@ RETURNING *;
 
 -- name: GetBusinessSettings :one
 SELECT * FROM business_settings WHERE business_id = $1;
+
+-- #28 onboarding / setup-progress ---------------------------------------------------------------
+
+-- name: GetOnboarding :one
+SELECT * FROM onboarding WHERE business_id = $1;
+
+-- name: DismissOnboarding :one
+-- Upsert: mark the setup card dismissed (created lazily on first dismiss).
+INSERT INTO onboarding (business_id, dismissed, dismissed_at)
+VALUES (sqlc.arg(business_id), true, now())
+ON CONFLICT (business_id) DO UPDATE SET dismissed = true, dismissed_at = now(), updated_at = now()
+RETURNING *;
+
+-- name: CountMenuGroups :one
+SELECT count(*) FROM menu_groups WHERE business_id = $1;
+
+-- name: CountTables :one
+SELECT count(*) FROM tables WHERE business_id = $1;
+
+-- name: CountStaff :one
+-- Non-owner users only — the owner always exists, so "has staff" means at least one invited member.
+SELECT count(*) FROM users u
+LEFT JOIN roles r ON r.id = u.role_id
+WHERE u.business_id = $1 AND (r.kind IS NULL OR r.kind <> 'owner');

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"servd/backend/internal/platform/audit"
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
 
@@ -15,11 +16,15 @@ import (
 // Every query is tenant-scoped by the businessID taken from the caller's token — a resource that
 // belongs to another tenant simply isn't found here (no enumeration), which is the safe default.
 type service struct {
-	repo Repository
+	repo  Repository
+	audit audit.Reader // owner audit-log read model (#14); nil ⇒ audit endpoint unavailable
 }
 
-// NewService assembles the business service.
-func NewService(repo Repository) *service { return &service{repo: repo} }
+// NewService assembles the business service. auditReader is the owner audit read model (#14); it may
+// be nil (then the audit endpoint returns a server-fault rather than panicking).
+func NewService(repo Repository, auditReader audit.Reader) *service {
+	return &service{repo: repo, audit: auditReader}
+}
 
 func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
 func failFields[T any](c codes.Code, f map[string]string) httpx.ServiceResult[T] {
@@ -28,6 +33,14 @@ func failFields[T any](c codes.Code, f map[string]string) httpx.ServiceResult[T]
 func persist[T any](what string, err error) httpx.ServiceResult[T] {
 	return httpx.Err[T](httpx.NewFailure(CodePersist).WithDiagnostic(what + ": " + err.Error()))
 }
+
+// errAuditUnavailable is used only if the audit reader wasn't wired (a composition error, not a
+// user error) — surfaced as a server fault via persist() so it's loud, not silent.
+var errAuditUnavailable = errorString("audit reader not configured")
+
+type errorString string
+
+func (e errorString) Error() string { return string(e) }
 
 // --- profile ---
 
@@ -63,6 +76,133 @@ func (s *service) UpdateProfile(ctx context.Context, businessID uuid.UUID, in Pr
 		return persist[BusinessView]("update profile", err)
 	}
 	return httpx.Ok(toBusinessView(row), CodeProfileSaved)
+}
+
+// DeleteAccount soft-deletes the business (owner gap c — Settings → danger zone). It is destructive
+// and guarded by a type-the-name-to-confirm step: the caller must echo the business's exact name
+// (trimmed, case-insensitive) or it is rejected, so a stray click can't wipe the account. On success
+// the business is marked 'deleted' (NO row purge — retention/purge is a separate policy) and the
+// tenant's live sessions are revoked so the deletion bites immediately (the money-path status gate
+// already blocks any non-active business). Idempotent: deleting an already-deleted business is
+// already-deleted, not an error-after-the-fact.
+func (s *service) DeleteAccount(ctx context.Context, businessID uuid.UUID, in DeleteAccountInput) httpx.ServiceResult[struct{}] {
+	row, found, err := s.repo.GetBusiness(ctx, businessID)
+	if err != nil {
+		return persist[struct{}]("get business", err)
+	}
+	if !found {
+		return fail[struct{}](CodeNotFound)
+	}
+	if row.Status == "deleted" {
+		return fail[struct{}](CodeAlreadyDeleted)
+	}
+	// Confirm-by-name: the typed name must match the stored name exactly (trim + case-insensitive).
+	if !strings.EqualFold(strings.TrimSpace(in.ConfirmName), strings.TrimSpace(row.Name)) {
+		return failFields[struct{}](CodeConfirmNameMismatch, map[string]string{"confirmName": "must match the restaurant name exactly"})
+	}
+	rows, err := s.repo.SoftDelete(ctx, businessID, trimPtr(&in.Reason))
+	if err != nil {
+		return persist[struct{}]("soft delete", err)
+	}
+	if rows == 0 {
+		// Raced with another delete between our read and write.
+		return fail[struct{}](CodeAlreadyDeleted)
+	}
+	// Revoke the tenant's live sessions so the owner can't keep operating through the refresh window.
+	// A revoke failure must not leave the business un-deleted (the status flip already committed), so
+	// surface it as a server fault for retry/alerting rather than rolling back the delete.
+	if err := s.repo.RevokeBusinessSessions(ctx, businessID); err != nil {
+		return persist[struct{}]("revoke sessions", err)
+	}
+	return httpx.Ok(struct{}{}, CodeAccountDeleted)
+}
+
+// --- audit log (#14) ---
+
+// ListAudit returns the owner's audit events (who/what/where/when), newest first — the Settings →
+// Audit log screen. CRITICAL: the business id is taken from the caller's token and forced onto the
+// query, never from a request param, so an owner can only ever read THEIR OWN business's events
+// (the admin console's /admin/audit is the cross-business view; this is not). Optional filters:
+// action (exact match) and since (lower time bound); limit is clamped by the audit lib (≤500).
+func (s *service) ListAudit(ctx context.Context, businessID uuid.UUID, q AuditQuery) httpx.ServiceResult[[]AuditView] {
+	if s.audit == nil {
+		return persist[[]AuditView]("audit", errAuditUnavailable)
+	}
+	events, err := s.audit.List(ctx, audit.Query{
+		BusinessID: businessID.String(), // forced — tenant isolation
+		Action:     strings.TrimSpace(q.Action),
+		Since:      q.Since,
+		Limit:      q.Limit,
+	})
+	if err != nil {
+		return persist[[]AuditView]("list audit", err)
+	}
+	out := make([]AuditView, 0, len(events))
+	for _, e := range events {
+		out = append(out, toAuditView(e))
+	}
+	return httpx.Ok(out, CodeAuditList)
+}
+
+// --- onboarding / setup-progress (#28) ---
+
+// setupSteps is the fixed order the dashboard card renders. Kept here (backend owns which steps
+// count) so the FE stops hardcoding the list.
+var setupStepOrder = []string{"logo", "menu", "tables", "staff"}
+
+// GetOnboarding composes the setup card: each step's done-ness derived LIVE from real signals
+// (logo_url set; menu/tables/staff rows exist), plus the persisted dismissed flag. Nothing is a
+// stored guess, so the card can't drift from reality.
+func (s *service) GetOnboarding(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[OnboardingView] {
+	biz, found, err := s.repo.GetBusiness(ctx, businessID)
+	if err != nil {
+		return persist[OnboardingView]("get business", err)
+	}
+	if !found {
+		return fail[OnboardingView](CodeNotFound)
+	}
+	menuN, tablesN, staffN, err := s.repo.SetupCounts(ctx, businessID)
+	if err != nil {
+		return persist[OnboardingView]("setup counts", err)
+	}
+	dismissed := false
+	if ob, ok, err := s.repo.GetOnboarding(ctx, businessID); err != nil {
+		return persist[OnboardingView]("get onboarding", err)
+	} else if ok {
+		dismissed = ob.Dismissed
+	}
+
+	done := map[string]bool{
+		"logo":   biz.LogoUrl != nil && strings.TrimSpace(*biz.LogoUrl) != "",
+		"menu":   menuN > 0,
+		"tables": tablesN > 0,
+		"staff":  staffN > 0,
+	}
+	return httpx.Ok(buildOnboardingView(done, dismissed), CodeOnboarding)
+}
+
+// DismissOnboarding persists the owner's dismissal of the setup card, then returns the current view
+// (now dismissed:true) so the client has the fresh state in one round trip.
+func (s *service) DismissOnboarding(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[OnboardingView] {
+	if _, err := s.repo.DismissOnboarding(ctx, businessID); err != nil {
+		return persist[OnboardingView]("dismiss onboarding", err)
+	}
+	return s.GetOnboarding(ctx, businessID)
+}
+
+func buildOnboardingView(done map[string]bool, dismissed bool) OnboardingView {
+	v := OnboardingView{
+		Steps: make([]OnboardingStep, 0, len(setupStepOrder)),
+		Total: len(setupStepOrder), Dismissed: dismissed,
+	}
+	for _, id := range setupStepOrder {
+		d := done[id]
+		v.Steps = append(v.Steps, OnboardingStep{ID: id, Done: d})
+		if d {
+			v.CompletedCount++
+		}
+	}
+	return v
 }
 
 // --- branches ---
@@ -205,34 +345,50 @@ func (s *service) SetDeviceLocked(ctx context.Context, businessID, deviceID uuid
 	return httpx.Ok(toDeviceView(dev), CodeDeviceLocked)
 }
 
-// --- settings (opaque jsonb blob the owner app owns the shape of) ---
+// --- settings (#30 typed preferences schema) ---
 
+// GetSettings returns the business's preferences as the typed schema (#30). A business with nothing
+// saved yet gets the full default set (never an empty {} the FE must guess at), so the Preferences
+// tab always renders a complete, correct form. The wire shape is unchanged from the FE's view (a flat
+// object under `settings`), but it is now validated + defaulted, not an opaque passthrough.
 func (s *service) GetSettings(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[SettingsView] {
-	row, found, err := s.repo.GetSettings(ctx, businessID)
+	prefs, _, err := s.loadPreferences(ctx, businessID)
 	if err != nil {
 		return persist[SettingsView]("get settings", err)
 	}
-	if !found {
-		// no settings yet → return an empty object, not a 404 (settings always conceptually exist)
-		return httpx.Ok(SettingsView{BusinessID: businessID.String(), Settings: json.RawMessage("{}")}, CodeSettings)
-	}
-	return httpx.Ok(toSettingsView(row), CodeSettings)
+	return httpx.Ok(SettingsView{BusinessID: businessID.String(), Settings: json.RawMessage(prefs.toJSON())}, CodeSettings)
 }
 
+// UpdateSettings validates the payload into the typed schema (unknown keys dropped, missing keys
+// defaulted, values clamped) and persists it. Rejects a non-object / invalid-JSON body.
 func (s *service) UpdateSettings(ctx context.Context, businessID uuid.UUID, raw json.RawMessage) httpx.ServiceResult[SettingsView] {
-	if len(raw) == 0 || !json.Valid(raw) {
-		return failFields[SettingsView](CodeValidation, map[string]string{"settings": "a valid JSON object is required"})
+	prefs, ok := parsePreferences(raw)
+	if !ok {
+		return failFields[SettingsView](CodeValidation, map[string]string{"settings": "must be a valid preferences object"})
 	}
-	// must be an object, not an array/scalar
-	var probe map[string]any
-	if err := json.Unmarshal(raw, &probe); err != nil {
-		return failFields[SettingsView](CodeValidation, map[string]string{"settings": "must be a JSON object"})
-	}
-	row, err := s.repo.UpsertSettings(ctx, businessID, string(raw))
+	row, err := s.repo.UpsertSettings(ctx, businessID, prefs.toJSON())
 	if err != nil {
 		return persist[SettingsView]("upsert settings", err)
 	}
 	return httpx.Ok(toSettingsView(row), CodeSettingsSaved)
+}
+
+// loadPreferences reads the stored preferences, falling back to defaults when none are saved or the
+// stored value is unparseable (self-healing — a legacy blob never breaks a behavioural read). The
+// bool reports whether a row existed.
+func (s *service) loadPreferences(ctx context.Context, businessID uuid.UUID) (Preferences, bool, error) {
+	row, found, err := s.repo.GetSettings(ctx, businessID)
+	if err != nil {
+		return Preferences{}, false, err
+	}
+	if !found {
+		return defaultPreferences(), false, nil
+	}
+	prefs, ok := parsePreferences(json.RawMessage(row.Settings))
+	if !ok {
+		return defaultPreferences(), true, nil
+	}
+	return prefs, true, nil
 }
 
 // --- cross-module seam ---
@@ -240,6 +396,32 @@ func (s *service) UpdateSettings(ctx context.Context, businessID uuid.UUID, raw 
 func (s *service) BranchExists(ctx context.Context, businessID, branchID uuid.UUID) (bool, error) {
 	_, found, err := s.repo.GetBranch(ctx, businessID, branchID)
 	return found, err
+}
+
+// Preferences exposes the typed, behavioural business preferences to other modules (#30 wiring): the
+// order module reads AutoAccept, the guest flows read Tips/DefaultTip/ShowPrep/ShowSoldOut, and
+// reports read the target prep time (#16). Always returns a complete set (defaults when unsaved), so
+// a caller never has to special-case "no settings yet".
+func (s *service) Preferences(ctx context.Context, businessID uuid.UUID) (BehaviourPrefs, error) {
+	prefs, _, err := s.loadPreferences(ctx, businessID)
+	if err != nil {
+		return BehaviourPrefs{}, err
+	}
+	return BehaviourPrefs{
+		AutoAccept:        prefs.AutoAccept,
+		PrintTicket:       prefs.PrintTicket,
+		TargetPrepMinutes: prefs.targetPrepMinutes(),
+		LateAfterMinutes:  prefs.lateAfterMinutes(),
+		FlagLate:          prefs.FlagLate,
+		ShowPrepTimes:     prefs.ShowPrep,
+		ShowSoldOut:       prefs.ShowSoldOut,
+		TipsEnabled:       prefs.Tips,
+		DefaultTipPercent: prefs.DefaultTip,
+
+		ShowPricesWithTaxIncluded: prefs.ShowPricesWithTaxIncluded,
+		RoundTaxToNearestNaira:    prefs.RoundTaxToNearestNaira,
+		PrintTaxNumbersOnReceipts: prefs.PrintTaxNumbersOnReceipts,
+	}, nil
 }
 
 // trimPtr trims an optional string, returning nil for an empty/blank one.

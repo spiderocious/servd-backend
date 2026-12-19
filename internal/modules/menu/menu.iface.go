@@ -50,6 +50,7 @@ type Repository interface {
 	ListCategories(ctx context.Context, groupID uuid.UUID) ([]CategoryRow, error)
 	ListVisibleCategories(ctx context.Context, groupID uuid.UUID) ([]CategoryRow, error)
 	CreateCategory(ctx context.Context, businessID, groupID uuid.UUID, in CategoryInput) (CategoryRow, error)
+	UpdateCategory(ctx context.Context, businessID, categoryID uuid.UUID, in CategoryInput) (CategoryRow, bool, error)
 
 	// variation + side sets
 	CreateVariationSet(ctx context.Context, businessID, groupID uuid.UUID, name string) (db.VariationSet, error)
