@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"servd/backend/internal/platform/ledger"
+	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/providers"
 	"servd/backend/internal/platform/testinfra"
 
@@ -80,8 +81,15 @@ func (liveGuestOrders) ResolveGuestOrder(ctx context.Context, token, ref string)
 }
 
 func liveService(h *testinfra.Harness) *service {
+	svc, _ := liveServiceWithMock(h)
+	return svc
+}
+
+// liveServiceWithMock also hands back the mock payment provider so a test can script its verify
+// behaviour (e.g. force a verified-amount mismatch to exercise the reconcile amount guard).
+func liveServiceWithMock(h *testinfra.Harness) (*service, *providers.MockPayment) {
 	mock := providers.NewMockPayment(testLog)
-	return NewService(NewRepo(h.Pool), staticProvider{p: mock}, liveOrders{h: h}, liveGuestOrders{}, noopRaw{}, testLog)
+	return NewService(NewRepo(h.Pool), staticProvider{p: mock}, liveOrders{h: h}, liveGuestOrders{}, noopRaw{}, testLog), mock
 }
 
 func TestIntegration_Cash_SettlesOrderAndPostsLedger(t *testing.T) {
@@ -170,6 +178,107 @@ func TestIntegration_Webhook_CapturesAndIsIdempotent(t *testing.T) {
 	h.Pool.QueryRow(ctx, `SELECT count(*) FROM ledger_journals WHERE kind='order_capture'`).Scan(&capJournals)
 	if capJournals != 1 {
 		t.Fatalf("expected exactly one capture journal after replay, got %d", capJournals)
+	}
+}
+
+func TestIntegration_PollFirst_ReconcileSettlesWithoutWebhook(t *testing.T) {
+	h := testinfra.New(t)
+	s := seed(t, h)
+	svc := liveService(h)
+	ctx := context.Background()
+
+	// initiate a pending charge — NO webhook will ever arrive.
+	init := svc.InitiateCharge(ctx, s.biz, InitiateChargeReq{OrderID: s.order.String(), Email: "g@pay.test", Method: MethodCard})
+	if !init.IsOk() {
+		t.Fatalf("initiate failed: %s", init.Failure().Code.Identity)
+	}
+	// the mock VerifyCharge defaults to "successful" — the poll-first reconcile settles it on its own.
+	n, err := svc.ReconcilePending(ctx, 100, 0)
+	if err != nil {
+		t.Fatalf("reconcile failed: %v", err)
+	}
+	if n < 1 {
+		t.Fatalf("reconcile should have settled the pending payment, got %d", n)
+	}
+	var pstatus, ostate string
+	h.Pool.QueryRow(ctx, `SELECT status FROM payments WHERE ref=$1`, init.Value().Ref).Scan(&pstatus)
+	h.Pool.QueryRow(ctx, `SELECT payment_state FROM orders WHERE id=$1`, s.order).Scan(&ostate)
+	if pstatus != StatusSuccessful || ostate != "paid" {
+		t.Fatalf("poll settled payment=%s order=%s want successful/paid (no webhook)", pstatus, ostate)
+	}
+	if n, _ := ledger.NewReader(h.Pool).ImbalanceCount(ctx); n != 0 {
+		t.Fatalf("ledger imbalance=%d want 0", n)
+	}
+}
+
+func TestIntegration_PollFirst_ReconcileThenWebhookIsIdempotent(t *testing.T) {
+	h := testinfra.New(t)
+	s := seed(t, h)
+	svc := liveService(h)
+	ctx := context.Background()
+
+	init := svc.InitiateCharge(ctx, s.biz, InitiateChargeReq{OrderID: s.order.String(), Email: "g@pay.test", Method: MethodCard})
+	payRef := init.Value().Ref
+
+	// settle via poll first...
+	if _, err := svc.ReconcilePending(ctx, 100, 0); err != nil {
+		t.Fatalf("reconcile failed: %v", err)
+	}
+	// ...then a late webhook arrives for the same charge — must NOT double-post.
+	body, _ := json.Marshal(map[string]any{
+		"kind": "charge.success", "reference": payRef, "providerId": "mock_" + payRef,
+		"amountMinor": s.total, "currency": "NGN",
+	})
+	svc.HandleWebhook(ctx, "mock", body, nil)
+	// ...and a second reconcile too (belt and braces).
+	svc.ReconcilePending(ctx, 100, 0)
+
+	var capJournals int
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM ledger_journals WHERE kind='order_capture'`).Scan(&capJournals)
+	if capJournals != 1 {
+		t.Fatalf("poll + webhook + poll must post exactly one capture journal, got %d", capJournals)
+	}
+}
+
+// The reconcile amount guard: when the provider reports a settled charge whose amount differs from
+// what Servd stored, we must NOT capture (no paid order, no capture journal) — the payment is held.
+func TestIntegration_PollFirst_AmountMismatchHoldsNotCaptures(t *testing.T) {
+	h := testinfra.New(t)
+	s := seed(t, h)
+	svc, mock := liveServiceWithMock(h)
+	ctx := context.Background()
+
+	init := svc.InitiateCharge(ctx, s.biz, InitiateChargeReq{OrderID: s.order.String(), Email: "g@pay.test", Method: MethodCard})
+	if !init.IsOk() {
+		t.Fatalf("initiate failed: %s", init.Failure().Code.Identity)
+	}
+	// Provider says "successful" but reports a DIFFERENT amount than the order total (322500).
+	mock.ScriptVerifyAmount(s.total+100, money.NGN)
+
+	if _, err := svc.ReconcilePending(ctx, 100, 0); err != nil {
+		t.Fatalf("reconcile returned an error: %v", err)
+	}
+
+	var pstatus, ostate string
+	h.Pool.QueryRow(ctx, `SELECT status FROM payments WHERE ref=$1`, init.Value().Ref).Scan(&pstatus)
+	h.Pool.QueryRow(ctx, `SELECT payment_state FROM orders WHERE id=$1`, s.order).Scan(&ostate)
+	if pstatus == StatusSuccessful || ostate == "paid" {
+		t.Fatalf("amount mismatch must NOT settle: payment=%s order=%s", pstatus, ostate)
+	}
+	var capJournals int
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM ledger_journals WHERE kind='order_capture'`).Scan(&capJournals)
+	if capJournals != 0 {
+		t.Fatalf("amount mismatch must post NO capture journal, got %d", capJournals)
+	}
+
+	// Once the provider reports the correct amount, the same poll settles it cleanly.
+	mock.ScriptVerifyAmount(s.total, money.NGN)
+	if _, err := svc.ReconcilePending(ctx, 100, 0); err != nil {
+		t.Fatalf("reconcile (correct amount) returned an error: %v", err)
+	}
+	h.Pool.QueryRow(ctx, `SELECT status FROM payments WHERE ref=$1`, init.Value().Ref).Scan(&pstatus)
+	if pstatus != StatusSuccessful {
+		t.Fatalf("a matching amount should settle, got payment=%s", pstatus)
 	}
 }
 

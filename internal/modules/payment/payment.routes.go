@@ -28,6 +28,7 @@ type Deps struct {
 	Orders         OrderLookup
 	GuestOrders    GuestOrderLookup // FLAG-23: resolves a guest's (token, ref) to an order
 	Raw            RawCapture
+	Scheduler      PollScheduler // poll-first backoff schedule (Redis-backed); nil = verify-only
 	Principal      PrincipalFunc
 	Auth           gin.HandlerFunc
 	RequireCollect gin.HandlerFunc // collect-payments
@@ -52,6 +53,9 @@ type Module struct {
 
 func New(d Deps) *Module {
 	svc := NewService(NewRepo(d.Pool), d.Provider, d.Orders, d.GuestOrders, d.Raw, d.Log)
+	if d.Scheduler != nil {
+		svc = svc.WithScheduler(d.Scheduler)
+	}
 	return &Module{
 		controller:     newController(svc, d.RU, d.Principal),
 		svc:            svc,
@@ -88,6 +92,13 @@ func (m *Module) AdminRefund(ctx context.Context, businessID, paymentID uuid.UUI
 	return errors.New(msg)
 }
 
+// ReconcilePending is the worker's poll-first settle pass (RFC §6 poll-first): verify pending
+// payments the on-demand schedule says are due, plus a backstop sweep of pending rows older than
+// backstopOlderThan. Exposed so cmd/worker can tick it like the renewal/payout passes.
+func (m *Module) ReconcilePending(ctx context.Context, batch int32, backstopOlderThan time.Duration) (int, error) {
+	return m.svc.ReconcilePending(ctx, batch, backstopOlderThan)
+}
+
 // Register mounts the payment routes (RFC §10 staff + §6f webhooks).
 func (m *Module) Register(r *gin.RouterGroup) {
 	// staff payment actions — auth + collect-payments (+ suspension gate, BUG-08).
@@ -112,6 +123,9 @@ func (m *Module) Register(r *gin.RouterGroup) {
 			staff.POST("/refund", m.requireRefund, refund)
 		}
 		staff.GET("/:id", m.controller.get)
+		// On-demand "verify now" (poll-first): re-check a payment against the provider immediately and
+		// arm the backoff poll if still pending. No Idempotency-Key — it's a safe, idempotent re-check.
+		staff.POST("/:id/verify", m.controller.verify)
 	}
 	// Payments for an order. The path segment MUST use the SAME wildcard name (`:id`) the order
 	// module registers at `/staff/orders/:id/...` — gin/httprouter forbids two different param names
@@ -130,8 +144,18 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	guestPay = append(guestPay, m.controller.guestInitiate)
 	r.POST("/orders/:tableToken/pay", guestPay...)
 
+	// Guest "I've paid" (poll-first, PUBLIC): verify by the payment ref the Pay-now response gave the
+	// guest. Rate-limited like the other guest routes. The ref (SV-PAY-…) is the unguessable handle.
+	guestVerify := []gin.HandlerFunc{}
+	if m.guestLimiter != nil {
+		guestVerify = append(guestVerify, m.guestLimiter)
+	}
+	guestVerify = append(guestVerify, m.controller.guestVerify)
+	r.POST("/payments/ref/:ref/verify", guestVerify...)
+
 	// webhooks — PUBLIC, unauthenticated, raw-body; signature is the auth (RFC §6f.i)
 	r.POST("/webhooks/payshiga", m.controller.webhook("payshiga"))
 	r.POST("/webhooks/paystack", m.controller.webhook("paystack"))
-	r.POST("/webhooks/mock", m.controller.webhook("mock")) // the mock provider's delayed webhook
+	r.POST("/webhooks/bachs", m.controller.webhook("bachs")) // Bachs X-Bachs-Signature-V2 nudge
+	r.POST("/webhooks/mock", m.controller.webhook("mock"))   // the mock provider's delayed webhook
 }

@@ -25,6 +25,7 @@ const (
 
 	SourceGuest   = "guest"
 	SourceKitchen = "kitchen"
+	SourceStaff   = "staff" // a waiter/staffer raising a "call for help" to the floor (RFC §3e; FE "Call for help")
 )
 
 // --- wire requests ---

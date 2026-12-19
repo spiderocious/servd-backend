@@ -73,6 +73,36 @@ type Config struct {
 	// no bootstrap (an existing operator must already be seeded some other way).
 	AdminBootstrapEmail string
 	AdminBootstrapName  string
+	// Payment holds the real payment-provider credentials. A provider with an empty key is NOT
+	// registered (the mock stays the active provider), so a deploy without keys runs safely on the
+	// mock. Keys live in env / the Brimble dashboard only — never a tracked file, never logged.
+	Payment PaymentConfig
+}
+
+// PaymentConfig configures the real payment providers (RFC §6a: Payshiga-first, Paystack alternate).
+// All values are env-only. An empty key for a provider means "don't register it". Base URLs default
+// to the public hosts; webhook secrets default to the respective API/secret key (classic signing).
+type PaymentConfig struct {
+	PayshigaAPIKey        string
+	PayshigaBaseURL       string
+	PayshigaWebhookSecret string
+	PaystackSecretKey     string
+	PaystackBaseURL       string
+	PaystackWebhookSecret string
+	// Bachs is a third provider (hosted checkout + product catalog). APIKey decides the environment
+	// by prefix: sk_sandbox_ → sandbox, sk_live_ → production, so BaseURL normally stays empty. The
+	// env var is BACHS_KEY (BACHS_API_KEY is accepted as an alias). WebhookSecret is the per-endpoint
+	// whsec_ signing secret from the Bachs dashboard (distinct from the API key — Bachs V2 signatures
+	// are HMAC-SHA256 over "{timestamp}.{rawbody}", not keyed with the API key). ProductID is the one
+	// dashboard product a per-order checkout prices dynamically (Servd stays the price authority); an
+	// empty key OR an empty product id means "don't register Bachs".
+	BachsAPIKey        string
+	BachsBaseURL       string
+	BachsWebhookSecret string
+	BachsProductID     string
+	// CallbackURL is where a hosted checkout redirects the payer after paying (both providers). The
+	// guest app's "payment done" screen; settlement itself is poll/webhook-driven, not this redirect.
+	CallbackURL string
 }
 
 // MailConfig configures outbound email. The provider is pluggable (RFC SoC): "resend" uses the
@@ -142,6 +172,19 @@ func Load() (Config, error) {
 			AssetBase: getenv("MAIL_ASSET_BASE", "https://getservd.io/email"),
 			SiteURL:   getenv("MAIL_SITE_URL", "https://getservd.io"),
 		},
+		Payment: PaymentConfig{
+			PayshigaAPIKey:        strings.TrimSpace(os.Getenv("PAYSHIGA_API_KEY")),
+			PayshigaBaseURL:       strings.TrimSpace(os.Getenv("PAYSHIGA_BASE_URL")),
+			PayshigaWebhookSecret: strings.TrimSpace(os.Getenv("PAYSHIGA_WEBHOOK_SECRET")),
+			PaystackSecretKey:     strings.TrimSpace(os.Getenv("PAYSTACK_SECRET_KEY")),
+			PaystackBaseURL:       strings.TrimSpace(os.Getenv("PAYSTACK_BASE_URL")),
+			PaystackWebhookSecret: strings.TrimSpace(os.Getenv("PAYSTACK_WEBHOOK_SECRET")),
+			BachsAPIKey:           firstNonEmpty(os.Getenv("BACHS_KEY"), os.Getenv("BACHS_API_KEY")),
+			BachsBaseURL:          strings.TrimSpace(os.Getenv("BACHS_BASE_URL")),
+			BachsWebhookSecret:    strings.TrimSpace(os.Getenv("BACHS_WEBHOOK_SECRET")),
+			BachsProductID:        strings.TrimSpace(os.Getenv("BACHS_PRODUCT_ID")),
+			CallbackURL:           strings.TrimSpace(os.Getenv("PAYMENT_CALLBACK_URL")),
+		},
 	}
 
 	// Resolve the auth limiter (FLAG-10). An explicit AUTH_RATE_LIMIT_* env wins in ANY environment.
@@ -195,6 +238,17 @@ func getenv(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// firstNonEmpty returns the first trimmed-non-empty value — used where one setting is read from any
+// of several env var names (e.g. BACHS_KEY with BACHS_API_KEY as an accepted alias).
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 func splitCSV(s string) []string {

@@ -47,3 +47,19 @@ SELECT * FROM payments WHERE order_id = $1 ORDER BY created_at;
 
 -- name: ListPaymentsForBranchBusiness :many
 SELECT * FROM payments WHERE business_id = sqlc.arg(business_id) ORDER BY created_at DESC LIMIT sqlc.arg(lim);
+
+-- name: GetPaymentByID :one
+-- System reconcile fetch (NOT tenant-scoped): the worker reconcile pass and the on-demand verify
+-- path resolve a payment by id alone to re-check it against the provider. Tenant scoping is enforced
+-- at the API boundary before this is reached; the reconciler is a trusted system job.
+SELECT * FROM payments WHERE id = $1;
+
+-- name: ListPendingPaymentsToReconcile :many
+-- The poll-first reconcile backstop: pending payments that have a provider ref (so there is
+-- something to verify) and were created before the cutoff, oldest first. The Redis poll schedule
+-- drives the tight cadence; this query is the self-healing net that catches anything the schedule
+-- lost (a worker restart, a dropped schedule entry).
+SELECT * FROM payments
+WHERE status = 'pending' AND provider_ref IS NOT NULL AND created_at < sqlc.arg(older_than)
+ORDER BY created_at
+LIMIT sqlc.arg(lim);

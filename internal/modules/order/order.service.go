@@ -37,6 +37,7 @@ type service struct {
 	pricer   Pricer
 	taxer    Taxer
 	tokens   TokenResolver
+	tables   TableResolver // optional: resolves a table id → branch for the staff order path; may be nil
 	currency money.Currency
 	log      *slog.Logger
 }
@@ -50,6 +51,10 @@ func NewService(repo Repository, pricer Pricer, taxer Taxer, tokens TokenResolve
 	}
 	return &service{repo: repo, pricer: pricer, taxer: taxer, tokens: tokens, currency: c, log: log}
 }
+
+// WithTables wires the table resolver used by the staff order-placement path (composition root).
+// Without it, PlaceStaffOrder returns CodeStaffOrderUnavailable rather than placing blind.
+func (s *service) WithTables(t TableResolver) *service { s.tables = t; return s }
 
 func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
 func failFields[T any](c codes.Code, f map[string]string) httpx.ServiceResult[T] {
@@ -75,6 +80,16 @@ func (s *service) PlaceOrder(ctx context.Context, token string, req PlaceOrderRe
 	if !ok {
 		return fail[OrderView](CodeBadToken)
 	}
+	return s.placeInScope(ctx, scope, req)
+}
+
+// placeInScope is the shared placement pipeline for BOTH the guest path (PlaceOrder, scope from a
+// table token) and the staff path (PlaceStaffOrder, scope from an authenticated waiter + table id).
+// Given a resolved {business, branch, table}, it prices every line server-side against the live menu,
+// freezes tax, and in one tx inserts the order + snapshotted lines + kitchen ticket + per-line tick
+// rows + the order.created SSE. Keeping it one function is what lets the two entry points share every
+// invariant (pricing, sold-out rejection, immutability, one-ticket-per-order) with zero duplication.
+func (s *service) placeInScope(ctx context.Context, scope GuestScope, req PlaceOrderReq) httpx.ServiceResult[OrderView] {
 	if len(req.Lines) == 0 {
 		return fail[OrderView](CodeEmptyOrder)
 	}
@@ -242,6 +257,38 @@ func (s *service) PlaceOrder(ctx context.Context, token string, req PlaceOrderRe
 		return persist[OrderView]("place order", txErr)
 	}
 	return httpx.Ok(out, CodeOrderPlaced)
+}
+
+// ============================ PLACE ORDER (staff "add to order") ============================
+
+// PlaceStaffOrder lets a waiter enter an order on behalf of a table (the FE "Add to order" action).
+// Unlike the guest path there is no table token: scope comes from the authenticated staffer's
+// business + the branch in the path + the tableId in the body, which must resolve to a real table in
+// that business+branch (tenant guard — a foreign/unknown table is CodeTableNotFound, never placed).
+//
+// Per the approved design: it does NOT mutate an existing order (orders are immutable, one ticket
+// each). It creates a NEW order on the table's open session so it batch-settles with the rest of the
+// bill, and AUTO-OPENS a session if the table has none (a waiter taking an order implies the table is
+// occupied — the floor then shows it immediately). Pay-after only (the waiter is at the table).
+func (s *service) PlaceStaffOrder(ctx context.Context, businessID, branchID, tableID uuid.UUID, req PlaceOrderReq) httpx.ServiceResult[OrderView] {
+	if s.tables == nil {
+		return fail[OrderView](CodeStaffOrderUnavailable)
+	}
+	// Tenant + branch guard: the table must belong to this business and the named branch.
+	tableBranch, ok := s.tables.ResolveTable(ctx, businessID, tableID)
+	if !ok {
+		return fail[OrderView](CodeTableNotFound)
+	}
+	if tableBranch != branchID {
+		return failFields[OrderView](CodeValidation, map[string]string{"tableId": "not in this branch"})
+	}
+	// Auto-open the table's session if it has none, so the order attaches and the floor reflects it.
+	if _, found, err := s.repo.GetOpenSessionForTable(ctx, tableID); err == nil && !found {
+		if _, oerr := s.repo.OpenTableSession(ctx, businessID, branchID, tableID, nil); oerr != nil {
+			return persist[OrderView]("auto-open session", oerr)
+		}
+	}
+	return s.placeInScope(ctx, GuestScope{BusinessID: businessID, BranchID: branchID, TableID: tableID}, req)
 }
 
 // ============================ TRACK / READ ============================
@@ -806,6 +853,25 @@ func (s *service) Floor(ctx context.Context, businessID, branchID uuid.UUID) htt
 		out = append(out, ft)
 	}
 	return httpx.Ok(out, CodeFloor)
+}
+
+// OpenSessionsForBusiness is the cross-module occupancy read (see order.Service): one TableOccupancy
+// per table with an open session, keyed by table id across every branch, so the table module's owner
+// list can mark occupied tables without importing order. Unoccupied tables are simply absent.
+func (s *service) OpenSessionsForBusiness(ctx context.Context, businessID uuid.UUID) (map[uuid.UUID]TableOccupancy, error) {
+	sessions, err := s.repo.ListOpenSessionsForBusiness(ctx, businessID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]TableOccupancy, len(sessions))
+	for _, sess := range sessions {
+		out[sess.TableID] = TableOccupancy{
+			SessionID:   sess.ID,
+			SeatedCount: sess.SeatedCount,
+			OpenedAt:    sess.OpenedAt,
+		}
+	}
+	return out, nil
 }
 
 // AssignSession sets (or clears) the waiter who owns a table session — "this is Blessing's table"

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"servd/backend/internal/modules/order"
+	"servd/backend/internal/modules/payment"
 	"servd/backend/internal/modules/payout"
 	"servd/backend/internal/modules/subscription"
 	"servd/backend/internal/platform/config"
@@ -105,6 +106,14 @@ func run() error {
 	// (debiting available in the same tx), then verify-before-retry the ones still processing.
 	payoutSvc := payout.NewService(payout.NewRepo(pg.Pool()), registry, ledger.NewReader(pg.Pool()), payout.StaticBanks{}, log)
 	go runPayouts(ctx, payoutSvc, log)
+
+	// Payment reconcile (poll-first, RFC §6): the PRIMARY settle channel for order payments — verify
+	// pending charges against the provider on a schedule (the on-demand "I've paid" poll + a backstop
+	// sweep), independent of whether any webhook arrives. Nil orders/guestOrders/raw: reconcile only
+	// touches the payment + ledger + order payment-state, never the order-lookup seams.
+	paymentSvc := payment.NewService(payment.NewRepo(pg.Pool()), registry, nil, nil, nil, log).
+		WithScheduler(payment.NewRedisPollScheduler(rc.Raw()))
+	go runPaymentReconcile(ctx, paymentSvc, log)
 
 	// Drain loop — blocks until the signal cancels ctx.
 	worker.Run(ctx)
@@ -200,6 +209,32 @@ func runPayouts(ctx context.Context, svc payout.Service, log *slog.Logger) {
 				log.Warn("payout verify tick failed", "err", err.Error())
 			} else if n > 0 {
 				log.Info("payouts settled on verify", "count", n)
+			}
+		}
+	}
+}
+
+// runPaymentReconcile ticks every 10s, running the poll-first settle pass: verify the pending
+// payments the on-demand "I've paid" schedule says are due (tight, user-initiated cadence) plus a
+// backstop sweep of pending rows older than 30s (self-healing — catches anything a restart dropped).
+// This is the PRIMARY way an order payment settles; a provider webhook, if it arrives, only makes it
+// happen sooner. A tight tick keeps a just-paid guest's tracker fresh without hammering the provider,
+// because the schedule widens per-ref. Errors are logged and the loop continues.
+func runPaymentReconcile(ctx context.Context, svc payment.Reconciler, log *slog.Logger) {
+	t := time.NewTicker(10 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := svc.ReconcilePending(ctx, 100, 30*time.Second)
+			if err != nil {
+				log.Warn("payment reconcile tick failed", "err", err.Error())
+				continue
+			}
+			if n > 0 {
+				log.Info("payments reconciled", "count", n)
 			}
 		}
 	}

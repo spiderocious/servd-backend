@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -89,6 +90,37 @@ type GetPaymentParams struct {
 
 func (q *Queries) GetPayment(ctx context.Context, arg GetPaymentParams) (Payment, error) {
 	row := q.db.QueryRow(ctx, getPayment, arg.ID, arg.BusinessID)
+	var i Payment
+	err := row.Scan(
+		&i.ID,
+		&i.Ref,
+		&i.BusinessID,
+		&i.OrderID,
+		&i.SubscriptionID,
+		&i.Provider,
+		&i.ProviderRef,
+		&i.Method,
+		&i.AmountMinor,
+		&i.FeeMinor,
+		&i.Currency,
+		&i.Status,
+		&i.Channel,
+		&i.HostedUrl,
+		&i.CreatedAt,
+		&i.PaidAt,
+	)
+	return i, err
+}
+
+const getPaymentByID = `-- name: GetPaymentByID :one
+SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at FROM payments WHERE id = $1
+`
+
+// System reconcile fetch (NOT tenant-scoped): the worker reconcile pass and the on-demand verify
+// path resolve a payment by id alone to re-check it against the provider. Tenant scoping is enforced
+// at the API boundary before this is reached; the reconciler is a trusted system job.
+func (q *Queries) GetPaymentByID(ctx context.Context, id uuid.UUID) (Payment, error) {
+	row := q.db.QueryRow(ctx, getPaymentByID, id)
 	var i Payment
 	err := row.Scan(
 		&i.ID,
@@ -260,6 +292,59 @@ SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, 
 
 func (q *Queries) ListPaymentsForOrder(ctx context.Context, orderID pgtype.UUID) ([]Payment, error) {
 	rows, err := q.db.Query(ctx, listPaymentsForOrder, orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Payment{}
+	for rows.Next() {
+		var i Payment
+		if err := rows.Scan(
+			&i.ID,
+			&i.Ref,
+			&i.BusinessID,
+			&i.OrderID,
+			&i.SubscriptionID,
+			&i.Provider,
+			&i.ProviderRef,
+			&i.Method,
+			&i.AmountMinor,
+			&i.FeeMinor,
+			&i.Currency,
+			&i.Status,
+			&i.Channel,
+			&i.HostedUrl,
+			&i.CreatedAt,
+			&i.PaidAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPendingPaymentsToReconcile = `-- name: ListPendingPaymentsToReconcile :many
+SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at FROM payments
+WHERE status = 'pending' AND provider_ref IS NOT NULL AND created_at < $1
+ORDER BY created_at
+LIMIT $2
+`
+
+type ListPendingPaymentsToReconcileParams struct {
+	OlderThan time.Time
+	Lim       int32
+}
+
+// The poll-first reconcile backstop: pending payments that have a provider ref (so there is
+// something to verify) and were created before the cutoff, oldest first. The Redis poll schedule
+// drives the tight cadence; this query is the self-healing net that catches anything the schedule
+// lost (a worker restart, a dropped schedule entry).
+func (q *Queries) ListPendingPaymentsToReconcile(ctx context.Context, arg ListPendingPaymentsToReconcileParams) ([]Payment, error) {
+	rows, err := q.db.Query(ctx, listPendingPaymentsToReconcile, arg.OlderThan, arg.Lim)
 	if err != nil {
 		return nil, err
 	}

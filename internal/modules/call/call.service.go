@@ -156,6 +156,36 @@ func (s *service) CreateKitchenCall(ctx context.Context, businessID, branchID uu
 	return httpx.Ok(s.viewWithReason(ctx, out), CodeCallCreated)
 }
 
+// ============================ staff "call for help" ============================
+
+// CreateStaffCall raises a help call from a staffer on the floor (source=staff) — the FE "Call for
+// help" action. It lands on the same waiter/manager calls board as guest and kitchen calls (same
+// accept/pass/done lifecycle), so no new surface is needed; it is just a call whose source marks it
+// as staff-raised. No 2-min throttle (that guards against guest spam, not staff). The table/area are
+// optional — a waiter asking for a hand may not be tied to one table.
+func (s *service) CreateStaffCall(ctx context.Context, businessID, branchID uuid.UUID, tableID, areaID *uuid.UUID, note *string) httpx.ServiceResult[CallView] {
+	if note != nil && utf8.RuneCountInString(*note) > 140 {
+		return fail[CallView](CodeNoteTooLong)
+	}
+	var out db.Call
+	txErr := s.repo.Tx(ctx, func(r Repository) error {
+		c, err := r.CreateCall(ctx, db.CreateCallParams{
+			BusinessID: businessID, BranchID: branchID,
+			TableID: optUUID(tableID), AreaID: optUUID(areaID),
+			Note: note, Source: SourceStaff, EstimateSeconds: defaultEstimateSeconds,
+		})
+		if err != nil {
+			return err
+		}
+		out = c
+		return s.emit(r, EventCallCreated, c)
+	})
+	if txErr != nil {
+		return persist[CallView]("create staff call", txErr)
+	}
+	return httpx.Ok(s.viewWithReason(ctx, out), CodeCallCreated)
+}
+
 // ============================ staff board ============================
 
 func (s *service) ListCalls(ctx context.Context, branchID uuid.UUID, status string) httpx.ServiceResult[[]CallView] {

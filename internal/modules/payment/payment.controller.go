@@ -119,6 +119,31 @@ func (ct *controller) get(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.GetPayment(c.Request.Context(), biz, id))
 }
 
+// verify is the staff/owner on-demand "check this payment now" — verify against the provider and
+// return fresh state, arming a background poll if still pending.
+func (ct *controller) verify(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	id, ok := ct.idParam(c, "id")
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.VerifyNow(c.Request.Context(), biz, id))
+}
+
+// guestVerify is the PUBLIC guest "I've paid" tap: verify by the unguessable payment ref the guest
+// holds. No auth — the ref is the handle (same posture as the order tracker).
+func (ct *controller) guestVerify(c *gin.Context) {
+	ref := strings.TrimSpace(c.Param("ref"))
+	if ref == "" {
+		ct.ru.FailCode(c, codes.ReqMalformed)
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.VerifyNowByRef(c.Request.Context(), ref))
+}
+
 func (ct *controller) listForOrder(c *gin.Context) {
 	if _, ok := ct.biz(c); !ok {
 		return

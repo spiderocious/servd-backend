@@ -72,6 +72,15 @@ func (m *Module) Init(ctx context.Context) error {
 	return messages.MustHave(requiredMessageKeys()...)
 }
 
+// WireTables injects the table resolver used by the staff order-placement path. Called from the
+// composition root AFTER the table module is built (order is constructed before table), so it is a
+// post-construction wire rather than a Dep. A no-op if the service isn't the concrete type.
+func (m *Module) WireTables(t TableResolver) {
+	if s, ok := m.Service.(*service); ok {
+		s.WithTables(t)
+	}
+}
+
 // Register mounts the order + ticket + table-session routes (RFC §10).
 func (m *Module) Register(r *gin.RouterGroup) {
 	// ---- guest (public, rate-limited) ----
@@ -97,6 +106,8 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	branch.Use(m.auth)
 	{
 		branch.GET("/orders", m.requireTakeOrders, m.controller.listOrders)   // register board
+		// "Add to order": a waiter places an order on behalf of a table. take-orders (waiters/managers).
+		branch.POST("/orders", m.requireTakeOrders, m.controller.placeStaffOrder)
 		branch.GET("/tickets", m.requireTakeOrders, m.controller.listTickets) // kitchen display
 		branch.POST("/sessions", m.requireManageTables, m.controller.openSession)
 		// GAP 9: the waiter floor plan — occupancy/ownership of the branch's open tables. take-orders

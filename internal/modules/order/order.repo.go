@@ -214,6 +214,10 @@ func (r *pgRepo) ListOpenSessionsForBranch(ctx context.Context, businessID, bran
 	return r.q.ListOpenSessionsForBranch(ctx, db.ListOpenSessionsForBranchParams{BusinessID: businessID, BranchID: branchID})
 }
 
+func (r *pgRepo) ListOpenSessionsForBusiness(ctx context.Context, businessID uuid.UUID) ([]db.TableSession, error) {
+	return r.q.ListOpenSessionsForBusiness(ctx, businessID)
+}
+
 func (r *pgRepo) SetSessionOwner(ctx context.Context, businessID, sessionID uuid.UUID, ownerUserID *uuid.UUID) error {
 	var owner pgtype.UUID
 	if ownerUserID != nil {

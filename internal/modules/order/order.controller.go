@@ -75,6 +75,30 @@ func (ct *controller) track(c *gin.Context) {
 
 // --- staff: orders ---
 
+// placeStaffOrder lets a waiter enter an order for a table ("add to order"). business from the
+// principal, branch from the path, tableId from the body.
+func (ct *controller) placeStaffOrder(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	branchID, ok := ct.idParam(c, "branchId")
+	if !ok {
+		return
+	}
+	var req StaffPlaceOrderReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	tableID, err := uuid.Parse(strings.TrimSpace(req.TableID))
+	if err != nil {
+		ct.ru.FailCode(c, CodeValidation)
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.PlaceStaffOrder(c.Request.Context(), biz, branchID, tableID,
+		PlaceOrderReq{Lines: req.Lines, Note: req.Note}))
+}
+
 func (ct *controller) getOrder(c *gin.Context) {
 	biz, ok := ct.biz(c)
 	if !ok {

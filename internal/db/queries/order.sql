@@ -31,6 +31,13 @@ SELECT * FROM table_sessions
 WHERE business_id = sqlc.arg(business_id) AND branch_id = sqlc.arg(branch_id) AND closed_at IS NULL
 ORDER BY opened_at;
 
+-- name: ListOpenSessionsForBusiness :many
+-- Every currently-open (not closed) table session across the business, for the owner Tables list's
+-- occupancy overlay (all branches in one read). Keyed by table_id at the call site.
+SELECT * FROM table_sessions
+WHERE business_id = sqlc.arg(business_id) AND closed_at IS NULL
+ORDER BY opened_at;
+
 -- name: SetSessionSeatedCount :exec
 UPDATE table_sessions SET seated_count = sqlc.narg(seated_count) WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
 

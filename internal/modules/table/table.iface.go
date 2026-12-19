@@ -38,6 +38,29 @@ type Repository interface {
 	CountBusinessScansSince(ctx context.Context, businessID uuid.UUID, since time.Time) (int64, error)
 }
 
+// OccupancyLookup is the narrow cross-module read the table module depends on to show live table
+// occupancy on the owner list, without importing the order module. The order module satisfies it
+// (OpenSessionsForBusiness), adapted at the composition root. A table absent from the returned map
+// is unoccupied. Optional: when nil (not wired), the list simply omits occupancy.
+type OccupancyLookup interface {
+	OpenSessionsForBusiness(ctx context.Context, businessID uuid.UUID) (map[uuid.UUID]Occupancy, error)
+}
+
+// Occupancy is the live-occupancy slice of a table the owner list shows. Mirror of
+// order.TableOccupancy through the one-way seam.
+type Occupancy struct {
+	SessionID   uuid.UUID
+	SeatedCount *int32
+	OpenedAt    time.Time
+}
+
+// Resolver is the table module's narrow cross-module read seam: resolve a table by id within a
+// business, for other modules (e.g. order's staff order-placement tenant guard). Module.Service
+// satisfies it. Kept small on purpose; other modules depend on this, never on controllerService.
+type Resolver interface {
+	Get(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[TableView]
+}
+
 // controllerService is the surface the controllers call.
 type controllerService interface {
 	Create(ctx context.Context, businessID uuid.UUID, req CreateTableReq) httpx.ServiceResult[TableView]

@@ -15,13 +15,18 @@ import (
 
 type service struct {
 	repo      Repository
-	guestBase string // <guestBase>/t/<token> is the QR short-link
+	occupancy OccupancyLookup // optional cross-module read for live occupancy on the owner list; may be nil
+	guestBase string          // <guestBase>/t/<token> is the QR short-link
 	now       func() time.Time
 }
 
 func NewService(repo Repository, guestBase string) *service {
 	return &service{repo: repo, guestBase: strings.TrimRight(guestBase, "/"), now: time.Now}
 }
+
+// WithOccupancy wires the occupancy lookup (composition root). Without it the owner list still works,
+// it just omits the occupancy overlay.
+func (s *service) WithOccupancy(o OccupancyLookup) *service { s.occupancy = o; return s }
 
 func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
 func failFields[T any](c codes.Code, f map[string]string) httpx.ServiceResult[T] {
@@ -72,9 +77,24 @@ func (s *service) List(ctx context.Context, businessID uuid.UUID) httpx.ServiceR
 	if err != nil {
 		return persist[[]TableView]("list tables", err)
 	}
+	// Live-occupancy overlay (best-effort): one read of the business's open sessions, so the owner UI
+	// can hide "open for walk-in" on a table that already has one. A lookup failure must not sink the
+	// list — tables still render, just without the overlay.
+	var occ map[uuid.UUID]Occupancy
+	if s.occupancy != nil {
+		if m, oerr := s.occupancy.OpenSessionsForBusiness(ctx, businessID); oerr == nil {
+			occ = m
+		}
+	}
 	out := make([]TableView, 0, len(rows))
 	for _, t := range rows {
-		out = append(out, toTableView(t))
+		v := toTableView(t)
+		if o, ok := occ[t.ID]; ok {
+			v.Occupancy = &TableOccupancyView{
+				SessionID: o.SessionID.String(), SeatedCount: o.SeatedCount, OpenedAt: iso(o.OpenedAt),
+			}
+		}
+		out = append(out, v)
 	}
 	return httpx.Ok(out, CodeTableList)
 }

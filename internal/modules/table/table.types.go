@@ -63,6 +63,18 @@ type TableView struct {
 	// groups" editor can pre-fill the current selection. Omitted (nil) on the list view to avoid an
 	// N+1; present and possibly empty ([]) on GET /owner/tables/:id.
 	MenuGroupIDs []string `json:"menuGroupIds,omitempty"`
+	// Occupancy is the table's live session (seated/opened) when it currently has an open one, else
+	// null. Populated on the owner list (GET /owner/tables) so the UI can hide "open for walk-in" on
+	// an already-open table; null everywhere it isn't computed. Distinct from Status, which is the
+	// table's config state (active/paused), not whether guests are seated right now.
+	Occupancy *TableOccupancyView `json:"occupancy"`
+}
+
+// TableOccupancyView is a table's current open session, shown on the owner list.
+type TableOccupancyView struct {
+	SessionID   string `json:"sessionId"`
+	SeatedCount *int32 `json:"seatedCount"`
+	OpenedAt    string `json:"openedAt"` // ISO
 }
 
 // QRView is the QR short-link + the raw token (the client renders the QR image from the link).

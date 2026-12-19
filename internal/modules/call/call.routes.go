@@ -74,6 +74,10 @@ func (m *Module) Register(r *gin.RouterGroup) {
 
 	// kitchen "order is late" call
 	r.POST("/staff/kitchen/call-waiter", m.auth, m.requireTableCalls, m.kitchenCall)
+
+	// staff "call for help" — a waiter/staffer raising a hand to the floor (source=staff). Same board
+	// and lifecycle as every other call; table/area optional.
+	r.POST("/staff/calls/help", m.auth, m.requireTableCalls, m.staffHelp)
 }
 
 // kitchenCallReq is the body for the kitchen "order is late" call — the kitchen client already has
@@ -102,6 +106,32 @@ func (m *Module) kitchenCall(c *gin.Context) {
 	httpx.Result(m.controller.ru, c, m.svc.CreateKitchenCall(
 		c.Request.Context(), biz, branchID,
 		parseOpt(req.TableID), parseOpt(req.AreaID), parseOpt(req.LinkedOrderID), req.Note,
+	))
+}
+
+// staffHelpReq is the body for a staff "call for help" — table/area optional (a waiter asking for a
+// hand may not be tied to a specific table), plus an optional note.
+type staffHelpReq struct {
+	TableID *string `json:"tableId"`
+	AreaID  *string `json:"areaId"`
+	Note    *string `json:"note"`
+}
+
+func (m *Module) staffHelp(c *gin.Context) {
+	biz, _, ok := m.controller.principals(c)
+	if !ok {
+		return
+	}
+	_, branchS, _, _ := m.controller.principal(c)
+	branchID, err := uuid.Parse(branchS)
+	if err != nil {
+		m.controller.ru.FailCode(c, codes.ReqValidation)
+		return
+	}
+	var req staffHelpReq
+	_ = c.ShouldBindJSON(&req)
+	httpx.Result(m.controller.ru, c, m.svc.CreateStaffCall(
+		c.Request.Context(), biz, branchID, parseOpt(req.TableID), parseOpt(req.AreaID), req.Note,
 	))
 }
 

@@ -23,6 +23,7 @@ type Deps struct {
 	RequireManageTables gin.HandlerFunc
 	RequireTakeOrders  gin.HandlerFunc // GAP 3: staff floor read of table labels
 	ScanLimiter        gin.HandlerFunc // optional public-hit limiter
+	Occupancy          OccupancyLookup // optional: live occupancy overlay on the owner list (order module)
 }
 
 type Module struct {
@@ -36,6 +37,9 @@ type Module struct {
 
 func New(d Deps) *Module {
 	svc := NewService(NewRepo(d.Pool), d.GuestBaseURL)
+	if d.Occupancy != nil {
+		svc = svc.WithOccupancy(d.Occupancy)
+	}
 	return &Module{
 		controller:          newController(svc, d.RU, d.Principal),
 		Service:             svc,

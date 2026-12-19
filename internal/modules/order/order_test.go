@@ -350,6 +350,16 @@ func (f *fakeRepo) ListOpenSessionsForBranch(ctx context.Context, biz, branch uu
 	return out, nil
 }
 
+func (f *fakeRepo) ListOpenSessionsForBusiness(ctx context.Context, biz uuid.UUID) ([]db.TableSession, error) {
+	out := []db.TableSession{}
+	for _, s := range f.sessions {
+		if s.BusinessID == biz && s.ClosedAt == nil {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeRepo) SetSessionSeatedCount(ctx context.Context, biz, id uuid.UUID, seated *int32) error {
 	s := f.sessions[id]
 	s.SeatedCount = seated
@@ -452,6 +462,20 @@ type fakeTokens struct {
 }
 
 func (t fakeTokens) Resolve(_ context.Context, _ string) (GuestScope, bool) { return t.scope, t.ok }
+
+// fakeTables is a scripted TableResolver: tableID → branch, within the business it was built for.
+type fakeTables struct {
+	biz    uuid.UUID
+	byID   map[uuid.UUID]uuid.UUID // tableID → branchID
+}
+
+func (f fakeTables) ResolveTable(_ context.Context, businessID, tableID uuid.UUID) (uuid.UUID, bool) {
+	if businessID != f.biz {
+		return uuid.Nil, false
+	}
+	br, ok := f.byID[tableID]
+	return br, ok
+}
 
 // ============================ harness ============================
 
@@ -992,6 +1016,78 @@ func TestSetSeatedCount_Updates(t *testing.T) {
 	r := svc.SetSeatedCount(context.Background(), scope.BusinessID, sessionID, &n)
 	if !r.IsOk() || r.Value().SeatedCount == nil || *r.Value().SeatedCount != 4 {
 		t.Fatalf("seated count not set: %+v", r.Value())
+	}
+}
+
+// ============================ staff order placement ("add to order") ============================
+
+func TestPlaceStaffOrder_PlacesAndAutoOpensSession(t *testing.T) {
+	svc, repo, scope, itemID := build(t)
+	svc.WithTables(fakeTables{biz: scope.BusinessID, byID: map[uuid.UUID]uuid.UUID{scope.TableID: scope.BranchID}})
+
+	r := svc.PlaceStaffOrder(context.Background(), scope.BusinessID, scope.BranchID, scope.TableID,
+		PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 2}}})
+	if !r.IsOk() {
+		t.Fatalf("staff order should place: %+v", r.Failure())
+	}
+	// a session was auto-opened for the table (the floor now shows it occupied)
+	if _, found, _ := repo.GetOpenSessionForTable(context.Background(), scope.TableID); !found {
+		t.Fatal("placing a staff order should auto-open the table session")
+	}
+	// the order carries the two-line total (price 1500.00 × 2 + 7.5% tax)
+	if r.Value().Total.Amount() != 322500 {
+		t.Fatalf("unexpected total: %d", r.Value().Total.Amount())
+	}
+}
+
+func TestPlaceStaffOrder_RejectsForeignTable(t *testing.T) {
+	svc, _, scope, itemID := build(t)
+	// resolver knows the business but NOT this table id → not found
+	svc.WithTables(fakeTables{biz: scope.BusinessID, byID: map[uuid.UUID]uuid.UUID{}})
+	r := svc.PlaceStaffOrder(context.Background(), scope.BusinessID, scope.BranchID, uuid.New(),
+		PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}})
+	assertFail(t, r, CodeTableNotFound)
+}
+
+func TestPlaceStaffOrder_RejectsBranchMismatch(t *testing.T) {
+	svc, _, scope, itemID := build(t)
+	// table resolves, but to a DIFFERENT branch than the path names
+	otherBranch := uuid.New()
+	svc.WithTables(fakeTables{biz: scope.BusinessID, byID: map[uuid.UUID]uuid.UUID{scope.TableID: otherBranch}})
+	r := svc.PlaceStaffOrder(context.Background(), scope.BusinessID, scope.BranchID, scope.TableID,
+		PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}})
+	assertFail(t, r, CodeValidation)
+}
+
+func TestPlaceStaffOrder_UnavailableWithoutResolver(t *testing.T) {
+	svc, _, scope, itemID := build(t)
+	// no WithTables → the capability isn't wired; refuse rather than place blind
+	r := svc.PlaceStaffOrder(context.Background(), scope.BusinessID, scope.BranchID, scope.TableID,
+		PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}})
+	assertFail(t, r, CodeStaffOrderUnavailable)
+}
+
+func TestOpenSessionsForBusiness_KeysByTableAndSkipsClosed(t *testing.T) {
+	svc, _, scope, _ := build(t)
+	opened := svc.OpenSession(context.Background(), scope.BusinessID, scope.BranchID, OpenSessionReq{TableID: scope.TableID.String()})
+	sessionID := uuid.MustParse(opened.Value().ID)
+	n := int32(3)
+	svc.SetSeatedCount(context.Background(), scope.BusinessID, sessionID, &n)
+
+	m, err := svc.OpenSessionsForBusiness(context.Background(), scope.BusinessID)
+	if err != nil {
+		t.Fatalf("occupancy read failed: %v", err)
+	}
+	occ, ok := m[scope.TableID]
+	if !ok {
+		t.Fatalf("open table should appear in occupancy map, got %d entries", len(m))
+	}
+	if occ.SessionID != sessionID || occ.SeatedCount == nil || *occ.SeatedCount != 3 {
+		t.Fatalf("occupancy carries wrong session/seated: %+v", occ)
+	}
+	// a different business sees nothing
+	if other, _ := svc.OpenSessionsForBusiness(context.Background(), uuid.New()); len(other) != 0 {
+		t.Fatalf("occupancy must be tenant-scoped, foreign business saw %d", len(other))
 	}
 }
 

@@ -28,6 +28,22 @@ type Service interface {
 	// or an order that isn't this table's. Lets the payment module initiate a guest charge without the
 	// guest holding a businessID/orderID — the guest only ever has their token + ref.
 	ResolveGuestOrder(ctx context.Context, token, ref string) (PaymentLookup, bool, error)
+
+	// OpenSessionsForBusiness returns the live occupancy of the business's tables: one TableOccupancy
+	// per table with an open session, keyed by table id, across every branch. The table module depends
+	// on this narrow read so the owner Tables list (business-wide) can show which tables are occupied
+	// (and hide the "open for walk-in" action) without importing order. A table absent from the map is
+	// unoccupied.
+	OpenSessionsForBusiness(ctx context.Context, businessID uuid.UUID) (map[uuid.UUID]TableOccupancy, error)
+}
+
+// TableOccupancy is the live-occupancy slice of a table session another module needs (the owner
+// Tables list), through a one-way seam adapted at the composition root. A table in the map has an
+// open session; its absence means unoccupied.
+type TableOccupancy struct {
+	SessionID   uuid.UUID
+	SeatedCount *int32
+	OpenedAt    time.Time
 }
 
 // PaymentLookup is the slice of an order the payment module needs (mirror of payment.OrderInfo
@@ -52,6 +68,15 @@ type GuestScope struct {
 // TokenResolver resolves a guest's table token to its scope. ok=false means a bad/inactive token.
 type TokenResolver interface {
 	Resolve(ctx context.Context, token string) (GuestScope, bool)
+}
+
+// TableResolver resolves a table id to its business+branch so the staff order-placement path can
+// verify a waiter's chosen table belongs to their own business (and name its branch) before placing
+// — the staff path has no guest token to carry scope. ok=false means no such table in that business
+// (tenant-scoped: a table in another business is simply not found here). The composition root adapts
+// the table module's scoped Get to this seam (one-way, order never imports table).
+type TableResolver interface {
+	ResolveTable(ctx context.Context, businessID, tableID uuid.UUID) (branchID uuid.UUID, ok bool)
 }
 
 // Repository is the Postgres persistence seam for the order domain. Write paths that must be atomic
@@ -94,6 +119,7 @@ type Repository interface {
 	GetOpenSessionForTable(ctx context.Context, tableID uuid.UUID) (db.TableSession, bool, error)
 	CloseTableSession(ctx context.Context, businessID, sessionID uuid.UUID) (db.TableSession, error)
 	ListOpenSessionsForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.TableSession, error)
+	ListOpenSessionsForBusiness(ctx context.Context, businessID uuid.UUID) ([]db.TableSession, error)
 	SetSessionSeatedCount(ctx context.Context, businessID, sessionID uuid.UUID, seated *int32) error
 	SetSessionOwner(ctx context.Context, businessID, sessionID uuid.UUID, ownerUserID *uuid.UUID) error
 
@@ -141,6 +167,7 @@ type controllerService interface {
 	Service
 
 	PlaceOrder(ctx context.Context, token string, req PlaceOrderReq) httpx.ServiceResult[OrderView]
+	PlaceStaffOrder(ctx context.Context, businessID, branchID, tableID uuid.UUID, req PlaceOrderReq) httpx.ServiceResult[OrderView]
 	TrackOrder(ctx context.Context, ref string) httpx.ServiceResult[OrderTrackView]
 	GetOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
 	ListOrders(ctx context.Context, businessID, branchID uuid.UUID, status string, from, to *time.Time) httpx.ServiceResult[[]OrderView]

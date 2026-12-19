@@ -356,6 +356,63 @@ func TestUpdateKeepsUnsetFields(t *testing.T) {
 	}
 }
 
+// fakeOccupancy is a scripted OccupancyLookup for the owner-list overlay test.
+type fakeOccupancy struct{ m map[uuid.UUID]Occupancy }
+
+func (f fakeOccupancy) OpenSessionsForBusiness(ctx context.Context, businessID uuid.UUID) (map[uuid.UUID]Occupancy, error) {
+	return f.m, nil
+}
+
+func TestList_OverlaysOccupancyWhenWired(t *testing.T) {
+	ctx := context.Background()
+	biz, branch := uuid.New(), uuid.New()
+	f := newFakeRepo()
+	occupied := f.seedTable(biz, branch, StatusActive)
+	free := f.seedTable(biz, branch, StatusActive)
+
+	sessionID := uuid.New()
+	seated := int32(2)
+	svc := newSvc(f).WithOccupancy(fakeOccupancy{m: map[uuid.UUID]Occupancy{
+		occupied.ID: {SessionID: sessionID, SeatedCount: &seated, OpenedAt: time.Now().UTC()},
+	}})
+
+	res := svc.List(ctx, biz)
+	assertOk(t, res, CodeTableList)
+	var sawOccupied, sawFree bool
+	for _, v := range res.Value() {
+		switch v.ID {
+		case occupied.ID.String():
+			sawOccupied = true
+			if v.Occupancy == nil || v.Occupancy.SessionID != sessionID.String() {
+				t.Fatalf("occupied table should carry its session: %+v", v.Occupancy)
+			}
+		case free.ID.String():
+			sawFree = true
+			if v.Occupancy != nil {
+				t.Fatalf("free table must have null occupancy, got %+v", v.Occupancy)
+			}
+		}
+	}
+	if !sawOccupied || !sawFree {
+		t.Fatal("both tables should be listed")
+	}
+}
+
+func TestList_WithoutOccupancyLookup_OmitsOverlay(t *testing.T) {
+	ctx := context.Background()
+	biz, branch := uuid.New(), uuid.New()
+	f := newFakeRepo()
+	f.seedTable(biz, branch, StatusActive)
+	// no WithOccupancy — the list still works, occupancy simply null everywhere.
+	res := newSvc(f).List(ctx, biz)
+	assertOk(t, res, CodeTableList)
+	for _, v := range res.Value() {
+		if v.Occupancy != nil {
+			t.Fatalf("without a lookup, occupancy must be null, got %+v", v.Occupancy)
+		}
+	}
+}
+
 func TestCodesDistinct(t *testing.T) {
 	seen := map[string]bool{}
 	for _, c := range []codes.Code{

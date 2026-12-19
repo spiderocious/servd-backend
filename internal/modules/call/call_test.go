@@ -288,6 +288,35 @@ func TestKitchenCall_NoThrottle(t *testing.T) {
 	}
 }
 
+func TestStaffCall_SourceStaffNoThrottle(t *testing.T) {
+	svc, _, scope := build(t)
+	a := scope.TableID
+	// two staff "call for help" back-to-back for the same table both succeed (no guest throttle).
+	r1 := svc.CreateStaffCall(context.Background(), scope.BusinessID, scope.BranchID, &a, scope.AreaID, nil)
+	r2 := svc.CreateStaffCall(context.Background(), scope.BusinessID, scope.BranchID, &a, scope.AreaID, nil)
+	if !r1.IsOk() || !r2.IsOk() {
+		t.Fatalf("staff calls should both succeed: %v %v", r1.IsOk(), r2.IsOk())
+	}
+	if r1.Value().Source != SourceStaff {
+		t.Fatalf("source=%s want staff", r1.Value().Source)
+	}
+	if r1.Value().Status != StatusWaiting {
+		t.Fatalf("a new staff call should be waiting, got %s", r1.Value().Status)
+	}
+}
+
+func TestStaffCall_WithoutTable(t *testing.T) {
+	svc, _, scope := build(t)
+	// a waiter asking for a hand not tied to a table — table/area nil is allowed.
+	r := svc.CreateStaffCall(context.Background(), scope.BusinessID, scope.BranchID, nil, nil, nil)
+	if !r.IsOk() {
+		t.Fatalf("staff call without a table should succeed: %+v", r)
+	}
+	if r.Value().TableID != nil {
+		t.Fatalf("expected no table on a floor-wide help call, got %v", *r.Value().TableID)
+	}
+}
+
 func TestTakingLonger_DerivedFromEstimate(t *testing.T) {
 	c := db.Call{Status: StatusWaiting, EstimateSeconds: 1, CreatedAt: time.Now().Add(-5 * time.Second)}
 	if !takingLonger(c) {

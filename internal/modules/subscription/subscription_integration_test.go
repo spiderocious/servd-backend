@@ -173,6 +173,36 @@ func TestIntegration_Renewal_FailedChargeGoesPastDue(t *testing.T) {
 	}
 }
 
+func TestIntegration_Renewal_PendingChargeDefersNotFinalizes(t *testing.T) {
+	h := testinfra.New(t)
+	ctx := context.Background()
+	// Poll-first: a PENDING card-auth charge (and a pending re-verify) must NOT finalize the renewal.
+	svc := liveService(h, providers.OutcomePending)
+	biz := seedBusiness(t, h)
+	sub := makeDueSub(t, h, svc, biz, true)
+
+	if _, err := svc.RunDueRenewals(ctx, 100); err != nil {
+		t.Fatalf("run renewals: %v", err)
+	}
+	// still trialing/due — NOT advanced, NOT past_due (a pending charge is neither paid nor failed).
+	var status string
+	var failed int32
+	h.Pool.QueryRow(ctx, `SELECT status, failed_charges FROM subscriptions WHERE id=$1`, sub.ID).Scan(&status, &failed)
+	if failed != 0 {
+		t.Fatalf("a pending charge must not increment dunning: failed_charges=%d", failed)
+	}
+	// no invoice (neither paid nor failed) and no charge journal — nothing was finalized.
+	var invCount, chargeJournals int
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM invoices WHERE subscription_id=$1`, sub.ID).Scan(&invCount)
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM ledger_journals WHERE kind='subscription_charge' AND business_id=$1`, biz).Scan(&chargeJournals)
+	if invCount != 0 || chargeJournals != 0 {
+		t.Fatalf("pending charge must write no invoice/journal: invoices=%d journals=%d", invCount, chargeJournals)
+	}
+	if im, _ := ledger.NewReader(h.Pool).ImbalanceCount(ctx); im != 0 {
+		t.Fatalf("ledger imbalance=%d want 0", im)
+	}
+}
+
 func TestIntegration_Renewal_NoCardGoesPastDueWithoutChargeAttempt(t *testing.T) {
 	h := testinfra.New(t)
 	ctx := context.Background()

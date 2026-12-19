@@ -42,6 +42,12 @@ type Email struct {
 type PaymentProvider interface {
 	CreateCharge(ctx context.Context, req ChargeReq) (ChargeResult, error)
 	ChargeAuthorization(ctx context.Context, req AuthChargeReq) (ChargeResult, error) // recurring
+	// VerifyCharge polls the provider for the current status of a charge, by the provider ref we
+	// stored at initiate (or our own reference when the provider keys on that). It is the poll-first
+	// counterpart of the charge.success webhook: the worker reconcile ticker and the on-demand
+	// "I've paid" verify both call it, and a verified webhook triggers it too — so a charge settles
+	// from polling even if no webhook ever arrives. The result maps to the same ChargeResult.
+	VerifyCharge(ctx context.Context, ref string) (ChargeResult, error)
 	// CreateCardSetup opens a hosted "add card" page so a reusable card-authorization token reaches
 	// us without the raw PAN/CVV ever touching the frontend or backend (FLAG-02). The provider's
 	// hosted page tokenizes the card and returns an AuthRef (on the result, or via a card-setup
@@ -68,6 +74,12 @@ type ChargeResult struct {
 	Status      string // "pending" | "successful" | "failed"
 	AuthRef     string // card-authorization reference for recurring (card-auth)
 	HostedURL   string // where to send the payer (pay-before)
+	// Amount is the amount the provider reports for this charge, when it returns one on a verify
+	// (Bachs's retrieved checkout carries amount+currency). The zero value means "not reported" —
+	// a provider that does not surface a verified amount leaves this unset, and the reconcile guard
+	// skips the amount check for it. When it IS set, the reconcile path refuses to settle unless it
+	// matches the amount Servd stored for the payment (the docs' "match amount before fulfilling").
+	Amount money.Money
 }
 type AuthChargeReq struct {
 	Reference string

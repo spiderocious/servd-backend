@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/codes"
@@ -43,12 +44,17 @@ type service struct {
 	orders      OrderLookup
 	guestOrders GuestOrderLookup // FLAG-23: resolves a guest's (token, ref) to an order
 	raw         RawCapture
+	sched       PollScheduler // poll-first backoff schedule for on-demand verify; may be nil (no-op)
 	log         *slog.Logger
 }
 
 func NewService(repo Repository, provider Provider, orders OrderLookup, guestOrders GuestOrderLookup, raw RawCapture, log *slog.Logger) *service {
 	return &service{repo: repo, provider: provider, orders: orders, guestOrders: guestOrders, raw: raw, log: log}
 }
+
+// WithScheduler wires the poll-first backoff scheduler (composition root). Without it, on-demand
+// verify still verifies once but doesn't arm a background poll (the reconcile backstop still runs).
+func (s *service) WithScheduler(p PollScheduler) *service { s.sched = p; return s }
 
 func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
 func failFields[T any](c codes.Code, f map[string]string) httpx.ServiceResult[T] {
@@ -301,9 +307,11 @@ func (s *service) RecordCash(ctx context.Context, businessID uuid.UUID, req Reco
 
 // ============================ webhook capture ============================
 
-// HandleWebhook verifies the signature, captures the raw body to Mongo, and — on charge.success —
-// posts the order_capture ledger entry, flips the payment + order, and emits order.paid, all
-// idempotently on the provider ref (RFC §6f). A failed/other event updates state without a post.
+// HandleWebhook is the SECONDARY settle channel (poll-first architecture): it verifies the
+// signature, captures the raw body to Mongo, locates the payment the event names, and then triggers
+// the SAME idempotent reconcile the worker poller runs — it does NOT settle on the webhook's own
+// amount/word. So a missing, delayed, duplicated or forged-but-unsigned webhook changes nothing the
+// poller wouldn't also do; a verified webhook merely makes settlement happen sooner. Acks 200 fast.
 func (s *service) HandleWebhook(ctx context.Context, provider string, raw []byte, headers map[string]string) httpx.ServiceResult[struct{}] {
 	// capture raw first (audit + replay), before trusting anything in it.
 	if s.raw != nil {
@@ -334,12 +342,63 @@ func (s *service) HandleWebhook(ctx context.Context, provider string, raw []byte
 		return httpx.Ok(struct{}{}, CodeWebhookAccepted)
 	}
 
-	switch ev.Kind {
-	case "charge.success":
-		if err := s.captureSuccess(ctx, pmt, ev); err != nil {
-			return persist[struct{}]("capture webhook", err)
+	// The webhook is a nudge: re-verify against the provider and settle idempotently. We do NOT
+	// trust the webhook body's amount/status — reconcilePayment polls VerifyCharge for the truth.
+	if err := s.reconcilePayment(ctx, pmt); err != nil {
+		return persist[struct{}]("reconcile from webhook", err)
+	}
+	return httpx.Ok(struct{}{}, CodeWebhookAccepted)
+}
+
+// ============================ poll-first reconcile (PRIMARY settle channel) ============================
+
+// reconcilePayment is the single idempotent settle path that the worker reconcile ticker, the
+// on-demand "I've paid" verify, and the webhook nudge ALL funnel through. It polls the provider for
+// the charge's true status (VerifyCharge) and: on success runs captureSuccess (idempotent on the
+// capture key — a duplicate is a no-op); on failure marks the payment failed; on still-pending does
+// nothing and leaves it for the next poll. Clears the poll schedule once terminal.
+func (s *service) reconcilePayment(ctx context.Context, pmt db.Payment) error {
+	if pmt.Status != StatusPending {
+		s.clearSchedule(ctx, pmt.Ref)
+		return nil // already terminal — nothing to verify
+	}
+	prov, err := s.provider.Payment(ctx)
+	if err != nil {
+		return err
+	}
+	// Prefer the provider ref we stored at initiate; fall back to our own reference.
+	ref := pmt.Ref
+	if pmt.ProviderRef != nil && *pmt.ProviderRef != "" {
+		ref = *pmt.ProviderRef
+	}
+	res, err := prov.VerifyCharge(ctx, ref)
+	if err != nil {
+		return err // transient — the next poll retries; don't flip state on a verify error
+	}
+	switch res.Status {
+	case "successful":
+		// Amount guard (provider docs: match amount+currency before fulfilling). When the provider
+		// surfaces a verified amount (res.Amount non-zero — e.g. a retrieved Bachs checkout), refuse
+		// to capture if it differs from what Servd stored. Capturing on a mismatch would mark an order
+		// paid for the wrong total; instead hold it, log loudly, and stop polling (the amount will not
+		// change) so it surfaces for manual review rather than silently settling. Providers that don't
+		// report a verified amount leave res.Amount zero and skip this check (unchanged behaviour).
+		stored := money.New(pmt.AmountMinor, money.Currency(pmt.Currency))
+		if !res.Amount.IsZero() && !res.Amount.Equal(stored) {
+			s.log.Error("payment verified-amount mismatch — holding, not capturing",
+				"ref", pmt.Ref, "paymentId", pmt.ID.String(),
+				"stored", stored.String(), "provider", res.Amount.String(), "code", CodeAmountMismatch.Identity)
+			s.clearSchedule(ctx, pmt.Ref) // amount won't change on re-poll; stop hammering
+			return nil
 		}
-	case "charge.failed":
+		ev := providers.WebhookEvent{
+			ProviderID: res.ProviderRef, Amount: stored,
+		}
+		if err := s.captureSuccess(ctx, pmt, ev); err != nil {
+			return err
+		}
+		s.clearSchedule(ctx, pmt.Ref)
+	case "failed":
 		_ = s.repo.Tx(ctx, func(tr TxRepository) error {
 			if _, ok, _ := tr.MarkFailed(ctx, pmt.ID); ok {
 				bizID := pmt.BusinessID
@@ -347,8 +406,125 @@ func (s *service) HandleWebhook(ctx context.Context, provider string, raw []byte
 			}
 			return nil
 		})
+		s.clearSchedule(ctx, pmt.Ref)
+	default:
+		// still pending — leave it; the schedule/backstop polls again.
 	}
-	return httpx.Ok(struct{}{}, CodeWebhookAccepted)
+	return nil
+}
+
+// VerifyNow is the on-demand "I've paid" / status path: verify the payment immediately, settle if
+// the provider says successful, and — if still pending — arm the backoff poll schedule so the worker
+// keeps checking with widening intervals until it settles or the schedule expires (after which the
+// UI returns to the "I've paid?" state and the user can re-arm). Tenant-scoped.
+func (s *service) VerifyNow(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[PaymentView] {
+	pmt, found, err := s.repo.GetPayment(ctx, businessID, id)
+	if err != nil {
+		return persist[PaymentView]("get payment", err)
+	}
+	if !found {
+		return fail[PaymentView](CodePaymentNotFound)
+	}
+	if pmt.Status == StatusPending {
+		if err := s.reconcilePayment(ctx, pmt); err != nil {
+			// a verify hiccup shouldn't fail the whole status read — return stored state, armed poll.
+			s.armSchedule(ctx, pmt.Ref)
+			return httpx.Ok(toPaymentView(pmt), CodePaymentDetail)
+		}
+		// re-read for the possibly-updated state.
+		if updated, ok, _ := s.repo.GetPayment(ctx, businessID, id); ok {
+			pmt = updated
+		}
+		if pmt.Status == StatusPending {
+			s.armSchedule(ctx, pmt.Ref) // still pending → keep polling in the background
+		}
+	}
+	return httpx.Ok(toPaymentView(pmt), CodePaymentDetail)
+}
+
+// VerifyNowByRef is the PUBLIC guest "I've paid" path: the guest holds the payment ref (the
+// unguessable SV-PAY-… handle returned by Pay-now, same posture as the order tracker), not a
+// businessID. Verify immediately, arm the poll if still pending, return the guest-safe state.
+func (s *service) VerifyNowByRef(ctx context.Context, ref string) httpx.ServiceResult[PaymentView] {
+	pmt, found, err := s.repo.GetPaymentByRef(ctx, strings.TrimSpace(ref))
+	if err != nil {
+		return persist[PaymentView]("get payment by ref", err)
+	}
+	if !found {
+		return fail[PaymentView](CodePaymentNotFound)
+	}
+	if pmt.Status == StatusPending {
+		if err := s.reconcilePayment(ctx, pmt); err != nil {
+			s.armSchedule(ctx, pmt.Ref)
+			return httpx.Ok(toPaymentView(pmt), CodePaymentDetail)
+		}
+		if updated, ok, _ := s.repo.GetByID(ctx, pmt.ID); ok {
+			pmt = updated
+		}
+		if pmt.Status == StatusPending {
+			s.armSchedule(ctx, pmt.Ref)
+		}
+	}
+	return httpx.Ok(toPaymentView(pmt), CodePaymentDetail)
+}
+
+// ReconcilePending is the worker's poll-first pass. It settles the refs the on-demand schedule says
+// are due (the tight, user-initiated cadence) AND sweeps a backstop of pending rows older than the
+// cutoff (self-healing: catches anything the schedule lost to a restart). Returns how many it
+// reconciled. Each payment is handled independently; one failure never blocks the batch.
+func (s *service) ReconcilePending(ctx context.Context, batch int32, backstopOlderThan time.Duration) (int, error) {
+	seen := map[uuid.UUID]bool{}
+	n := 0
+	// 1) schedule-driven (user tapped "I've paid"): poll the refs whose next check is due.
+	if s.sched != nil {
+		if refs, err := s.sched.Due(ctx, int(batch)); err == nil {
+			for _, ref := range refs {
+				pmt, found, err := s.repo.GetPaymentByRef(ctx, ref)
+				if err != nil || !found {
+					s.clearSchedule(ctx, ref)
+					continue
+				}
+				if seen[pmt.ID] {
+					continue
+				}
+				seen[pmt.ID] = true
+				if err := s.reconcilePayment(ctx, pmt); err == nil {
+					n++
+				}
+			}
+		}
+	}
+	// 2) backstop sweep: pending rows older than the cutoff, regardless of schedule.
+	rows, err := s.repo.ListPendingToReconcile(ctx, time.Now().Add(-backstopOlderThan), batch)
+	if err != nil {
+		return n, err
+	}
+	for _, pmt := range rows {
+		if seen[pmt.ID] {
+			continue
+		}
+		seen[pmt.ID] = true
+		if err := s.reconcilePayment(ctx, pmt); err == nil {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// --- poll-schedule helpers (no-op when no scheduler is wired) ---
+
+func (s *service) armSchedule(ctx context.Context, ref string) {
+	if s.sched != nil {
+		if err := s.sched.Arm(ctx, ref); err != nil {
+			s.log.Warn("arm poll schedule failed", "ref", ref, "err", err.Error())
+		}
+	}
+}
+
+func (s *service) clearSchedule(ctx context.Context, ref string) {
+	if s.sched != nil {
+		_ = s.sched.Clear(ctx, ref)
+	}
 }
 
 // captureSuccess runs the idempotent sale capture in one tx. MarkSuccessful only touches a pending

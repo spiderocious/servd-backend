@@ -32,6 +32,10 @@ var (
 	CodeProviderDown  = codes.New("SV-PAY-ERR-0021", "payment.provider_error", codes.SevServerFault, http.StatusBadGateway)
 	CodeRefundTooMuch = codes.New("SV-PAY-ERR-0022", "payment.refund_too_much", codes.SevConflict, http.StatusConflict)
 	CodeNotRefundable = codes.New("SV-PAY-ERR-0023", "payment.not_refundable", codes.SevConflict, http.StatusConflict)
+	// CodeAmountMismatch: the provider reports a settled charge whose amount differs from the amount
+	// Servd stored for this payment. We refuse to capture (fulfilling the wrong total is the exact
+	// hazard the provider docs warn about) — the payment is held for review, not marked paid.
+	CodeAmountMismatch = codes.New("SV-PAY-ERR-0024", "payment.amount_mismatch", codes.SevConflict, http.StatusConflict)
 
 	// webhook
 	CodeWebhookBadSig = codes.New("SV-PAY-ERR-0030", "payment.webhook_bad_signature", codes.SevForbidden, http.StatusUnauthorized)
@@ -57,6 +61,7 @@ func init() {
 		"payment.provider_error":        "The payment provider is unavailable. Please try again.",
 		"payment.refund_too_much":       "A refund can't exceed what was paid.",
 		"payment.not_refundable":        "That payment can't be refunded.",
+		"payment.amount_mismatch":       "The paid amount doesn't match this order. We're reviewing it.",
 		"payment.webhook_bad_signature": "Invalid webhook signature.",
 		"payment.persist":               "Something went wrong with the payment.",
 	} {
@@ -70,6 +75,6 @@ func requiredMessageKeys() []string {
 		"payment.refunded", "payment.webhook_accepted", "payment.captured",
 		"payment.validation", "payment.bad_amount", "payment.order_not_found", "payment.not_found",
 		"payment.already_paid", "payment.provider_error", "payment.refund_too_much", "payment.not_refundable",
-		"payment.webhook_bad_signature", "payment.persist",
+		"payment.amount_mismatch", "payment.webhook_bad_signature", "payment.persist",
 	}
 }

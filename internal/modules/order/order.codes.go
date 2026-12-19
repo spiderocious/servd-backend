@@ -39,6 +39,10 @@ var (
 	CodeStationRemoved = codes.New("SV-ORD-OK-0053", "order.station_removed", codes.SevOK, http.StatusOK)
 	CodeTicketRouted   = codes.New("SV-ORD-OK-0054", "order.ticket_routed", codes.SevOK, http.StatusOK)
 
+	// CodeStaffOrderPlaced marks a waiter-entered order ("add to order"), distinct from the guest
+	// placement code so the audit trail shows staff-entered orders.
+	CodeStaffOrderPlaced = codes.New("SV-ORD-OK-0055", "order.staff_placed", codes.SevOK, http.StatusCreated)
+
 	// ---- success: kitchen tickets ----
 	CodeTicketList    = codes.New("SV-ORD-OK-0040", "order.ticket_list", codes.SevOK, http.StatusOK)
 	CodeTicketDetail  = codes.New("SV-ORD-OK-0041", "order.ticket_detail", codes.SevOK, http.StatusOK)
@@ -57,6 +61,10 @@ var (
 	CodeSessionNotFound = codes.New("SV-ORD-ERR-0012", "order.session_not_found", codes.SevNotFound, http.StatusNotFound)
 	CodeLineNotFound    = codes.New("SV-ORD-ERR-0013", "order.line_not_found", codes.SevNotFound, http.StatusNotFound)
 	CodeStationNotFound = codes.New("SV-ORD-ERR-0014", "order.station_not_found", codes.SevNotFound, http.StatusNotFound)
+	CodeTableNotFound   = codes.New("SV-ORD-ERR-0015", "order.table_not_found", codes.SevNotFound, http.StatusNotFound)
+
+	// ---- failures: capability not wired ----
+	CodeStaffOrderUnavailable = codes.New("SV-ORD-ERR-0016", "order.staff_order_unavailable", codes.SevConflict, http.StatusServiceUnavailable)
 
 	// ---- failures: menu composition (guest order can't be priced) ----
 	CodeItemUnavailable = codes.New("SV-ORD-ERR-0020", "order.item_unavailable", codes.SevConflict, http.StatusConflict)
@@ -97,7 +105,10 @@ func init() {
 		"order.station_updated":        "Station updated.",
 		"order.station_removed":        "Station removed.",
 		"order.ticket_routed":          "Ticket routed.",
+		"order.staff_placed":           "Order added.",
 		"order.station_not_found":      "We couldn't find that station.",
+		"order.table_not_found":        "We couldn't find that table.",
+		"order.staff_order_unavailable": "Taking orders on behalf of a table isn't available right now.",
 		"order.ticket_list":            "OK",
 		"order.ticket_detail":          "OK",
 		"order.ticket_started":         "Ticket started.",
@@ -136,7 +147,8 @@ func requiredMessageKeys() []string {
 		"order.session_opened", "order.session_detail", "order.session_closed",
 		"order.floor", "order.session_updated",
 		"order.station_list", "order.station_saved", "order.station_updated", "order.station_removed",
-		"order.ticket_routed", "order.station_not_found",
+		"order.ticket_routed", "order.staff_placed", "order.station_not_found", "order.table_not_found",
+		"order.staff_order_unavailable",
 		"order.ticket_list", "order.ticket_detail", "order.ticket_started", "order.ticket_ready", "order.line_done",
 		"order.validation", "order.empty", "order.bad_qty",
 		"order.not_found", "order.ticket_not_found", "order.session_not_found", "order.line_not_found",

@@ -54,6 +54,14 @@ type PlaceOrderReq struct {
 	Note  *string        `json:"note"`
 }
 
+// StaffPlaceOrderReq is the body a waiter sends to place an order on behalf of a table ("add to
+// order"): the target table plus the same lines/note shape as a guest order.
+type StaffPlaceOrderReq struct {
+	TableID string         `json:"tableId"`
+	Lines   []PlaceLineReq `json:"lines"`
+	Note    *string        `json:"note"`
+}
+
 // PlaceLineReq is one requested line. IDs only — labels and prices are snapshotted server-side.
 type PlaceLineReq struct {
 	ItemID      string   `json:"itemId"`

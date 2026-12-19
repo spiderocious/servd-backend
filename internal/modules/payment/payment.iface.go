@@ -2,6 +2,7 @@ package payment
 
 import (
 	"context"
+	"time"
 
 	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/httpx"
@@ -52,6 +53,22 @@ type Repository interface {
 	SetProviderRef(ctx context.Context, id uuid.UUID, providerRef string, hostedURL *string) error
 	ListForOrder(ctx context.Context, orderID uuid.UUID) ([]db.Payment, error)
 	ListForBusiness(ctx context.Context, businessID uuid.UUID, limit int32) ([]db.Payment, error)
+	// GetByID resolves a payment by id alone (NOT tenant-scoped) — the reconcile/verify system path.
+	GetByID(ctx context.Context, id uuid.UUID) (db.Payment, bool, error)
+	// ListPendingToReconcile is the poll-first backstop: pending payments with a provider ref created
+	// before the cutoff, oldest first.
+	ListPendingToReconcile(ctx context.Context, olderThan time.Time, limit int32) ([]db.Payment, error)
+}
+
+// PollScheduler tracks the on-demand verify backoff schedule per payment ref (RFC poll-first). It is
+// Redis-backed in prod and in-memory in tests. Arm starts/advances a ref's schedule with widening
+// intervals; Due lists refs whose next poll time has arrived (and advances them); Clear drops a ref
+// once it settles or its schedule expires. A ref whose schedule has expired is NOT returned by Due
+// again until re-armed (the UX "back to I've paid" state).
+type PollScheduler interface {
+	Arm(ctx context.Context, ref string) error
+	Due(ctx context.Context, limit int) ([]string, error)
+	Clear(ctx context.Context, ref string) error
 }
 
 // TxRepository is the subset usable inside Tx — it also exposes the live pgx.Tx so the ledger engine
@@ -84,6 +101,13 @@ type Provider interface {
 	Payment(ctx context.Context) (providers.PaymentProvider, error)
 }
 
+// Reconciler is the worker's poll-first settle seam: tick ReconcilePending to verify pending
+// payments against the provider (the primary settle channel). *service satisfies it; the worker
+// holds this interface so it needn't name the unexported concrete type.
+type Reconciler interface {
+	ReconcilePending(ctx context.Context, batch int32, backstopOlderThan time.Duration) (int, error)
+}
+
 // controllerService is the controllers' surface.
 type controllerService interface {
 	InitiateCharge(ctx context.Context, businessID uuid.UUID, req InitiateChargeReq) httpx.ServiceResult[PaymentView]
@@ -93,7 +117,16 @@ type controllerService interface {
 	GetPayment(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[PaymentView]
 	ListForOrder(ctx context.Context, orderID uuid.UUID) httpx.ServiceResult[[]PaymentView]
 
-	// HandleWebhook verifies + captures a provider webhook. Returns ok to ack 200 fast; the heavy
-	// processing (ledger + state) happens synchronously here but is idempotent on provider_ref.
+	// VerifyNow is the on-demand "I've paid" / status path: verify the payment against the provider
+	// right now, settle if successful (idempotent), arm the backoff poll if still pending, and return
+	// fresh state. Tenant-scoped by businessID.
+	VerifyNow(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[PaymentView]
+
+	// VerifyNowByRef is the PUBLIC guest counterpart: verify by the unguessable payment ref the guest
+	// holds (no businessID), arm the backoff poll if still pending.
+	VerifyNowByRef(ctx context.Context, ref string) httpx.ServiceResult[PaymentView]
+
+	// HandleWebhook verifies the signature then triggers the same idempotent reconcile the poller runs
+	// — the webhook is a nudge, not the source of truth. Returns ok to ack 200 fast.
 	HandleWebhook(ctx context.Context, provider string, raw []byte, headers map[string]string) httpx.ServiceResult[struct{}]
 }

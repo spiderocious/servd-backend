@@ -31,6 +31,15 @@ func NewService(repo Repository, provider Provider, log *slog.Logger) *service {
 // WithClock swaps the clock (tests only).
 func (s *service) WithClock(now func() time.Time) *service { s.now = now; return s }
 
+// refOrProviderRef picks the provider's own ref for a follow-up VerifyCharge when it returned one,
+// else our reference (providers that key on our reference, e.g. Paystack, verify by it).
+func refOrProviderRef(ourRef, providerRef string) string {
+	if providerRef != "" {
+		return providerRef
+	}
+	return ourRef
+}
+
 func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
 func failFields[T any](c codes.Code, f map[string]string) httpx.ServiceResult[T] {
 	return httpx.Err[T](httpx.NewFailure(c).WithFields(f))
@@ -394,6 +403,20 @@ func (s *service) renewOne(ctx context.Context, sub db.Subscription) error {
 			reason = err.Error()
 		}
 		return s.markChargeFailed(ctx, sub, plan, price, periodStart, newEnd, reason)
+	}
+
+	// Poll-first: never finalize a renewal before the charge is CONFIRMED successful. Some PSPs
+	// settle a card-auth charge asynchronously and return "pending" — re-verify by the same ref, and
+	// if it is still not successful, DEFER (don't advance the period, don't write a paid invoice):
+	// the subscription stays due and the next renewal tick re-checks. A pending charge is never
+	// treated as paid.
+	if res.Status != "successful" {
+		verified, verr := prov.VerifyCharge(ctx, refOrProviderRef(ref, res.ProviderRef))
+		if verr != nil || verified.Status != "successful" {
+			logging.FromContext(ctx, s.log).Info("renewal charge not yet confirmed — deferring to next tick",
+				"subscription", sub.ID.String(), "status", res.Status)
+			return nil // leave it due; the next tick retries. Not a failure (no dunning increment).
+		}
 	}
 
 	// success: advance + paid invoice + ledger post, idempotent on the period ref.

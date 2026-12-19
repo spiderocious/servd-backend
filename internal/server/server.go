@@ -342,6 +342,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Orders:         paymentOrders{svc: orderMod.Service},
 		GuestOrders:    paymentGuestOrders{svc: orderMod.Service},
 		Raw:            mongoRawCapture{mc: mc, log: log},
+		Scheduler:      payment.NewRedisPollScheduler(rc.Raw()), // poll-first backoff for on-demand verify
 		Principal:      menuPrincipal,
 		Auth:           identityMod.Authenticator(),
 		RequireCollect: identityMod.RequirePerm(auth.PermCollectPayments),
@@ -414,11 +415,16 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		RequireManageTables: identityMod.RequirePerm(auth.PermManageTables),
 		RequireTakeOrders:   identityMod.RequirePerm(auth.PermTakeOrders),
 		ScanLimiter:         scanLimiter.Middleware(),
+		Occupancy:           tableOccupancy{svc: orderMod.Service},
 	})
 	if err := tableMod.Init(ctx); err != nil {
 		return nil, err
 	}
 	tableMod.Register(v1)
+
+	// Post-construction wire (order is built before table): give the order module the table resolver
+	// its staff order-placement path needs to tenant-guard the chosen table.
+	orderMod.WireTables(orderTables{svc: tableMod.Service})
 
 	// AI-Snap (RFC §9a.xiv, §10g): upload a menu photo → vision extract → owner review → publish
 	// into the menu. Jobs live in Mongo; the vision provider is the global registry selection; the
@@ -558,6 +564,37 @@ func buildProviders(cfgStore *configstore.Store, cfg config.Config, log *slog.Lo
 	reg.RegisterPayment("mock", providers.NewMockPayment(log))
 	reg.RegisterVision("mock", providers.NewMockVision(log))
 	reg.RegisterStorage("mock", providers.NewMockStorage(log))
+
+	// Real payment providers (RFC §6a: Payshiga-first, Paystack alternate). Each registers ONLY when
+	// its key is present — a deploy without keys keeps "mock" the sole payment impl and the active
+	// selection. With a key present, an admin can switch provider.payment to it live (RFC §7). Keys
+	// come from env/Brimble, never a tracked file. Settlement is poll-first regardless of provider.
+	if p, ok := providers.NewPayshiga(providers.PayshigaConfig{
+		APIKey: cfg.Payment.PayshigaAPIKey, BaseURL: cfg.Payment.PayshigaBaseURL,
+		WebhookSecret: cfg.Payment.PayshigaWebhookSecret, CallbackURL: cfg.Payment.CallbackURL,
+	}, log); ok {
+		reg.RegisterPayment("payshiga", p)
+		log.Info("payment provider registered", "name", "payshiga")
+	}
+	if p, ok := providers.NewPaystack(providers.PaystackConfig{
+		SecretKey: cfg.Payment.PaystackSecretKey, BaseURL: cfg.Payment.PaystackBaseURL,
+		WebhookSecret: cfg.Payment.PaystackWebhookSecret, CallbackURL: cfg.Payment.CallbackURL,
+	}, log); ok {
+		reg.RegisterPayment("paystack", p)
+		log.Info("payment provider registered", "name", "paystack")
+	}
+	// Bachs (hosted checkout + product catalog). Registers only when BOTH its key and its one
+	// dashboard product id are present; otherwise it stays out of the registry entirely. BaseURL is
+	// normally empty — the key prefix (sk_sandbox_/sk_live_) picks sandbox vs production. SuccessURL
+	// reuses the shared payment callback. Settlement is poll-first (VerifyCharge on the checkout_id).
+	if p, ok := providers.NewBachs(providers.BachsConfig{
+		APIKey: cfg.Payment.BachsAPIKey, ProductID: cfg.Payment.BachsProductID,
+		BaseURL: cfg.Payment.BachsBaseURL, WebhookSecret: cfg.Payment.BachsWebhookSecret,
+		SuccessURL: cfg.Payment.CallbackURL,
+	}, log); ok {
+		reg.RegisterPayment("bachs", p)
+		log.Info("payment provider registered", "name", "bachs")
+	}
 
 	// The "email" OTP sender delivers the login/signup code as a real email, reusing whichever
 	// Emailer is active rather than a second integration. It is ALWAYS registered (the seeded default
@@ -756,6 +793,40 @@ func (p paymentGuestOrders) ResolveGuestOrder(ctx context.Context, token, ref st
 		ID: info.ID, BusinessID: info.BusinessID, BranchID: info.BranchID,
 		TotalMinor: info.TotalMinor, Currency: info.Currency, PaymentState: info.PaymentState,
 	}, true, nil
+}
+
+// tableOccupancy adapts order.Service.OpenSessionsForBusiness to tablemod.OccupancyLookup, so the
+// owner Tables list can show live occupancy (hide "open for walk-in" on an open table) without the
+// table module importing order. One-way seam, same shape adapted across the boundary.
+type tableOccupancy struct{ svc order.Service }
+
+func (t tableOccupancy) OpenSessionsForBusiness(ctx context.Context, businessID uuid.UUID) (map[uuid.UUID]tablemod.Occupancy, error) {
+	src, err := t.svc.OpenSessionsForBusiness(ctx, businessID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]tablemod.Occupancy, len(src))
+	for tableID, o := range src {
+		out[tableID] = tablemod.Occupancy{SessionID: o.SessionID, SeatedCount: o.SeatedCount, OpenedAt: o.OpenedAt}
+	}
+	return out, nil
+}
+
+// orderTables adapts the table module's scoped Get to order.TableResolver, so the staff
+// order-placement path can verify a waiter's chosen table belongs to their business and learn its
+// branch — without order importing table. One-way seam, resolved at the composition root.
+type orderTables struct{ svc tablemod.Resolver }
+
+func (o orderTables) ResolveTable(ctx context.Context, businessID, tableID uuid.UUID) (uuid.UUID, bool) {
+	res := o.svc.Get(ctx, businessID, tableID)
+	if !res.IsOk() {
+		return uuid.Nil, false
+	}
+	branchID, err := uuid.Parse(res.Value().BranchID)
+	if err != nil {
+		return uuid.Nil, false
+	}
+	return branchID, true
 }
 
 // mongoRawCapture stores a provider's raw webhook body to Mongo before processing (RFC §6f.ii).

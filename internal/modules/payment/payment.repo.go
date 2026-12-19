@@ -3,6 +3,7 @@ package payment
 import (
 	"context"
 	"errors"
+	"time"
 
 	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/outbox"
@@ -67,6 +68,16 @@ func (r *pgRepo) ListForOrder(ctx context.Context, orderID uuid.UUID) ([]db.Paym
 }
 func (r *pgRepo) ListForBusiness(ctx context.Context, businessID uuid.UUID, limit int32) ([]db.Payment, error) {
 	return r.q.ListPaymentsForBranchBusiness(ctx, db.ListPaymentsForBranchBusinessParams{BusinessID: businessID, Lim: limit})
+}
+func (r *pgRepo) GetByID(ctx context.Context, id uuid.UUID) (db.Payment, bool, error) {
+	p, err := r.q.GetPaymentByID(ctx, id)
+	if noRows(err) {
+		return db.Payment{}, false, nil
+	}
+	return p, err == nil, err
+}
+func (r *pgRepo) ListPendingToReconcile(ctx context.Context, olderThan time.Time, limit int32) ([]db.Payment, error) {
+	return r.q.ListPendingPaymentsToReconcile(ctx, db.ListPendingPaymentsToReconcileParams{OlderThan: olderThan, Lim: limit})
 }
 
 // --- tx-bound ---

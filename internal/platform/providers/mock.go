@@ -89,11 +89,25 @@ func (m *MockEmail) SendEmail(ctx context.Context, msg Email) error {
 type MockPayment struct {
 	log *slog.Logger
 	s   script
+	// optional scripted verify-amount (see ScriptVerifyAmount); guarded by vamu.
+	vamu         sync.Mutex
+	verifyAmount int64
+	verifyCur    money.Currency
 }
 
 func NewMockPayment(log *slog.Logger) *MockPayment { return &MockPayment{log: log} }
 func (m *MockPayment) Name() string                { return "mock" }
 func (m *MockPayment) Script(o Outcome)            { m.s.set(o) }
+
+// ScriptVerifyAmount forces VerifyCharge to report a verified amount on a successful outcome, so the
+// reconcile amount-mismatch guard (which only triggers when the provider surfaces a non-zero amount
+// that differs from the stored one — e.g. a retrieved Bachs checkout) is exercisable in tests.
+// amountMinor <= 0 (the default) leaves the amount unset, preserving the original behaviour.
+func (m *MockPayment) ScriptVerifyAmount(amountMinor int64, cur money.Currency) {
+	m.vamu.Lock()
+	m.verifyAmount, m.verifyCur = amountMinor, cur
+	m.vamu.Unlock()
+}
 
 func (m *MockPayment) CreateCharge(ctx context.Context, req ChargeReq) (ChargeResult, error) {
 	logging.FromContext(ctx, m.log).Info("mock charge",
@@ -127,10 +141,33 @@ func (m *MockPayment) CreateCardSetup(ctx context.Context, req CardSetupReq) (Ca
 
 func (m *MockPayment) ChargeAuthorization(ctx context.Context, req AuthChargeReq) (ChargeResult, error) {
 	logging.FromContext(ctx, m.log).Info("mock charge-auth", "ref", req.Reference, "outcome", m.s.get())
-	if m.s.get() == OutcomeFailure {
+	switch m.s.get() {
+	case OutcomeFailure:
 		return ChargeResult{ProviderRef: "mock_" + req.Reference, Status: "failed"}, nil
+	case OutcomePending:
+		// an async card-auth settle — the poll-first reconcile/VerifyCharge finalizes it later.
+		return ChargeResult{ProviderRef: "mock_" + req.Reference, Status: "pending"}, nil
+	default:
+		return ChargeResult{ProviderRef: "mock_" + req.Reference, Status: "successful"}, nil
 	}
-	return ChargeResult{ProviderRef: "mock_" + req.Reference, Status: "successful"}, nil
+}
+
+func (m *MockPayment) VerifyCharge(ctx context.Context, ref string) (ChargeResult, error) {
+	logging.FromContext(ctx, m.log).Info("mock verify-charge", "ref", ref, "outcome", m.s.get())
+	switch m.s.get() {
+	case OutcomeFailure:
+		return ChargeResult{ProviderRef: ref, Status: "failed"}, nil
+	case OutcomePending:
+		return ChargeResult{ProviderRef: ref, Status: "pending"}, nil
+	default:
+		res := ChargeResult{ProviderRef: ref, Status: "successful"}
+		m.vamu.Lock()
+		if m.verifyAmount > 0 {
+			res.Amount = money.New(m.verifyAmount, m.verifyCur)
+		}
+		m.vamu.Unlock()
+		return res, nil
+	}
 }
 
 func (m *MockPayment) Refund(ctx context.Context, req RefundReq) (RefundResult, error) {

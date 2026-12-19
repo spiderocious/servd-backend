@@ -654,6 +654,44 @@ func (q *Queries) ListOpenSessionsForBranch(ctx context.Context, arg ListOpenSes
 	return items, nil
 }
 
+const listOpenSessionsForBusiness = `-- name: ListOpenSessionsForBusiness :many
+SELECT id, business_id, branch_id, table_id, opened_at, closed_at, seated_count, owner_user_id, created_at FROM table_sessions
+WHERE business_id = $1 AND closed_at IS NULL
+ORDER BY opened_at
+`
+
+// Every currently-open (not closed) table session across the business, for the owner Tables list's
+// occupancy overlay (all branches in one read). Keyed by table_id at the call site.
+func (q *Queries) ListOpenSessionsForBusiness(ctx context.Context, businessID uuid.UUID) ([]TableSession, error) {
+	rows, err := q.db.Query(ctx, listOpenSessionsForBusiness, businessID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TableSession{}
+	for rows.Next() {
+		var i TableSession
+		if err := rows.Scan(
+			&i.ID,
+			&i.BusinessID,
+			&i.BranchID,
+			&i.TableID,
+			&i.OpenedAt,
+			&i.ClosedAt,
+			&i.SeatedCount,
+			&i.OwnerUserID,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOrderLines = `-- name: ListOrderLines :many
 SELECT id, order_id, item_id, item_name_snapshot, variation_id, variation_label_snapshot, side_ids, side_labels_snapshot, qty, unit_price_minor, line_total_minor, note, created_at FROM order_lines WHERE order_id = $1 ORDER BY created_at
 `

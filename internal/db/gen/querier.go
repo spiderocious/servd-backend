@@ -179,6 +179,10 @@ type Querier interface {
 	// serialise — the second sees payment_state='paid' and is rejected instead of double-crediting.
 	GetOrderForUpdate(ctx context.Context, arg GetOrderForUpdateParams) (Order, error)
 	GetPayment(ctx context.Context, arg GetPaymentParams) (Payment, error)
+	// System reconcile fetch (NOT tenant-scoped): the worker reconcile pass and the on-demand verify
+	// path resolve a payment by id alone to re-check it against the provider. Tenant scoping is enforced
+	// at the API boundary before this is reached; the reconciler is a trusted system job.
+	GetPaymentByID(ctx context.Context, id uuid.UUID) (Payment, error)
 	GetPaymentByProviderRef(ctx context.Context, arg GetPaymentByProviderRefParams) (Payment, error)
 	GetPaymentByRef(ctx context.Context, ref string) (Payment, error)
 	// Row-locked payment fetch for the refund path (BUG-03): the refund tx locks the payment row, then
@@ -258,6 +262,9 @@ type Querier interface {
 	// GAP 9: every currently-open (not closed) table session for a branch — the occupancy signal behind
 	// the waiter floor plan (which tables are seated, by whom, how many guests).
 	ListOpenSessionsForBranch(ctx context.Context, arg ListOpenSessionsForBranchParams) ([]TableSession, error)
+	// Every currently-open (not closed) table session across the business, for the owner Tables list's
+	// occupancy overlay (all branches in one read). Keyed by table_id at the call site.
+	ListOpenSessionsForBusiness(ctx context.Context, businessID uuid.UUID) ([]TableSession, error)
 	ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]OrderLine, error)
 	// Owner-facing cross-branch sales archive (FLAG-17): business-scoped (NOT branch-pinned, unlike the
 	// staff register board), optional branch/status filters, optional placed_at window, and KEYSET
@@ -277,6 +284,11 @@ type Querier interface {
 	ListPaymentsForOrder(ctx context.Context, orderID pgtype.UUID) ([]Payment, error)
 	ListPayoutAccounts(ctx context.Context, businessID uuid.UUID) ([]PayoutAccount, error)
 	ListPayouts(ctx context.Context, arg ListPayoutsParams) ([]Payout, error)
+	// The poll-first reconcile backstop: pending payments that have a provider ref (so there is
+	// something to verify) and were created before the cutoff, oldest first. The Redis poll schedule
+	// drives the tight cadence; this query is the self-healing net that catches anything the schedule
+	// lost (a worker restart, a dropped schedule entry).
+	ListPendingPaymentsToReconcile(ctx context.Context, arg ListPendingPaymentsToReconcileParams) ([]Payment, error)
 	// Reference data queries (RFC §3j), served by the config module. Call reasons resolve the active
 	// set as: a business's own rows if it has any, else the platform defaults (business_id IS NULL).
 	ListPlatformCallReasons(ctx context.Context) ([]CallReason, error)
