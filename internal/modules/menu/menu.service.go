@@ -422,6 +422,136 @@ func (s *service) ListCategories(ctx context.Context, businessID, groupID uuid.U
 	return httpx.Ok(out, CodeCategories)
 }
 
+// ============================ VARIATION / SIDE SETS (#22) ============================
+//
+// Variation sets (sizes) and side sets (add-ons) are composed ONCE per menu group and SHARED across
+// the items in that group: an item references a set by id via ItemInput.VariationSetID / SideSetID.
+// So the owner dish editor creates a set here, gets its id back, and attaches that id when it creates
+// or updates an item. A set is reusable — many items may point at the same set. Sets are scoped to a
+// menu group (mustGroup tenant-checks the group), and the DB cascades deletes from group → set → rows.
+
+// CreateVariationSet creates a named set of sizes under a menu group, plus its variation rows, and
+// returns the whole set (with ids) so the editor can attach it to an item. A set must have at least
+// one variation; an empty name or variation label is rejected.
+func (s *service) CreateVariationSet(ctx context.Context, businessID, groupID uuid.UUID, in VariationSetInput) httpx.ServiceResult[VariationSetView] {
+	if f := s.mustGroup(ctx, businessID, groupID); f != nil {
+		return httpx.Err[VariationSetView](*f)
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" {
+		return failFields[VariationSetView](CodeValidation, map[string]string{"name": "required"})
+	}
+	if len(in.Variations) == 0 {
+		return failFields[VariationSetView](CodeValidation, map[string]string{"variations": "at least one variation is required"})
+	}
+	for i := range in.Variations {
+		in.Variations[i].Label = strings.TrimSpace(in.Variations[i].Label)
+		if in.Variations[i].Label == "" {
+			return failFields[VariationSetView](CodeValidation, map[string]string{"variations": "every variation needs a label"})
+		}
+		if in.Variations[i].PriceMinor != nil && *in.Variations[i].PriceMinor < 0 {
+			return failFields[VariationSetView](CodeValidation, map[string]string{"variations": "price cannot be negative"})
+		}
+	}
+	set, err := s.repo.CreateVariationSet(ctx, businessID, groupID, in.Name)
+	if err != nil {
+		return persist[VariationSetView]("create variation set", err)
+	}
+	rows := make([]VariationRow, 0, len(in.Variations))
+	for i, v := range in.Variations {
+		if v.SortOrder == 0 {
+			v.SortOrder = int32(i)
+		}
+		row, err := s.repo.CreateVariation(ctx, set.ID, v)
+		if err != nil {
+			return persist[VariationSetView]("create variation", err)
+		}
+		rows = append(rows, row)
+	}
+	return httpx.Ok(toVariationSetView(set, rows, s.currency), CodeAddonSaved)
+}
+
+// ListVariationSets returns every variation set in a menu group, each with its variations — the
+// Add-ons/Variations tab and the dish editor's "pick a size set" read this.
+func (s *service) ListVariationSets(ctx context.Context, businessID, groupID uuid.UUID) httpx.ServiceResult[[]VariationSetView] {
+	if f := s.mustGroup(ctx, businessID, groupID); f != nil {
+		return httpx.Err[[]VariationSetView](*f)
+	}
+	sets, err := s.repo.ListVariationSets(ctx, groupID)
+	if err != nil {
+		return persist[[]VariationSetView]("list variation sets", err)
+	}
+	out := make([]VariationSetView, 0, len(sets))
+	for _, set := range sets {
+		rows, err := s.repo.ListVariations(ctx, set.ID)
+		if err != nil {
+			return persist[[]VariationSetView]("list variations", err)
+		}
+		out = append(out, toVariationSetView(set, rows, s.currency))
+	}
+	return httpx.Ok(out, CodeVariationSets)
+}
+
+// CreateSideSet creates a named set of add-ons under a menu group, plus its side rows, and returns
+// the whole set. At least one side is required; side prices default to 0 (a free add-on is valid).
+func (s *service) CreateSideSet(ctx context.Context, businessID, groupID uuid.UUID, in SideSetInput) httpx.ServiceResult[SideSetView] {
+	if f := s.mustGroup(ctx, businessID, groupID); f != nil {
+		return httpx.Err[SideSetView](*f)
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" {
+		return failFields[SideSetView](CodeValidation, map[string]string{"name": "required"})
+	}
+	if len(in.Sides) == 0 {
+		return failFields[SideSetView](CodeValidation, map[string]string{"sides": "at least one add-on is required"})
+	}
+	for i := range in.Sides {
+		in.Sides[i].Label = strings.TrimSpace(in.Sides[i].Label)
+		if in.Sides[i].Label == "" {
+			return failFields[SideSetView](CodeValidation, map[string]string{"sides": "every add-on needs a label"})
+		}
+		if in.Sides[i].PriceMinor < 0 {
+			return failFields[SideSetView](CodeValidation, map[string]string{"sides": "price cannot be negative"})
+		}
+	}
+	set, err := s.repo.CreateSideSet(ctx, businessID, groupID, in.Name)
+	if err != nil {
+		return persist[SideSetView]("create side set", err)
+	}
+	rows := make([]SideRow, 0, len(in.Sides))
+	for i, sd := range in.Sides {
+		if sd.SortOrder == 0 {
+			sd.SortOrder = int32(i)
+		}
+		row, err := s.repo.CreateSide(ctx, set.ID, sd)
+		if err != nil {
+			return persist[SideSetView]("create side", err)
+		}
+		rows = append(rows, row)
+	}
+	return httpx.Ok(toSideSetView(set, rows, s.currency), CodeAddonSaved)
+}
+
+// ListSideSets returns every side set in a menu group with its add-ons.
+func (s *service) ListSideSets(ctx context.Context, businessID, groupID uuid.UUID) httpx.ServiceResult[[]SideSetView] {
+	if f := s.mustGroup(ctx, businessID, groupID); f != nil {
+		return httpx.Err[[]SideSetView](*f)
+	}
+	sets, err := s.repo.ListSideSets(ctx, groupID)
+	if err != nil {
+		return persist[[]SideSetView]("list side sets", err)
+	}
+	out := make([]SideSetView, 0, len(sets))
+	for _, set := range sets {
+		rows, err := s.repo.ListSides(ctx, set.ID)
+		if err != nil {
+			return persist[[]SideSetView]("list sides", err)
+		}
+		out = append(out, toSideSetView(set, rows, s.currency))
+	}
+	return httpx.Ok(out, CodeSideSets)
+}
+
 func (s *service) ListItems(ctx context.Context, businessID, groupID uuid.UUID) httpx.ServiceResult[[]ItemView] {
 	if f := s.mustGroup(ctx, businessID, groupID); f != nil {
 		return httpx.Err[[]ItemView](*f)

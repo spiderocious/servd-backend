@@ -117,6 +117,10 @@ type Querier interface {
 	DeleteMenuGroup(ctx context.Context, arg DeleteMenuGroupParams) error
 	DeleteRole(ctx context.Context, arg DeleteRoleParams) error
 	DeleteScheduledShift(ctx context.Context, arg DeleteScheduledShiftParams) error
+	// Hard-delete a staff user, tenant-scoped. Returns the affected-row count so the service can tell a
+	// real delete (1) from "no such user in this business" (0) → 404. The owner guard lives in the
+	// service (the owner is never a deletable staff row). Credentials/sessions cascade (FK ON DELETE).
+	DeleteStaff(ctx context.Context, arg DeleteStaffParams) (int64, error)
 	DeleteStation(ctx context.Context, arg DeleteStationParams) error
 	DeleteTable(ctx context.Context, arg DeleteTableParams) error
 	DisableUser(ctx context.Context, arg DisableUserParams) error
@@ -451,6 +455,8 @@ type Querier interface {
 	TouchAdminSeen(ctx context.Context, id uuid.UUID) error
 	UnlockPin(ctx context.Context, userID uuid.UUID) error
 	UpdateBranch(ctx context.Context, arg UpdateBranchParams) (Branch, error)
+	// The Profile tab submits the whole object, so the optional business fields (#6) are set to the
+	// value sent (NULL clears) rather than COALESCE'd — name/timezone remain required (arg, not narg).
 	UpdateBusinessProfile(ctx context.Context, arg UpdateBusinessProfileParams) (Business, error)
 	UpdateCallReason(ctx context.Context, arg UpdateCallReasonParams) (CallReason, error)
 	UpdateCategory(ctx context.Context, arg UpdateCategoryParams) (Category, error)

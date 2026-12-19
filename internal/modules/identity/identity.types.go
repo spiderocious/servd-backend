@@ -78,6 +78,9 @@ type RoleInput struct {
 	Name        string   `json:"name"`
 	Permissions []string `json:"permissions"`
 	BranchOnly  bool     `json:"branchOnly"`
+	// Description is the optional "Description (optional)" field on the New/Edit-role screen (#10).
+	// Blank ⇒ cleared. Only meaningful for custom roles; built-ins ignore it.
+	Description *string `json:"description"`
 }
 
 type StaffInput struct {
@@ -98,6 +101,9 @@ type StaffUpdateInput struct {
 	Phone        *string `json:"phone"`
 	RoleID       *string `json:"roleId"`
 	HomeBranchID *string `json:"homeBranchId"`
+	// Active toggles the member's access (#7): true ⇒ status "active", false ⇒ "disabled". A disabled
+	// staff member keeps their row/role but can't authenticate. nil ⇒ status unchanged.
+	Active *bool `json:"active"`
 }
 
 // StaffPatch is the resolved, repo-facing form of a staff update: strings parsed to typed ids, nil
@@ -107,6 +113,8 @@ type StaffPatch struct {
 	Phone        *string
 	RoleID       *uuid.UUID
 	HomeBranchID *uuid.UUID
+	// Status is the resolved users.status value ("active"|"disabled"); nil ⇒ unchanged.
+	Status *string
 }
 
 // --- wire responses ---
@@ -138,6 +146,7 @@ type RoleView struct {
 	Kind        string   `json:"kind"`
 	Permissions []string `json:"permissions"`
 	BranchOnly  bool     `json:"branchOnly"`
+	Description *string  `json:"description"` // #10
 }
 
 type OTPChallengeView struct {
@@ -218,5 +227,6 @@ func toRoleView(r db.Role) RoleView {
 		Kind:        r.Kind,
 		Permissions: r.Permissions,
 		BranchOnly:  r.BranchOnly,
+		Description: r.Description,
 	}
 }

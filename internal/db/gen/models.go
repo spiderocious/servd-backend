@@ -69,6 +69,12 @@ type Business struct {
 	SuspendedAt     *time.Time
 	SuspendedBy     pgtype.UUID
 	Cuisine         *string
+	LegalName       *string
+	Email           *string
+	Phone           *string
+	CacNumber       *string
+	TaxID           *string
+	LogoUrl         *string
 }
 
 type BusinessSetting struct {
@@ -404,6 +410,7 @@ type Role struct {
 	Permissions []string
 	BranchOnly  bool
 	CreatedAt   time.Time
+	Description *string
 }
 
 type Session struct {

@@ -33,6 +33,8 @@ var (
 	// CodeStaffUpdated — a staff member's role/home-branch/name/phone was changed (GAP 12,
 	// PATCH /owner/staff/:id). 200, distinct from CodeStaffSaved (201 on create).
 	CodeStaffUpdated = codes.New("SV-AUTH-OK-0012", "auth.staff_updated", codes.SevOK, http.StatusOK)
+	// CodeStaffRemoved — a staff member was hard-deleted (#7, DELETE /owner/staff/:id). 200.
+	CodeStaffRemoved = codes.New("SV-AUTH-OK-0013", "auth.staff_removed", codes.SevOK, http.StatusOK)
 
 	// failures — each a distinct branch; module band starts at 0100.
 	CodeOTPResendTooSoon = codes.New("SV-AUTH-ERR-0100", "auth.otp_resend_too_soon", codes.SevRateLimited, http.StatusTooManyRequests)
@@ -65,6 +67,7 @@ func init() {
 		"auth.role_saved":           "Role saved.",
 		"auth.staff_saved":          "Staff member saved.",
 		"auth.staff_updated":        "Staff member updated.",
+		"auth.staff_removed":        "Staff member removed.",
 		"auth.staff_list":           "OK",
 		"auth.challenge_issued":     "We've sent you a code.",
 		"auth.role_not_found":       "We couldn't find that role.",
@@ -91,7 +94,7 @@ func requiredMessageKeys() []string {
 	return []string{
 		"auth.signed_up", "auth.otp_sent", "auth.logged_in", "auth.refreshed", "auth.pin_ok",
 		"auth.signed_out", "auth.me", "auth.role_saved", "auth.staff_saved", "auth.staff_list",
-		"auth.challenge_issued", "auth.staff_updated",
+		"auth.challenge_issued", "auth.staff_updated", "auth.staff_removed",
 		"auth.otp_resend_too_soon", "auth.otp_no_challenge", "auth.otp_wrong", "auth.otp_too_many",
 		"auth.invalid_refresh", "auth.pin_wrong", "auth.pin_locked", "auth.user_not_found",
 		"auth.email_taken", "auth.validation", "auth.role_limit", "auth.otp_send_failed", "auth.persist",

@@ -32,8 +32,12 @@ func (r *pgRepo) GetBusiness(ctx context.Context, id uuid.UUID) (BusinessRow, bo
 	return row, err == nil, err
 }
 
-func (r *pgRepo) UpdateProfile(ctx context.Context, id uuid.UUID, name string, typ, cuisine *string, tz string) (BusinessRow, error) {
-	return r.q.UpdateBusinessProfile(ctx, db.UpdateBusinessProfileParams{ID: id, Name: name, Type: typ, Cuisine: cuisine, Timezone: tz})
+func (r *pgRepo) UpdateProfile(ctx context.Context, id uuid.UUID, name string, typ, cuisine *string, tz string, in ProfileInput) (BusinessRow, error) {
+	return r.q.UpdateBusinessProfile(ctx, db.UpdateBusinessProfileParams{
+		ID: id, Name: name, Type: typ, Cuisine: cuisine, Timezone: tz,
+		LegalName: in.LegalName, Email: in.Email, Phone: in.Phone,
+		CacNumber: in.CACNumber, TaxID: in.TaxID, LogoUrl: in.LogoURL,
+	})
 }
 
 // --- branches ---

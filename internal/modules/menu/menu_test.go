@@ -24,6 +24,10 @@ type fakeRepo struct {
 	sideByID  map[uuid.UUID]SideRow
 	itemByID  map[uuid.UUID]ItemRow
 	tableGroups map[uuid.UUID][]uuid.UUID
+	variationSets map[uuid.UUID][]db.VariationSet // by group
+	sideSets      map[uuid.UUID][]db.SideSet      // by group
+	variationsBySet map[uuid.UUID][]VariationRow  // by set
+	sidesBySet      map[uuid.UUID][]SideRow       // by set
 }
 
 func (f *fakeRepo) ListGroups(ctx context.Context, b uuid.UUID) ([]MenuGroupRow, error) { return f.groups, nil }
@@ -68,10 +72,26 @@ func (f *fakeRepo) CreateCategory(ctx context.Context, b, g uuid.UUID, in Catego
 	return CategoryRow{ID: uuid.New(), MenuGroupID: g, Name: in.Name, Visible: in.Visible}, nil
 }
 func (f *fakeRepo) CreateVariationSet(ctx context.Context, b, g uuid.UUID, name string) (db.VariationSet, error) {
-	return db.VariationSet{ID: uuid.New(), MenuGroupID: g, Name: name}, nil
+	set := db.VariationSet{ID: uuid.New(), MenuGroupID: g, BusinessID: b, Name: name}
+	if f.variationSets == nil {
+		f.variationSets = map[uuid.UUID][]db.VariationSet{}
+	}
+	f.variationSets[g] = append(f.variationSets[g], set)
+	return set, nil
 }
 func (f *fakeRepo) CreateVariation(ctx context.Context, set uuid.UUID, in VariationInput) (VariationRow, error) {
-	return VariationRow{ID: uuid.New(), VariationSetID: set, Label: in.Label, PriceMinor: in.PriceMinor}, nil
+	row := VariationRow{ID: uuid.New(), VariationSetID: set, Label: in.Label, PriceMinor: in.PriceMinor, SortOrder: in.SortOrder}
+	if f.variationsBySet == nil {
+		f.variationsBySet = map[uuid.UUID][]VariationRow{}
+	}
+	f.variationsBySet[set] = append(f.variationsBySet[set], row)
+	return row, nil
+}
+func (f *fakeRepo) ListVariationSets(ctx context.Context, g uuid.UUID) ([]db.VariationSet, error) {
+	return f.variationSets[g], nil
+}
+func (f *fakeRepo) ListVariations(ctx context.Context, set uuid.UUID) ([]VariationRow, error) {
+	return f.variationsBySet[set], nil
 }
 func (f *fakeRepo) ListVariationsForGroup(ctx context.Context, g uuid.UUID) ([]VariationRow, error) {
 	return f.variations[g], nil
@@ -81,13 +101,26 @@ func (f *fakeRepo) GetVariation(ctx context.Context, id uuid.UUID) (VariationRow
 	return v, ok, nil
 }
 func (f *fakeRepo) CreateSideSet(ctx context.Context, b, g uuid.UUID, name string) (db.SideSet, error) {
-	return db.SideSet{ID: uuid.New(), MenuGroupID: g, Name: name}, nil
+	set := db.SideSet{ID: uuid.New(), MenuGroupID: g, BusinessID: b, Name: name}
+	if f.sideSets == nil {
+		f.sideSets = map[uuid.UUID][]db.SideSet{}
+	}
+	f.sideSets[g] = append(f.sideSets[g], set)
+	return set, nil
 }
 func (f *fakeRepo) CreateSide(ctx context.Context, set uuid.UUID, in SideInput) (SideRow, error) {
-	return SideRow{ID: uuid.New(), SideSetID: set, Label: in.Label, PriceMinor: in.PriceMinor}, nil
+	row := SideRow{ID: uuid.New(), SideSetID: set, Label: in.Label, PriceMinor: in.PriceMinor, SortOrder: in.SortOrder}
+	if f.sidesBySet == nil {
+		f.sidesBySet = map[uuid.UUID][]SideRow{}
+	}
+	f.sidesBySet[set] = append(f.sidesBySet[set], row)
+	return row, nil
+}
+func (f *fakeRepo) ListSideSets(ctx context.Context, g uuid.UUID) ([]db.SideSet, error) {
+	return f.sideSets[g], nil
 }
 func (f *fakeRepo) ListSidesForGroup(ctx context.Context, g uuid.UUID) ([]SideRow, error) { return f.sides[g], nil }
-func (f *fakeRepo) ListSides(ctx context.Context, set uuid.UUID) ([]SideRow, error)       { return nil, nil }
+func (f *fakeRepo) ListSides(ctx context.Context, set uuid.UUID) ([]SideRow, error)       { return f.sidesBySet[set], nil }
 func (f *fakeRepo) GetSide(ctx context.Context, id uuid.UUID) (SideRow, bool, error) {
 	s, ok := f.sideByID[id]
 	return s, ok, nil
@@ -322,5 +355,89 @@ func TestPriceLine(t *testing.T) {
 	pl2, _ := svc.PriceLine(context.Background(), scope.BusinessID, &scope.BranchID, PriceLineReq{ItemID: soldItem})
 	if pl2.Available {
 		t.Fatal("86'd item must not be available for ordering")
+	}
+}
+
+// ---- #22: variation / side set owner authoring ----
+
+// TestCreateAndListVariationSet: the owner composes a size set under a group; it persists with ids
+// and reads back via the list endpoint with its variations and prices intact (so the dish editor can
+// attach the returned set id to an item).
+func TestCreateAndListVariationSet(t *testing.T) {
+	f, scope, groupID := buildMenu()
+	svc := NewService(f, fakeTokens{scope: scope, ok: true}, fakeBiz{}, "NGN")
+
+	in := VariationSetInput{Name: "Size", Variations: []VariationInput{
+		{Label: "Small", PriceMinor: i64(150000)},
+		{Label: "Large", PriceMinor: i64(220000)},
+	}}
+	res := svc.CreateVariationSet(context.Background(), scope.BusinessID, groupID, in)
+	if !res.IsOk() {
+		t.Fatalf("create variation set failed: %+v", res.Failure())
+	}
+	set := res.Value()
+	if set.ID == "" || set.Name != "Size" || len(set.Variations) != 2 {
+		t.Fatalf("unexpected set: %+v", set)
+	}
+	if set.Variations[0].Price == nil || set.Variations[0].Price.Amount() != 150000 {
+		t.Fatalf("want Small priced 150000, got %+v", set.Variations[0].Price)
+	}
+	if res.SuccessCode().Identity != CodeAddonSaved.Identity {
+		t.Fatalf("want %s, got %s", CodeAddonSaved.Identity, res.SuccessCode().Identity)
+	}
+
+	list := svc.ListVariationSets(context.Background(), scope.BusinessID, groupID)
+	if !list.IsOk() {
+		t.Fatalf("list variation sets failed: %+v", list.Failure())
+	}
+	sets := list.Value()
+	if len(sets) != 1 || sets[0].Name != "Size" || len(sets[0].Variations) != 2 {
+		t.Fatalf("want one set 'Size' with 2 variations, got %+v", sets)
+	}
+	if list.SuccessCode().Identity != "SV-MENU-OK-0017" {
+		t.Fatalf("want SV-MENU-OK-0017, got %s", list.SuccessCode().Identity)
+	}
+}
+
+// TestCreateAndListSideSet: same round trip for add-ons; a free (0-priced) add-on is valid.
+func TestCreateAndListSideSet(t *testing.T) {
+	f, scope, groupID := buildMenu()
+	svc := NewService(f, fakeTokens{scope: scope, ok: true}, fakeBiz{}, "NGN")
+
+	in := SideSetInput{Name: "Extras", Sides: []SideInput{
+		{Label: "Extra plantain", PriceMinor: 30000},
+		{Label: "No pepper", PriceMinor: 0}, // free add-on
+	}}
+	res := svc.CreateSideSet(context.Background(), scope.BusinessID, groupID, in)
+	if !res.IsOk() {
+		t.Fatalf("create side set failed: %+v", res.Failure())
+	}
+	set := res.Value()
+	if len(set.Sides) != 2 || set.Sides[1].Price.Amount() != 0 {
+		t.Fatalf("want 2 sides incl. a free one, got %+v", set.Sides)
+	}
+
+	list := svc.ListSideSets(context.Background(), scope.BusinessID, groupID)
+	if !list.IsOk() {
+		t.Fatalf("list side sets failed: %+v", list.Failure())
+	}
+	if len(list.Value()) != 1 || list.SuccessCode().Identity != "SV-MENU-OK-0018" {
+		t.Fatalf("want one side set + SV-MENU-OK-0018, got %+v code=%s", list.Value(), list.SuccessCode().Identity)
+	}
+}
+
+// TestVariationSetValidation: empty name or no variations is rejected; a foreign group is not found.
+func TestVariationSetValidation(t *testing.T) {
+	f, scope, groupID := buildMenu()
+	svc := NewService(f, fakeTokens{scope: scope, ok: true}, fakeBiz{}, "NGN")
+
+	if r := svc.CreateVariationSet(context.Background(), scope.BusinessID, groupID, VariationSetInput{Name: "", Variations: []VariationInput{{Label: "S", PriceMinor: i64(1)}}}); r.IsOk() {
+		t.Fatal("empty set name should fail")
+	}
+	if r := svc.CreateVariationSet(context.Background(), scope.BusinessID, groupID, VariationSetInput{Name: "Size"}); r.IsOk() {
+		t.Fatal("a set with no variations should fail")
+	}
+	if r := svc.CreateVariationSet(context.Background(), scope.BusinessID, uuid.New(), VariationSetInput{Name: "Size", Variations: []VariationInput{{Label: "S", PriceMinor: i64(1)}}}); r.IsOk() {
+		t.Fatal("creating a set under a foreign/unknown group should fail (tenant scope)")
 	}
 }

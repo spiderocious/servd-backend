@@ -88,7 +88,7 @@ const createBusiness = `-- name: CreateBusiness :one
 
 INSERT INTO businesses (name, slug, type, timezone, currency)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine
+RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url
 `
 
 type CreateBusinessParams struct {
@@ -123,6 +123,12 @@ func (q *Queries) CreateBusiness(ctx context.Context, arg CreateBusinessParams) 
 		&i.SuspendedAt,
 		&i.SuspendedBy,
 		&i.Cuisine,
+		&i.LegalName,
+		&i.Email,
+		&i.Phone,
+		&i.CacNumber,
+		&i.TaxID,
+		&i.LogoUrl,
 	)
 	return i, err
 }
@@ -178,7 +184,7 @@ func (q *Queries) GetBranch(ctx context.Context, arg GetBranchParams) (Branch, e
 }
 
 const getBusiness = `-- name: GetBusiness :one
-SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine FROM businesses WHERE id = $1
+SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url FROM businesses WHERE id = $1
 `
 
 func (q *Queries) GetBusiness(ctx context.Context, id uuid.UUID) (Business, error) {
@@ -198,12 +204,18 @@ func (q *Queries) GetBusiness(ctx context.Context, id uuid.UUID) (Business, erro
 		&i.SuspendedAt,
 		&i.SuspendedBy,
 		&i.Cuisine,
+		&i.LegalName,
+		&i.Email,
+		&i.Phone,
+		&i.CacNumber,
+		&i.TaxID,
+		&i.LogoUrl,
 	)
 	return i, err
 }
 
 const getBusinessBySlug = `-- name: GetBusinessBySlug :one
-SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine FROM businesses WHERE slug = $1
+SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url FROM businesses WHERE slug = $1
 `
 
 func (q *Queries) GetBusinessBySlug(ctx context.Context, slug string) (Business, error) {
@@ -223,6 +235,12 @@ func (q *Queries) GetBusinessBySlug(ctx context.Context, slug string) (Business,
 		&i.SuspendedAt,
 		&i.SuspendedBy,
 		&i.Cuisine,
+		&i.LegalName,
+		&i.Email,
+		&i.Phone,
+		&i.CacNumber,
+		&i.TaxID,
+		&i.LogoUrl,
 	)
 	return i, err
 }
@@ -438,25 +456,42 @@ func (q *Queries) UpdateBranch(ctx context.Context, arg UpdateBranchParams) (Bra
 const updateBusinessProfile = `-- name: UpdateBusinessProfile :one
 UPDATE businesses
 SET name = $1, type = $2, cuisine = $3,
-    timezone = $4, updated_at = now()
-WHERE id = $5
-RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine
+    timezone = $4,
+    legal_name = $5, email = $6, phone = $7,
+    cac_number = $8, tax_id = $9, logo_url = $10,
+    updated_at = now()
+WHERE id = $11
+RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url
 `
 
 type UpdateBusinessProfileParams struct {
-	Name     string
-	Type     *string
-	Cuisine  *string
-	Timezone string
-	ID       uuid.UUID
+	Name      string
+	Type      *string
+	Cuisine   *string
+	Timezone  string
+	LegalName *string
+	Email     *string
+	Phone     *string
+	CacNumber *string
+	TaxID     *string
+	LogoUrl   *string
+	ID        uuid.UUID
 }
 
+// The Profile tab submits the whole object, so the optional business fields (#6) are set to the
+// value sent (NULL clears) rather than COALESCE'd — name/timezone remain required (arg, not narg).
 func (q *Queries) UpdateBusinessProfile(ctx context.Context, arg UpdateBusinessProfileParams) (Business, error) {
 	row := q.db.QueryRow(ctx, updateBusinessProfile,
 		arg.Name,
 		arg.Type,
 		arg.Cuisine,
 		arg.Timezone,
+		arg.LegalName,
+		arg.Email,
+		arg.Phone,
+		arg.CacNumber,
+		arg.TaxID,
+		arg.LogoUrl,
 		arg.ID,
 	)
 	var i Business
@@ -474,6 +509,12 @@ func (q *Queries) UpdateBusinessProfile(ctx context.Context, arg UpdateBusinessP
 		&i.SuspendedAt,
 		&i.SuspendedBy,
 		&i.Cuisine,
+		&i.LegalName,
+		&i.Email,
+		&i.Phone,
+		&i.CacNumber,
+		&i.TaxID,
+		&i.LogoUrl,
 	)
 	return i, err
 }

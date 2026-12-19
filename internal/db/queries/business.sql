@@ -18,9 +18,14 @@ SELECT * FROM businesses WHERE slug = $1;
 SELECT status FROM businesses WHERE id = $1;
 
 -- name: UpdateBusinessProfile :one
+-- The Profile tab submits the whole object, so the optional business fields (#6) are set to the
+-- value sent (NULL clears) rather than COALESCE'd — name/timezone remain required (arg, not narg).
 UPDATE businesses
 SET name = sqlc.arg(name), type = sqlc.narg(type), cuisine = sqlc.narg(cuisine),
-    timezone = sqlc.arg(timezone), updated_at = now()
+    timezone = sqlc.arg(timezone),
+    legal_name = sqlc.narg(legal_name), email = sqlc.narg(email), phone = sqlc.narg(phone),
+    cac_number = sqlc.narg(cac_number), tax_id = sqlc.narg(tax_id), logo_url = sqlc.narg(logo_url),
+    updated_at = now()
 WHERE id = sqlc.arg(id)
 RETURNING *;
 

@@ -117,6 +117,42 @@ type SideSetInput struct {
 	Sides []SideInput `json:"sides"`
 }
 
+// --- variation/side set views (owner authoring, #22) ---
+
+// VariationView is one row of a variation set (a size). Price is nil when the size isn't offered.
+type VariationView struct {
+	ID    string       `json:"id"`
+	Label string       `json:"label"`
+	Price *money.Money `json:"price"` // nil = not offered in this variation
+}
+
+// VariationSetView is a named set of sizes, shared across items in a menu group, with the id an item
+// references via ItemInput.VariationSetID. The owner dish editor composes one here and attaches it.
+type VariationSetView struct {
+	ID         string          `json:"id"`
+	GroupID    string          `json:"groupId"`
+	Name       string          `json:"name"`
+	Variations []VariationView `json:"variations"`
+	CreatedAt  time.Time       `json:"createdAt"`
+}
+
+// SideView is one add-on in a side set.
+type SideView struct {
+	ID    string      `json:"id"`
+	Label string      `json:"label"`
+	Price money.Money `json:"price"`
+}
+
+// SideSetView is a named set of add-ons, shared across items in a menu group, referenced via
+// ItemInput.SideSetID.
+type SideSetView struct {
+	ID        string     `json:"id"`
+	GroupID   string     `json:"groupId"`
+	Name      string     `json:"name"`
+	Sides     []SideView `json:"sides"`
+	CreatedAt time.Time  `json:"createdAt"`
+}
+
 type ItemInput struct {
 	CategoryID     string  `json:"categoryId"`
 	Name           string  `json:"name"`
@@ -246,6 +282,41 @@ func toItemView(i ItemRow, cur money.Currency) ItemView {
 		v.SideSetID = &s
 	}
 	return v
+}
+
+func toVariationView(v VariationRow, cur money.Currency) VariationView {
+	out := VariationView{ID: v.ID.String(), Label: v.Label}
+	if v.PriceMinor != nil {
+		m := money.New(*v.PriceMinor, cur)
+		out.Price = &m
+	}
+	return out
+}
+
+func toVariationSetView(set db.VariationSet, rows []VariationRow, cur money.Currency) VariationSetView {
+	vs := VariationSetView{
+		ID: set.ID.String(), GroupID: set.MenuGroupID.String(), Name: set.Name,
+		Variations: make([]VariationView, 0, len(rows)), CreatedAt: set.CreatedAt,
+	}
+	for _, v := range rows {
+		vs.Variations = append(vs.Variations, toVariationView(v, cur))
+	}
+	return vs
+}
+
+func toSideView(s SideRow, cur money.Currency) SideView {
+	return SideView{ID: s.ID.String(), Label: s.Label, Price: money.New(s.PriceMinor, cur)}
+}
+
+func toSideSetView(set db.SideSet, rows []SideRow, cur money.Currency) SideSetView {
+	ss := SideSetView{
+		ID: set.ID.String(), GroupID: set.MenuGroupID.String(), Name: set.Name,
+		Sides: make([]SideView, 0, len(rows)), CreatedAt: set.CreatedAt,
+	}
+	for _, s := range rows {
+		ss.Sides = append(ss.Sides, toSideView(s, cur))
+	}
+	return ss
 }
 
 func parseID(s string) (uuid.UUID, bool) {

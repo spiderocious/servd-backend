@@ -73,6 +73,14 @@ type Config struct {
 	// no bootstrap (an existing operator must already be seeded some other way).
 	AdminBootstrapEmail string
 	AdminBootstrapName  string
+	// DevOTP, when true, makes every OTP challenge issue the SAME fixed code (DefaultOTP) instead of
+	// a random one — so a contributor can log in without a real mail/SMS provider wired. It is a
+	// deliberate dev backdoor: Load() FORCE-DISABLES it whenever Env=="production", regardless of the
+	// env var, so it can never weaken a real deploy. From USE_DEFAULT_OTP (bool). Off by default.
+	DevOTP bool
+	// DefaultOTP is the fixed code used when DevOTP is on. From DEFAULT_OTP; must be exactly 6 digits
+	// (an invalid value is ignored downstream → random codes). Defaults to "000000".
+	DefaultOTP string
 	// Payment holds the real payment-provider credentials. A provider with an empty key is NOT
 	// registered (the mock stays the active provider), so a deploy without keys runs safely on the
 	// mock. Keys live in env / the Brimble dashboard only — never a tracked file, never logged.
@@ -145,22 +153,24 @@ func Load() (Config, error) {
 		AuthRateLimitWindow: dur("AUTH_RATE_LIMIT_WINDOW", -1),
 		// Default 1: Brimble's edge is the single trusted proxy in front of the app in production.
 		// Set TRUSTED_PROXY_COUNT=0 to trust no header (direct bind / local dev behind nothing).
-		TrustedProxyCount: intenv("TRUSTED_PROXY_COUNT", 1),
-		ReadTimeout:     dur("HTTP_READ_TIMEOUT", 15*time.Second),
-		WriteTimeout:    dur("HTTP_WRITE_TIMEOUT", 15*time.Second),
-		ShutdownTimeout: dur("HTTP_SHUTDOWN_TIMEOUT", 10*time.Second),
-		MongoTimeout:    dur("MONGO_TIMEOUT", 10*time.Second),
-		RedisTimeout:    dur("REDIS_TIMEOUT", 5*time.Second),
-		PostgresTimeout: dur("POSTGRES_TIMEOUT", 10*time.Second),
-		PGMaxConns:      int32(intenv("PG_MAX_CONNS", 10)),
-		PGMinConns:      int32(intenv("PG_MIN_CONNS", 2)),
-		JWTSecret:  strings.TrimSpace(os.Getenv("JWT_SECRET")),
-		AccessTTL:  dur("JWT_ACCESS_TTL", 15*time.Minute),
-		RefreshTTL: dur("JWT_REFRESH_TTL", 30*24*time.Hour),
-		Currency:   getenv("DEFAULT_CURRENCY", "NGN"),
-		GuestBaseURL: getenv("GUEST_BASE_URL", getenv("MAIL_SITE_URL", "https://getservd.io")),
+		TrustedProxyCount:   intenv("TRUSTED_PROXY_COUNT", 1),
+		ReadTimeout:         dur("HTTP_READ_TIMEOUT", 15*time.Second),
+		WriteTimeout:        dur("HTTP_WRITE_TIMEOUT", 15*time.Second),
+		ShutdownTimeout:     dur("HTTP_SHUTDOWN_TIMEOUT", 10*time.Second),
+		MongoTimeout:        dur("MONGO_TIMEOUT", 10*time.Second),
+		RedisTimeout:        dur("REDIS_TIMEOUT", 5*time.Second),
+		PostgresTimeout:     dur("POSTGRES_TIMEOUT", 10*time.Second),
+		PGMaxConns:          int32(intenv("PG_MAX_CONNS", 10)),
+		PGMinConns:          int32(intenv("PG_MIN_CONNS", 2)),
+		JWTSecret:           strings.TrimSpace(os.Getenv("JWT_SECRET")),
+		AccessTTL:           dur("JWT_ACCESS_TTL", 15*time.Minute),
+		RefreshTTL:          dur("JWT_REFRESH_TTL", 30*24*time.Hour),
+		Currency:            getenv("DEFAULT_CURRENCY", "NGN"),
+		GuestBaseURL:        getenv("GUEST_BASE_URL", getenv("MAIL_SITE_URL", "https://getservd.io")),
 		AdminBootstrapEmail: strings.TrimSpace(os.Getenv("ADMIN_BOOTSTRAP_EMAIL")),
 		AdminBootstrapName:  getenv("ADMIN_BOOTSTRAP_NAME", "Servd Admin"),
+		DevOTP:              boolenv("USE_DEFAULT_OTP", false),
+		DefaultOTP:          getenv("DEFAULT_OTP", "000000"),
 		Mail: MailConfig{
 			Provider:       getenv("MAIL_PROVIDER", "resend"),
 			ResendAPIKey:   strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
@@ -201,6 +211,16 @@ func Load() (Config, error) {
 	}
 	if c.AuthRateLimitWindow < 0 {
 		c.AuthRateLimitWindow = c.RateLimitWindow
+	}
+
+	// Dev-OTP hard gate: a fixed, predictable OTP is a backdoor, so it is NEVER honored in
+	// production no matter what the env says. Outside production, an invalid DEFAULT_OTP (not exactly
+	// six digits) also disables it rather than issuing a malformed code.
+	if c.IsProd() {
+		c.DevOTP = false
+	}
+	if c.DevOTP && !isSixDigits(c.DefaultOTP) {
+		c.DevOTP = false
 	}
 
 	// The one hard requirement — no silent fallback (safety guarantee).
@@ -272,6 +292,29 @@ func intenv(k string, def int) int {
 		}
 	}
 	return def
+}
+
+func boolenv(k string, def bool) bool {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
+		}
+	}
+	return def
+}
+
+// isSixDigits reports whether s is exactly six ASCII digits — a valid OTP shape. Mirrors the auth
+// package's own check; kept local so config has no dependency on auth.
+func isSixDigits(s string) bool {
+	if len(s) != 6 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func dur(k string, def time.Duration) time.Duration {

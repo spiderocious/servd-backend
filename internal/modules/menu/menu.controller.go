@@ -149,6 +149,64 @@ func (ct *controller) listCategories(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.ListCategories(c.Request.Context(), biz, gid))
 }
 
+// --- variation / side sets (#22) ---
+
+func (ct *controller) createVariationSet(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	gid, ok := ct.groupParam(c)
+	if !ok {
+		return
+	}
+	var in VariationSetInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.CreateVariationSet(c.Request.Context(), biz, gid, in))
+}
+
+func (ct *controller) listVariationSets(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	gid, ok := ct.groupParam(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ListVariationSets(c.Request.Context(), biz, gid))
+}
+
+func (ct *controller) createSideSet(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	gid, ok := ct.groupParam(c)
+	if !ok {
+		return
+	}
+	var in SideSetInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.CreateSideSet(c.Request.Context(), biz, gid, in))
+}
+
+func (ct *controller) listSideSets(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	gid, ok := ct.groupParam(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ListSideSets(c.Request.Context(), biz, gid))
+}
+
 func (ct *controller) listItems(c *gin.Context) {
 	biz, _, _, ok := ct.scope(c)
 	if !ok {

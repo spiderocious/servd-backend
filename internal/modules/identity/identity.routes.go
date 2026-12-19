@@ -114,6 +114,9 @@ func (m *Module) Register(r *gin.RouterGroup, publicMW ...gin.HandlerFunc) {
 		// set a home branch, so CreateStaff defaults it to the business's branch; this is how an owner
 		// moves a teammate or corrects a wrong assignment once multi-branch exists.
 		owner.PATCH("/staff/:staffId", m.controller.updateStaff)
+		// #7: disable/enable is PATCH {active:bool}; remove is a hard delete. Both reuse the owner
+		// guard in the service (the owner is never a disableable/removable staff row).
+		owner.DELETE("/staff/:staffId", m.controller.removeStaff)
 	}
 }
 

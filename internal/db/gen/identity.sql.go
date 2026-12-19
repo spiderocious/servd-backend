@@ -81,9 +81,9 @@ func (q *Queries) CreateDevice(ctx context.Context, arg CreateDeviceParams) (Dev
 
 const createRole = `-- name: CreateRole :one
 
-INSERT INTO roles (business_id, name, kind, permissions, branch_only)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id, business_id, name, kind, permissions, branch_only, created_at
+INSERT INTO roles (business_id, name, kind, permissions, branch_only, description)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description
 `
 
 type CreateRoleParams struct {
@@ -92,6 +92,7 @@ type CreateRoleParams struct {
 	Kind        string
 	Permissions []string
 	BranchOnly  bool
+	Description *string
 }
 
 // Identity queries: users, roles, credentials, sessions, devices, table tokens.
@@ -102,6 +103,7 @@ func (q *Queries) CreateRole(ctx context.Context, arg CreateRoleParams) (Role, e
 		arg.Kind,
 		arg.Permissions,
 		arg.BranchOnly,
+		arg.Description,
 	)
 	var i Role
 	err := row.Scan(
@@ -112,6 +114,7 @@ func (q *Queries) CreateRole(ctx context.Context, arg CreateRoleParams) (Role, e
 		&i.Permissions,
 		&i.BranchOnly,
 		&i.CreatedAt,
+		&i.Description,
 	)
 	return i, err
 }
@@ -248,6 +251,26 @@ func (q *Queries) DeleteRole(ctx context.Context, arg DeleteRoleParams) error {
 	return err
 }
 
+const deleteStaff = `-- name: DeleteStaff :execrows
+DELETE FROM users WHERE id = $1 AND business_id = $2
+`
+
+type DeleteStaffParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+// Hard-delete a staff user, tenant-scoped. Returns the affected-row count so the service can tell a
+// real delete (1) from "no such user in this business" (0) → 404. The owner guard lives in the
+// service (the owner is never a deletable staff row). Credentials/sessions cascade (FK ON DELETE).
+func (q *Queries) DeleteStaff(ctx context.Context, arg DeleteStaffParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteStaff, arg.ID, arg.BusinessID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const disableUser = `-- name: DisableUser :exec
 UPDATE users SET status = 'disabled', updated_at = now() WHERE id = $1 AND business_id = $2
 `
@@ -330,7 +353,7 @@ func (q *Queries) GetDevice(ctx context.Context, arg GetDeviceParams) (Device, e
 }
 
 const getRole = `-- name: GetRole :one
-SELECT id, business_id, name, kind, permissions, branch_only, created_at FROM roles WHERE id = $1 AND business_id = $2
+SELECT id, business_id, name, kind, permissions, branch_only, created_at, description FROM roles WHERE id = $1 AND business_id = $2
 `
 
 type GetRoleParams struct {
@@ -349,6 +372,7 @@ func (q *Queries) GetRole(ctx context.Context, arg GetRoleParams) (Role, error) 
 		&i.Permissions,
 		&i.BranchOnly,
 		&i.CreatedAt,
+		&i.Description,
 	)
 	return i, err
 }
@@ -462,7 +486,7 @@ func (q *Queries) ListDevices(ctx context.Context, branchID uuid.UUID) ([]Device
 }
 
 const listRoles = `-- name: ListRoles :many
-SELECT id, business_id, name, kind, permissions, branch_only, created_at FROM roles WHERE business_id = $1 ORDER BY kind, name
+SELECT id, business_id, name, kind, permissions, branch_only, created_at, description FROM roles WHERE business_id = $1 ORDER BY kind, name
 `
 
 func (q *Queries) ListRoles(ctx context.Context, businessID uuid.UUID) ([]Role, error) {
@@ -482,6 +506,7 @@ func (q *Queries) ListRoles(ctx context.Context, businessID uuid.UUID) ([]Role, 
 			&i.Permissions,
 			&i.BranchOnly,
 			&i.CreatedAt,
+			&i.Description,
 		); err != nil {
 			return nil, err
 		}
@@ -691,15 +716,17 @@ const updateRole = `-- name: UpdateRole :one
 UPDATE roles
 SET permissions = $1,
     name = COALESCE(NULLIF($2::text, ''), name),
-    branch_only = $3
-WHERE id = $4 AND business_id = $5
-RETURNING id, business_id, name, kind, permissions, branch_only, created_at
+    branch_only = $3,
+    description = $4
+WHERE id = $5 AND business_id = $6
+RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description
 `
 
 type UpdateRoleParams struct {
 	Permissions []string
 	Name        string
 	BranchOnly  bool
+	Description *string
 	ID          uuid.UUID
 	BusinessID  uuid.UUID
 }
@@ -712,6 +739,7 @@ func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, e
 		arg.Permissions,
 		arg.Name,
 		arg.BranchOnly,
+		arg.Description,
 		arg.ID,
 		arg.BusinessID,
 	)
@@ -724,12 +752,13 @@ func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, e
 		&i.Permissions,
 		&i.BranchOnly,
 		&i.CreatedAt,
+		&i.Description,
 	)
 	return i, err
 }
 
 const updateRolePermissions = `-- name: UpdateRolePermissions :one
-UPDATE roles SET permissions = $3 WHERE id = $1 AND business_id = $2 RETURNING id, business_id, name, kind, permissions, branch_only, created_at
+UPDATE roles SET permissions = $3 WHERE id = $1 AND business_id = $2 RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description
 `
 
 type UpdateRolePermissionsParams struct {
@@ -749,6 +778,7 @@ func (q *Queries) UpdateRolePermissions(ctx context.Context, arg UpdateRolePermi
 		&i.Permissions,
 		&i.BranchOnly,
 		&i.CreatedAt,
+		&i.Description,
 	)
 	return i, err
 }
@@ -759,8 +789,9 @@ SET name           = COALESCE(NULLIF($1::text, ''), name),
     phone          = COALESCE($2, phone),
     role_id        = COALESCE($3, role_id),
     home_branch_id = COALESCE($4, home_branch_id),
+    status         = COALESCE($5, status),
     updated_at     = now()
-WHERE id = $5 AND business_id = $6
+WHERE id = $6 AND business_id = $7
 RETURNING id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at
 `
 
@@ -769,6 +800,7 @@ type UpdateStaffParams struct {
 	Phone        *string
 	RoleID       pgtype.UUID
 	HomeBranchID pgtype.UUID
+	Status       *string
 	ID           uuid.UUID
 	BusinessID   uuid.UUID
 }
@@ -784,6 +816,7 @@ func (q *Queries) UpdateStaff(ctx context.Context, arg UpdateStaffParams) (User,
 		arg.Phone,
 		arg.RoleID,
 		arg.HomeBranchID,
+		arg.Status,
 		arg.ID,
 		arg.BusinessID,
 	)

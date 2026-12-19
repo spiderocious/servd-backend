@@ -96,6 +96,19 @@ func failFields[T any](c codes.Code, fields map[string]string) httpx.ServiceResu
 	return httpx.Err[T](httpx.NewFailure(c).WithFields(fields))
 }
 
+// trimPtr trims an optional string, returning nil for an empty/blank one (so a blank form field
+// clears the stored value rather than storing "").
+func trimPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	t := strings.TrimSpace(*p)
+	if t == "" {
+		return nil
+	}
+	return &t
+}
+
 // =========================================================================================
 // OTP: request + verify (RFC §5c). The flow is challenge-first: request a code, then either
 // sign up (new email) or log in (existing) with the verified address.
@@ -336,7 +349,7 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 		if err != nil {
 			return fmt.Errorf("create branch: %w", err)
 		}
-		role, err := r.CreateRole(ctx, b.ID, "Owner", "owner", perms, false)
+		role, err := r.CreateRole(ctx, b.ID, "Owner", "owner", perms, false, nil)
 		if err != nil {
 			return fmt.Errorf("create role: %w", err)
 		}
@@ -344,7 +357,7 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 		// with Manager/Cashier/Kitchen/Waiter rather than only Owner — the taxonomy the Staff/Roles
 		// UI (and its "invite staff" role picker) is designed around.
 		for _, br := range builtinRoles() {
-			if _, err := r.CreateRole(ctx, b.ID, br.name, "builtin", sanitizePerms(br.perms), br.branchOnly); err != nil {
+			if _, err := r.CreateRole(ctx, b.ID, br.name, "builtin", sanitizePerms(br.perms), br.branchOnly, nil); err != nil {
 				return fmt.Errorf("create builtin role %q: %w", br.name, err)
 			}
 		}
@@ -595,7 +608,7 @@ func (s *service) CreateRole(ctx context.Context, businessID uuid.UUID, in RoleI
 	if int(count) >= s.maxRoles {
 		return fail[RoleView](CodeRoleLimit)
 	}
-	row, err := s.repo.CreateRole(ctx, businessID, name, "custom", perms, in.BranchOnly)
+	row, err := s.repo.CreateRole(ctx, businessID, name, "custom", perms, in.BranchOnly, trimPtr(in.Description))
 	if err != nil {
 		return httpx.Err[RoleView](httpx.NewFailure(CodePersist).WithDiagnostic("create role: " + err.Error()))
 	}
@@ -779,6 +792,15 @@ func (s *service) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID,
 		}
 		patch.HomeBranchID = &bid
 	}
+	if in.Active != nil {
+		// #7: map the boolean to the users.status CHECK value. Disabling keeps the row + role but
+		// blocks sign-in; the owner guard above already prevents disabling the owner.
+		st := "disabled"
+		if *in.Active {
+			st = "active"
+		}
+		patch.Status = &st
+	}
 
 	updated, ok, err := s.repo.UpdateStaff(ctx, businessID, userID, patch)
 	if err != nil {
@@ -789,6 +811,33 @@ func (s *service) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID,
 	}
 	perms, _ := s.PermissionsFor(ctx, businessID, updated.ID)
 	return httpx.Ok(toUserView(updated, perms, s.roleNameFor(ctx, businessID, updated)), CodeStaffUpdated)
+}
+
+// RemoveStaff hard-deletes a staff member (#7), tenant-scoped. The owner is never removable this way
+// (same guard as UpdateStaff). Credentials + sessions cascade via FK. A member not in this business
+// is a 404, not a silent success. Prefer disabling (UpdateStaff active:false) when the intent is to
+// revoke access but keep history — the owner-facing UI offers both; this is the permanent one.
+func (s *service) RemoveStaff(ctx context.Context, businessID, userID uuid.UUID) httpx.ServiceResult[struct{}] {
+	target, found, err := s.repo.GetUser(ctx, businessID, userID)
+	if err != nil {
+		return httpx.Err[struct{}](httpx.NewFailure(CodePersist).WithDiagnostic("get user: " + err.Error()))
+	}
+	if !found {
+		return fail[struct{}](CodeUserNotFound)
+	}
+	if target.RoleID.Valid {
+		if r, ok, _ := s.repo.GetRole(ctx, businessID, uuid.UUID(target.RoleID.Bytes)); ok && r.Kind == "owner" {
+			return fail[struct{}](CodeCannotAssignOwner) // the owner is not a removable staff row
+		}
+	}
+	affected, err := s.repo.DeleteStaff(ctx, businessID, userID)
+	if err != nil {
+		return httpx.Err[struct{}](httpx.NewFailure(CodePersist).WithDiagnostic("delete staff: " + err.Error()))
+	}
+	if affected == 0 {
+		return fail[struct{}](CodeUserNotFound)
+	}
+	return httpx.Ok(struct{}{}, CodeStaffRemoved)
 }
 
 // ListStaff returns the business's non-owner users (the staff roster). The owner themselves is
@@ -834,7 +883,7 @@ func (s *service) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, 
 	if role.Kind == "owner" || role.Kind == "builtin" {
 		return fail[RoleView](CodeRoleLimit)
 	}
-	row, err := s.repo.UpdateRole(ctx, businessID, roleID, strings.TrimSpace(in.Name), sanitizePerms(in.Permissions), in.BranchOnly)
+	row, err := s.repo.UpdateRole(ctx, businessID, roleID, strings.TrimSpace(in.Name), sanitizePerms(in.Permissions), in.BranchOnly, trimPtr(in.Description))
 	if err != nil {
 		return httpx.Err[RoleView](httpx.NewFailure(CodePersist).WithDiagnostic("update role: " + err.Error()))
 	}

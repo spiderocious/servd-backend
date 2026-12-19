@@ -15,15 +15,37 @@ import (
 // single-use. The code never touches Postgres. Delivery is via the mockable OtpSender; this only
 // generates/stores/verifies.
 type OTPStore struct {
-	rdb     *goredis.Client
-	ttl     time.Duration
-	resend  time.Duration
+	rdb      *goredis.Client
+	ttl      time.Duration
+	resend   time.Duration
 	maxTries int
+	// fixedCode, when non-empty, is issued instead of a random 6-digit code. DEV ONLY — it makes
+	// every challenge the SAME predictable code so a contributor can log in without a real mail/SMS
+	// provider. It is a deliberate backdoor, so the composition root (server.go) must NEVER set it in
+	// production; config.Load() force-clears it when APP_ENV=production. Empty = always random.
+	fixedCode string
+}
+
+// Option customizes an OTPStore at construction. Keeps the common call (rdb only) unchanged.
+type Option func(*OTPStore)
+
+// WithFixedCode makes Issue return this exact code every time, instead of a random one. Intended
+// only for dev (see OTPStore.fixedCode). A code that isn't exactly 6 digits is ignored (random).
+func WithFixedCode(code string) Option {
+	return func(s *OTPStore) {
+		if isSixDigits(code) {
+			s.fixedCode = code
+		}
+	}
 }
 
 // NewOTPStore builds the store with the RFC defaults.
-func NewOTPStore(rdb *goredis.Client) *OTPStore {
-	return &OTPStore{rdb: rdb, ttl: 10 * time.Minute, resend: 30 * time.Second, maxTries: 5}
+func NewOTPStore(rdb *goredis.Client, opts ...Option) *OTPStore {
+	s := &OTPStore{rdb: rdb, ttl: 10 * time.Minute, resend: 30 * time.Second, maxTries: 5}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 var (
@@ -43,7 +65,10 @@ func (s *OTPStore) Issue(ctx context.Context, id string) (string, error) {
 	if ttl, _ := s.rdb.TTL(ctx, resendKey(id)).Result(); ttl > 0 {
 		return "", ErrResendTooSoon
 	}
-	code := gen6()
+	code := s.fixedCode
+	if code == "" {
+		code = gen6()
+	}
 	pipe := s.rdb.TxPipeline()
 	pipe.Set(ctx, codeKey(id), code, s.ttl)
 	pipe.Set(ctx, resendKey(id), "1", s.resend)
@@ -80,4 +105,17 @@ func (s *OTPStore) Verify(ctx context.Context, id, code string) error {
 func gen6() string {
 	n, _ := rand.Int(rand.Reader, big.NewInt(1000000))
 	return fmt.Sprintf("%06d", n.Int64())
+}
+
+// isSixDigits reports whether s is exactly six ASCII digits (a valid OTP shape).
+func isSixDigits(s string) bool {
+	if len(s) != 6 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }

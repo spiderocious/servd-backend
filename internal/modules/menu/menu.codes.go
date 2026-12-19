@@ -30,6 +30,9 @@ var (
 	// CodeKitchenItems — the kitchen's full named item list with per-size/add-on availability (GAP 2),
 	// sold-out-reachable, so a kitchen screen has dish names + real ids to 86 by.
 	CodeKitchenItems = codes.New("SV-MENU-OK-0016", "menu.kitchen_items", codes.SevOK, http.StatusOK)
+	// variation/side set lists (#22): the owner Add-ons/Variations tab + the dish editor's set picker.
+	CodeVariationSets = codes.New("SV-MENU-OK-0017", "menu.variation_sets", codes.SevOK, http.StatusOK)
+	CodeSideSets      = codes.New("SV-MENU-OK-0018", "menu.side_sets", codes.SevOK, http.StatusOK)
 
 	// failures
 	CodeValidation   = codes.New("SV-MENU-ERR-0001", "menu.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
@@ -55,6 +58,8 @@ func init() {
 		"menu.item_removed":     "Item removed.",
 		"menu.kitchen_board":    "OK",
 		"menu.kitchen_items":    "OK",
+		"menu.variation_sets":   "OK",
+		"menu.side_sets":        "OK",
 		"menu.availability_set": "Updated.",
 		"menu.addon_saved":      "Add-on saved.",
 		"menu.group_detail":     "OK",
@@ -72,8 +77,9 @@ func init() {
 func requiredMessageKeys() []string {
 	return []string{
 		"menu.guest_menu", "menu.groups", "menu.group_saved", "menu.group_updated", "menu.group_removed",
-		"menu.category_saved", "menu.items", "menu.item_saved", "menu.item_updated", "menu.item_removed",
-		"menu.kitchen_board", "menu.kitchen_items", "menu.availability_set", "menu.addon_saved", "menu.group_detail",
+		"menu.category_saved", "menu.categories", "menu.items", "menu.item_saved", "menu.item_updated", "menu.item_removed",
+		"menu.kitchen_board", "menu.kitchen_items", "menu.variation_sets", "menu.side_sets",
+		"menu.availability_set", "menu.addon_saved", "menu.group_detail",
 		"menu.validation", "menu.group_not_found", "menu.item_not_found", "menu.no_live_menu",
 		"menu.bad_token", "menu.persist",
 	}

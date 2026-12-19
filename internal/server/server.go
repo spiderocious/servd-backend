@@ -115,7 +115,15 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// selection), OTP store, token issuer. Built once, here in the composition root. ---
 	cfgStore := configstore.New(pg.Pool(), rc.Raw(), 60*time.Second)
 	registry := buildProviders(cfgStore, cfg, log)
-	otpStore := auth.NewOTPStore(rc.Raw())
+	var otpOpts []auth.Option
+	if cfg.DevOTP {
+		// Dev only (config.Load() has already force-disabled this in production). Every OTP challenge
+		// will be the same fixed code — log LOUDLY so it's never a surprise that auth is wide open.
+		log.Warn("DEV OTP ENABLED — every OTP challenge issues a fixed code; auth is effectively open",
+			"code", cfg.DefaultOTP, "env", cfg.Env)
+		otpOpts = append(otpOpts, auth.WithFixedCode(cfg.DefaultOTP))
+	}
+	otpStore := auth.NewOTPStore(rc.Raw(), otpOpts...)
 	issuer := auth.NewIssuer(cfg.JWTSecret, cfg.AccessTTL, cfg.RefreshTTL)
 
 	// --- auth rate limiter: the OTP/login/signup endpoints are public and abusable, so they get

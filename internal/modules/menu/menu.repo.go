@@ -103,6 +103,12 @@ func (r *pgRepo) CreateVariationSet(ctx context.Context, businessID, groupID uui
 func (r *pgRepo) CreateVariation(ctx context.Context, setID uuid.UUID, in VariationInput) (VariationRow, error) {
 	return r.q.CreateVariation(ctx, db.CreateVariationParams{VariationSetID: setID, Label: in.Label, PriceMinor: in.PriceMinor, SortOrder: in.SortOrder})
 }
+func (r *pgRepo) ListVariationSets(ctx context.Context, groupID uuid.UUID) ([]db.VariationSet, error) {
+	return r.q.ListVariationSets(ctx, groupID)
+}
+func (r *pgRepo) ListVariations(ctx context.Context, setID uuid.UUID) ([]VariationRow, error) {
+	return r.q.ListVariations(ctx, setID)
+}
 func (r *pgRepo) ListVariationsForGroup(ctx context.Context, groupID uuid.UUID) ([]VariationRow, error) {
 	return r.q.ListVariationsForGroup(ctx, groupID)
 }
@@ -118,6 +124,9 @@ func (r *pgRepo) CreateSideSet(ctx context.Context, businessID, groupID uuid.UUI
 }
 func (r *pgRepo) CreateSide(ctx context.Context, setID uuid.UUID, in SideInput) (SideRow, error) {
 	return r.q.CreateSide(ctx, db.CreateSideParams{SideSetID: setID, Label: in.Label, PriceMinor: in.PriceMinor, SortOrder: in.SortOrder})
+}
+func (r *pgRepo) ListSideSets(ctx context.Context, groupID uuid.UUID) ([]db.SideSet, error) {
+	return r.q.ListSideSets(ctx, groupID)
 }
 func (r *pgRepo) ListSidesForGroup(ctx context.Context, groupID uuid.UUID) ([]SideRow, error) {
 	return r.q.ListSidesForGroup(ctx, groupID)

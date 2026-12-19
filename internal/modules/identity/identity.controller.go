@@ -198,6 +198,21 @@ func (ct *controller) updateStaff(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.UpdateStaff(c.Request.Context(), p.BusinessID, userID, in))
 }
 
+// removeStaff hard-deletes a staff member (#7, DELETE /owner/staff/:staffId).
+func (ct *controller) removeStaff(c *gin.Context) {
+	p, ok := CurrentPrincipal(c)
+	if !ok {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return
+	}
+	userID, err := uuid.Parse(c.Param("staffId"))
+	if err != nil {
+		ct.ru.FailCode(c, CodeValidation)
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.RemoveStaff(c.Request.Context(), p.BusinessID, userID))
+}
+
 func (ct *controller) updateRole(c *gin.Context) {
 	p, ok := CurrentPrincipal(c)
 	if !ok {

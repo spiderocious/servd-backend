@@ -89,8 +89,22 @@ func (f *fakeRepo) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID
 	if p.HomeBranchID != nil {
 		u.HomeBranchID = pgtype.UUID{Bytes: *p.HomeBranchID, Valid: true}
 	}
+	if p.Status != nil {
+		u.Status = *p.Status
+	}
 	f.users[userID] = u
 	return u, true, nil
+}
+func (f *fakeRepo) DeleteStaff(ctx context.Context, businessID, userID uuid.UUID) (int64, error) {
+	u, ok := f.users[userID]
+	if !ok || u.BusinessID != businessID {
+		return 0, nil
+	}
+	delete(f.users, userID)
+	if u.Email != nil {
+		delete(f.emails, strings.ToLower(*u.Email))
+	}
+	return 1, nil
 }
 func (f *fakeRepo) CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool) (RoleRow, error) {
 	r := RoleRow{ID: uuid.New(), BusinessID: businessID, Name: name, Kind: kind, Permissions: perms, BranchOnly: branchOnly}
@@ -748,6 +762,75 @@ func TestUpdateStaff_RejectsUnknownUserAndOwnerRole(t *testing.T) {
 	upd := svc.UpdateStaff(context.Background(), biz, staffID, StaffUpdateInput{RoleID: &ownerRoleID})
 	if upd.IsOk() || upd.Failure().Code.Identity != CodeCannotAssignOwner.Identity {
 		t.Fatalf("want cannot-assign-owner, got %+v", upd.Failure())
+	}
+}
+
+// #7: disabling a staff member sets status=disabled (keeps the row); re-enabling flips it back.
+func TestUpdateStaff_DisableAndEnable(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+
+	created := svc.CreateStaff(context.Background(), biz, StaffInput{Name: "Ada", Email: "ada@shop.com", RoleID: roleID.String()})
+	staffID := uuid.MustParse(created.Value().ID)
+	if repo.users[staffID].Status != "active" {
+		t.Fatalf("new staff should start active, got %q", repo.users[staffID].Status)
+	}
+
+	off := false
+	disabled := svc.UpdateStaff(context.Background(), biz, staffID, StaffUpdateInput{Active: &off})
+	if !disabled.IsOk() {
+		t.Fatalf("disable failed: %s", disabled.Failure().Code.Identity)
+	}
+	if repo.users[staffID].Status != "disabled" {
+		t.Fatalf("want status disabled, got %q", repo.users[staffID].Status)
+	}
+
+	on := true
+	enabled := svc.UpdateStaff(context.Background(), biz, staffID, StaffUpdateInput{Active: &on})
+	if !enabled.IsOk() || repo.users[staffID].Status != "active" {
+		t.Fatalf("re-enable failed or status not active, got %q / %+v", repo.users[staffID].Status, enabled.Failure())
+	}
+}
+
+// #7: removing a staff member hard-deletes the row; an unknown/foreign id is a 404; the owner
+// cannot be removed as staff.
+func TestRemoveStaff(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	biz, roleID := seedBizWithRole(t, svc, repo)
+
+	created := svc.CreateStaff(context.Background(), biz, StaffInput{Name: "Bola", Email: "bola@shop.com", RoleID: roleID.String()})
+	staffID := uuid.MustParse(created.Value().ID)
+
+	rm := svc.RemoveStaff(context.Background(), biz, staffID)
+	if !rm.IsOk() || rm.SuccessCode().Identity != CodeStaffRemoved.Identity {
+		t.Fatalf("remove failed: %+v / code %s", rm.Failure(), rm.SuccessCode().Identity)
+	}
+	if _, still := repo.users[staffID]; still {
+		t.Fatal("staff row should be gone after remove")
+	}
+
+	// removing again (now unknown) is a 404, not a silent success
+	again := svc.RemoveStaff(context.Background(), biz, staffID)
+	if again.IsOk() || again.Failure().Code.Identity != CodeUserNotFound.Identity {
+		t.Fatalf("want user-not-found on second remove, got %+v", again.Failure())
+	}
+
+	// the owner is not a removable staff row
+	var ownerID uuid.UUID
+	for id, u := range repo.users {
+		if u.RoleID.Valid {
+			if r, ok := repo.roles[uuid.UUID(u.RoleID.Bytes)]; ok && r.Kind == "owner" {
+				ownerID = id
+			}
+		}
+	}
+	if ownerID != (uuid.UUID{}) {
+		owner := svc.RemoveStaff(context.Background(), biz, ownerID)
+		if owner.IsOk() || owner.Failure().Code.Identity != CodeCannotAssignOwner.Identity {
+			t.Fatalf("want cannot-remove-owner, got %+v", owner.Failure())
+		}
 	}
 }
 

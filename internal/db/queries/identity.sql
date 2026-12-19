@@ -1,8 +1,8 @@
 -- Identity queries: users, roles, credentials, sessions, devices, table tokens.
 
 -- name: CreateRole :one
-INSERT INTO roles (business_id, name, kind, permissions, branch_only)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO roles (business_id, name, kind, permissions, branch_only, description)
+VALUES ($1, $2, $3, $4, $5, sqlc.narg(description))
 RETURNING *;
 
 -- name: GetRole :one
@@ -21,7 +21,8 @@ UPDATE roles SET permissions = $3 WHERE id = $1 AND business_id = $2 RETURNING *
 UPDATE roles
 SET permissions = sqlc.arg(permissions),
     name = COALESCE(NULLIF(sqlc.arg(name)::text, ''), name),
-    branch_only = sqlc.arg(branch_only)
+    branch_only = sqlc.arg(branch_only),
+    description = sqlc.narg(description)
 WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
 RETURNING *;
 
@@ -47,9 +48,16 @@ SET name           = COALESCE(NULLIF(sqlc.arg(name)::text, ''), name),
     phone          = COALESCE(sqlc.narg(phone), phone),
     role_id        = COALESCE(sqlc.narg(role_id), role_id),
     home_branch_id = COALESCE(sqlc.narg(home_branch_id), home_branch_id),
+    status         = COALESCE(sqlc.narg(status), status),
     updated_at     = now()
 WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
 RETURNING *;
+
+-- name: DeleteStaff :execrows
+-- Hard-delete a staff user, tenant-scoped. Returns the affected-row count so the service can tell a
+-- real delete (1) from "no such user in this business" (0) → 404. The owner guard lives in the
+-- service (the owner is never a deletable staff row). Credentials/sessions cascade (FK ON DELETE).
+DELETE FROM users WHERE id = $1 AND business_id = $2;
 
 -- name: GetUser :one
 SELECT * FROM users WHERE id = $1 AND business_id = $2;

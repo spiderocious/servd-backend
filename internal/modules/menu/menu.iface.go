@@ -54,10 +54,13 @@ type Repository interface {
 	// variation + side sets
 	CreateVariationSet(ctx context.Context, businessID, groupID uuid.UUID, name string) (db.VariationSet, error)
 	CreateVariation(ctx context.Context, setID uuid.UUID, in VariationInput) (VariationRow, error)
+	ListVariationSets(ctx context.Context, groupID uuid.UUID) ([]db.VariationSet, error)
+	ListVariations(ctx context.Context, setID uuid.UUID) ([]VariationRow, error)
 	ListVariationsForGroup(ctx context.Context, groupID uuid.UUID) ([]VariationRow, error)
 	GetVariation(ctx context.Context, id uuid.UUID) (VariationRow, bool, error)
 	CreateSideSet(ctx context.Context, businessID, groupID uuid.UUID, name string) (db.SideSet, error)
 	CreateSide(ctx context.Context, setID uuid.UUID, in SideInput) (SideRow, error)
+	ListSideSets(ctx context.Context, groupID uuid.UUID) ([]db.SideSet, error)
 	ListSidesForGroup(ctx context.Context, groupID uuid.UUID) ([]SideRow, error)
 	ListSides(ctx context.Context, setID uuid.UUID) ([]SideRow, error)
 	GetSide(ctx context.Context, id uuid.UUID) (SideRow, bool, error)

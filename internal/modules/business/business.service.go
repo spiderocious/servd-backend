@@ -55,7 +55,10 @@ func (s *service) UpdateProfile(ctx context.Context, businessID uuid.UUID, in Pr
 	if len(f) > 0 {
 		return failFields[BusinessView](CodeValidation, f)
 	}
-	row, err := s.repo.UpdateProfile(ctx, businessID, name, trimPtr(in.Type), trimPtr(in.Cuisine), tz)
+	// Normalise the optional #6 fields: blank → nil (clear). The repo sets them to the value sent.
+	in.LegalName, in.Email, in.Phone = trimPtr(in.LegalName), trimPtr(in.Email), trimPtr(in.Phone)
+	in.CACNumber, in.TaxID, in.LogoURL = trimPtr(in.CACNumber), trimPtr(in.TaxID), trimPtr(in.LogoURL)
+	row, err := s.repo.UpdateProfile(ctx, businessID, name, trimPtr(in.Type), trimPtr(in.Cuisine), tz, in)
 	if err != nil {
 		return persist[BusinessView]("update profile", err)
 	}

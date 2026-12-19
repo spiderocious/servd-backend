@@ -97,9 +97,9 @@ func (r *pgRepo) GetDefaultBranch(ctx context.Context, businessID uuid.UUID) (Br
 
 // --- roles ---
 
-func (r *pgRepo) CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool) (RoleRow, error) {
+func (r *pgRepo) CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool, description *string) (RoleRow, error) {
 	return r.q.CreateRole(ctx, db.CreateRoleParams{
-		BusinessID: businessID, Name: name, Kind: kind, Permissions: perms, BranchOnly: branchOnly,
+		BusinessID: businessID, Name: name, Kind: kind, Permissions: perms, BranchOnly: branchOnly, Description: description,
 	})
 }
 
@@ -119,9 +119,9 @@ func (r *pgRepo) GetRole(ctx context.Context, businessID, roleID uuid.UUID) (Rol
 	return row, err == nil, err
 }
 
-func (r *pgRepo) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, name string, perms []string, branchOnly bool) (RoleRow, error) {
+func (r *pgRepo) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, name string, perms []string, branchOnly bool, description *string) (RoleRow, error) {
 	return r.q.UpdateRole(ctx, db.UpdateRoleParams{
-		ID: roleID, BusinessID: businessID, Name: name, Permissions: perms, BranchOnly: branchOnly,
+		ID: roleID, BusinessID: businessID, Name: name, Permissions: perms, BranchOnly: branchOnly, Description: description,
 	})
 }
 
@@ -161,6 +161,7 @@ func (r *pgRepo) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID, 
 		Phone:        p.Phone,
 		RoleID:       optUUID(p.RoleID),
 		HomeBranchID: optUUID(p.HomeBranchID),
+		Status:       p.Status,
 	})
 	if isNoRows(err) {
 		return UserRow{}, false, nil
@@ -169,6 +170,10 @@ func (r *pgRepo) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID, 
 		return UserRow{}, false, err
 	}
 	return row, true, nil
+}
+
+func (r *pgRepo) DeleteStaff(ctx context.Context, businessID, userID uuid.UUID) (int64, error) {
+	return r.q.DeleteStaff(ctx, db.DeleteStaffParams{ID: userID, BusinessID: businessID})
 }
 
 func (r *pgRepo) ListUsers(ctx context.Context, businessID uuid.UUID) ([]UserRow, error) {

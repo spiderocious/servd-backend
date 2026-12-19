@@ -25,6 +25,16 @@ type ProfileInput struct {
 	Type     *string `json:"type"`
 	Cuisine  *string `json:"cuisine"` // FLAG-09: restaurant cuisine captured at onboarding
 	Timezone string  `json:"timezone"`
+	// #6: business-level contact + registration fields shown on the owner Profile tab. All optional —
+	// a profile is valid without any. The Profile form submits the whole object, so a field sent as
+	// null/absent clears it. These are the BUSINESS's details, distinct from the owner user's own
+	// email/phone (on UserView via /me).
+	LegalName *string `json:"legalName"`
+	Email     *string `json:"email"`
+	Phone     *string `json:"phone"`
+	CACNumber *string `json:"cacNumber"`
+	TaxID     *string `json:"taxId"`
+	LogoURL   *string `json:"logoUrl"`
 }
 
 type BranchInput struct {
@@ -61,6 +71,12 @@ type BusinessView struct {
 	Status    string    `json:"status"`
 	Timezone  string    `json:"timezone"`
 	Currency  string    `json:"currency"`
+	LegalName *string   `json:"legalName"` // #6
+	Email     *string   `json:"email"`     // #6 (business contact, not the owner user's)
+	Phone     *string   `json:"phone"`     // #6
+	CACNumber *string   `json:"cacNumber"` // #6
+	TaxID     *string   `json:"taxId"`     // #6
+	LogoURL   *string   `json:"logoUrl"`   // #6
 	CreatedAt time.Time `json:"createdAt"`
 }
 
@@ -103,7 +119,10 @@ type SettingsView struct {
 func toBusinessView(b BusinessRow) BusinessView {
 	return BusinessView{
 		ID: b.ID.String(), Name: b.Name, Slug: b.Slug, Type: b.Type, Cuisine: b.Cuisine,
-		Status: b.Status, Timezone: b.Timezone, Currency: b.Currency, CreatedAt: b.CreatedAt,
+		Status: b.Status, Timezone: b.Timezone, Currency: b.Currency,
+		LegalName: b.LegalName, Email: b.Email, Phone: b.Phone,
+		CACNumber: b.CacNumber, TaxID: b.TaxID, LogoURL: b.LogoUrl,
+		CreatedAt: b.CreatedAt,
 	}
 }
 

@@ -1,0 +1,7 @@
+ALTER TABLE businesses
+    DROP COLUMN IF EXISTS legal_name,
+    DROP COLUMN IF EXISTS email,
+    DROP COLUMN IF EXISTS phone,
+    DROP COLUMN IF EXISTS cac_number,
+    DROP COLUMN IF EXISTS tax_id,
+    DROP COLUMN IF EXISTS logo_url;

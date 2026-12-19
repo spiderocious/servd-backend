@@ -20,7 +20,7 @@ type Service interface {
 // Repository is the Postgres persistence seam for the business module.
 type Repository interface {
 	GetBusiness(ctx context.Context, id uuid.UUID) (BusinessRow, bool, error)
-	UpdateProfile(ctx context.Context, id uuid.UUID, name string, typ, cuisine *string, tz string) (BusinessRow, error)
+	UpdateProfile(ctx context.Context, id uuid.UUID, name string, typ, cuisine *string, tz string, in ProfileInput) (BusinessRow, error)
 
 	ListBranches(ctx context.Context, businessID uuid.UUID) ([]BranchRow, error)
 	GetBranch(ctx context.Context, businessID, branchID uuid.UUID) (BranchRow, bool, error)

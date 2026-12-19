@@ -89,6 +89,12 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		owner.GET("/:id/categories", m.controller.listCategories)
 		owner.GET("/:id/items", m.controller.listItems)
 		owner.POST("/:id/items", m.controller.createItem)
+		// variation sets (sizes) + side sets (add-ons), #22 — composed once per group and shared
+		// across items; an item attaches one by id via ItemInput.VariationSetID / SideSetID.
+		owner.POST("/:id/variation-sets", m.controller.createVariationSet)
+		owner.GET("/:id/variation-sets", m.controller.listVariationSets)
+		owner.POST("/:id/side-sets", m.controller.createSideSet)
+		owner.GET("/:id/side-sets", m.controller.listSideSets)
 	}
 	ownerItems := r.Group("/owner/items")
 	ownerItems.Use(m.auth, m.requireEdit)

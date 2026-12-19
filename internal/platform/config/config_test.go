@@ -68,3 +68,66 @@ func TestAuthRateLimit_ExplicitOverrideWinsEverywhere(t *testing.T) {
 		t.Fatalf("explicit AUTH_RATE_LIMIT_WINDOW should win, got %v", c.AuthRateLimitWindow)
 	}
 }
+
+// TestDevOTP_OnInDev enables the fixed-OTP dev backdoor outside production.
+func TestDevOTP_OnInDev(t *testing.T) {
+	setMinEnv(t)
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("USE_DEFAULT_OTP", "true")
+	t.Setenv("DEFAULT_OTP", "123456")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if !c.DevOTP || c.DefaultOTP != "123456" {
+		t.Fatalf("dev OTP should be on with code 123456, got DevOTP=%v code=%q", c.DevOTP, c.DefaultOTP)
+	}
+}
+
+// TestDevOTP_ForceDisabledInProd is the safety guarantee: the fixed-OTP backdoor can NEVER be on in
+// production, even when the env var asks for it.
+func TestDevOTP_ForceDisabledInProd(t *testing.T) {
+	setMinEnv(t)
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("JWT_SECRET", "a-real-production-secret")
+	t.Setenv("USE_DEFAULT_OTP", "true")
+	t.Setenv("DEFAULT_OTP", "123456")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c.DevOTP {
+		t.Fatal("dev OTP MUST be force-disabled in production")
+	}
+}
+
+// TestDevOTP_InvalidCodeDisables ignores a malformed DEFAULT_OTP rather than issuing a bad code.
+func TestDevOTP_InvalidCodeDisables(t *testing.T) {
+	setMinEnv(t)
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("USE_DEFAULT_OTP", "true")
+	t.Setenv("DEFAULT_OTP", "12ab")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c.DevOTP {
+		t.Fatal("dev OTP should be disabled when DEFAULT_OTP isn't six digits")
+	}
+}
+
+// TestDevOTP_DefaultsOff keeps the backdoor off unless explicitly enabled.
+func TestDevOTP_DefaultsOff(t *testing.T) {
+	setMinEnv(t)
+	t.Setenv("APP_ENV", "development")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c.DevOTP {
+		t.Fatal("dev OTP should default off")
+	}
+	if c.DefaultOTP != "000000" {
+		t.Fatalf("DefaultOTP should default to 000000, got %q", c.DefaultOTP)
+	}
+}

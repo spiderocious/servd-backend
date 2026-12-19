@@ -30,9 +30,11 @@ func (f *fakeRepo) GetBusiness(ctx context.Context, id uuid.UUID) (BusinessRow, 
 	b, ok := f.biz[id]
 	return b, ok, nil
 }
-func (f *fakeRepo) UpdateProfile(ctx context.Context, id uuid.UUID, name string, typ, cuisine *string, tz string) (BusinessRow, error) {
+func (f *fakeRepo) UpdateProfile(ctx context.Context, id uuid.UUID, name string, typ, cuisine *string, tz string, in ProfileInput) (BusinessRow, error) {
 	b := f.biz[id]
 	b.Name, b.Type, b.Cuisine, b.Timezone = name, typ, cuisine, tz
+	b.LegalName, b.Email, b.Phone = in.LegalName, in.Email, in.Phone
+	b.CacNumber, b.TaxID, b.LogoUrl = in.CACNumber, in.TaxID, in.LogoURL
 	f.biz[id] = b
 	return b, nil
 }
