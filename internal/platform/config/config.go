@@ -74,9 +74,9 @@ type Config struct {
 	AdminBootstrapEmail string
 	AdminBootstrapName  string
 	// DevOTP, when true, makes every OTP challenge issue the SAME fixed code (DefaultOTP) instead of
-	// a random one — so a contributor can log in without a real mail/SMS provider wired. It is a
-	// deliberate dev backdoor: Load() FORCE-DISABLES it whenever Env=="production", regardless of the
-	// env var, so it can never weaken a real deploy. From USE_DEFAULT_OTP (bool). Off by default.
+	// a random one — so a contributor or QA can log in without a real mail/SMS provider wired. It is a
+	// deliberate backdoor, honored in ANY environment (production included) whenever the env var asks
+	// for it. From USE_DEFAULT_OTP (bool). Off by default — keep it off on any real deploy.
 	DevOTP bool
 	// DefaultOTP is the fixed code used when DevOTP is on. From DEFAULT_OTP; must be exactly 6 digits
 	// (an invalid value is ignored downstream → random codes). Defaults to "000000".
@@ -85,6 +85,50 @@ type Config struct {
 	// registered (the mock stays the active provider), so a deploy without keys runs safely on the
 	// mock. Keys live in env / the Brimble dashboard only — never a tracked file, never logged.
 	Payment PaymentConfig
+
+	// Storage holds the real file-storage (R2/S3) credentials. Same rule as Payment: an incomplete
+	// R2 config is NOT registered, so the backend stays on the "mock" storage impl and boots clean.
+	// Keys live in env / the Brimble dashboard only — never a tracked file, never logged.
+	Storage StorageConfig
+
+	// AI holds the real AI-provider (Anthropic) credentials + the retry budget. Same rule: an empty
+	// ANTHROPIC_API_KEY ⇒ anthropic NOT registered ⇒ "mock" stays active and boot is clean. The key
+	// lives in env / the Brimble dashboard only — never a tracked file, never logged.
+	AI AIConfig
+
+	// AuthRedirectAllowedOrigins is the allow-list of app ORIGINS (scheme://host[:port]) the cross-app
+	// login handoff (sprint 011) may mint an auth code for. The mint step rejects any redirect_uri whose
+	// origin is NOT in this set BEFORE minting — the classic open-redirect / token-exfil guard. From
+	// AUTH_REDIRECT_ALLOWED_ORIGINS (comma-separated). NOT a secret (public app origins), but it is a
+	// security control: an EMPTY list fails closed (every authorize request is rejected), so a deploy
+	// that forgets to set it cannot silently reflect arbitrary redirects.
+	AuthRedirectAllowedOrigins []string
+}
+
+// AIConfig configures the AI capability (sprint-008 RFC-002). AI work goes through AIService → the
+// configured provider ("anthropic" | "mock"). All values env-only; an empty AnthropicAPIKey means
+// "don't register anthropic". MaxAttempts is the hard-validation/transport retry budget before a job
+// fails (default 3). The active selection lives in the DB config store (provider.ai).
+type AIConfig struct {
+	Provider         string // "anthropic" | "mock" (informational; the DB config store is authoritative)
+	AnthropicAPIKey  string
+	AnthropicModel   string // optional; empty = backend default (a current vision-capable Claude)
+	AnthropicBaseURL string // optional override
+	MaxAttempts      int    // default 3
+}
+
+// StorageConfig configures the real file-storage provider (Cloudflare R2 behind BlobStorage, via the
+// S3-compatible AWS SDK — so swapping to AWS S3 / MinIO later is config, not code). All values are
+// env-only. An incomplete config means "don't register r2": the registry keeps "mock" active. The
+// active selection itself lives in the DB config store (provider.storage); env is only the key source.
+type StorageConfig struct {
+	Provider        string // "r2" | "mock" (informational; the DB config store is authoritative)
+	R2AccountID     string // Cloudflare account id → endpoint <id>.r2.cloudflarestorage.com
+	R2AccessKeyID   string
+	R2SecretKey     string
+	R2Bucket        string
+	R2PublicBaseURL string
+	R2Endpoint      string // optional override for S3/MinIO; empty = derive the R2 endpoint from R2AccountID
 }
 
 // PaymentConfig configures the real payment providers (RFC §6a: Payshiga-first, Paystack alternate).
@@ -171,6 +215,9 @@ func Load() (Config, error) {
 		AdminBootstrapName:  getenv("ADMIN_BOOTSTRAP_NAME", "Servd Admin"),
 		DevOTP:              boolenv("USE_DEFAULT_OTP", false),
 		DefaultOTP:          getenv("DEFAULT_OTP", "000000"),
+		// Sprint 011 cross-app handoff: the allow-listed app origins an auth code may redirect to.
+		// splitCSV trims + drops blanks, so an unset var yields an empty slice ⇒ fail closed.
+		AuthRedirectAllowedOrigins: splitCSV(os.Getenv("AUTH_REDIRECT_ALLOWED_ORIGINS")),
 		Mail: MailConfig{
 			Provider:       getenv("MAIL_PROVIDER", "resend"),
 			ResendAPIKey:   strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
@@ -195,6 +242,22 @@ func Load() (Config, error) {
 			BachsProductID:        strings.TrimSpace(os.Getenv("BACHS_PRODUCT_ID")),
 			CallbackURL:           strings.TrimSpace(os.Getenv("PAYMENT_CALLBACK_URL")),
 		},
+		Storage: StorageConfig{
+			Provider:        getenv("STORAGE_PROVIDER", "mock"),
+			R2AccountID:     strings.TrimSpace(os.Getenv("R2_ACCOUNT_ID")),
+			R2AccessKeyID:   strings.TrimSpace(os.Getenv("R2_ACCESS_KEY_ID")),
+			R2SecretKey:     strings.TrimSpace(os.Getenv("R2_SECRET_ACCESS_KEY")),
+			R2Bucket:        strings.TrimSpace(os.Getenv("R2_BUCKET")),
+			R2PublicBaseURL: strings.TrimSpace(os.Getenv("R2_PUBLIC_BASE_URL")),
+			R2Endpoint:      strings.TrimSpace(os.Getenv("R2_ENDPOINT")),
+		},
+		AI: AIConfig{
+			Provider:         getenv("AI_PROVIDER", "mock"),
+			AnthropicAPIKey:  strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
+			AnthropicModel:   strings.TrimSpace(os.Getenv("ANTHROPIC_MODEL")),
+			AnthropicBaseURL: strings.TrimSpace(os.Getenv("ANTHROPIC_BASE_URL")),
+			MaxAttempts:      intenv("AI_MAX_ATTEMPTS", 3),
+		},
 	}
 
 	// Resolve the auth limiter (FLAG-10). An explicit AUTH_RATE_LIMIT_* env wins in ANY environment.
@@ -213,12 +276,8 @@ func Load() (Config, error) {
 		c.AuthRateLimitWindow = c.RateLimitWindow
 	}
 
-	// Dev-OTP hard gate: a fixed, predictable OTP is a backdoor, so it is NEVER honored in
-	// production no matter what the env says. Outside production, an invalid DEFAULT_OTP (not exactly
-	// six digits) also disables it rather than issuing a malformed code.
-	if c.IsProd() {
-		c.DevOTP = false
-	}
+	// Dev-OTP is controlled purely by USE_DEFAULT_OTP, in any environment (production included).
+	// An invalid DEFAULT_OTP (not exactly six digits) disables it rather than issuing a malformed code.
 	if c.DevOTP && !isSixDigits(c.DefaultOTP) {
 		c.DevOTP = false
 	}

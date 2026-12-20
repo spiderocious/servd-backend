@@ -58,9 +58,24 @@ func NewRateLimiter(rdb *goredis.Client, cfg RateLimitConfig, ru *ResponseUtil, 
 // Middleware limits by client IP. On limit it responds 429 with Retry-After; on a Redis error
 // it allows the request (fail-open) and logs.
 func (rl *RateLimiter) Middleware() gin.HandlerFunc {
+	return rl.MiddlewareKeyedBy(nil)
+}
+
+// MiddlewareKeyedBy limits using a caller-supplied key suffix, so a limiter can scope its window to
+// more than the IP — e.g. an authenticated upload endpoint throttles per user+IP, not just IP, so one
+// tenant behind a shared NAT can't exhaust another's budget (and a single user can't mint unbounded
+// write URLs by hopping IPs). keyFn returns the variable part of the key (already-safe segment, no
+// colons needed); the client IP is always folded in, and keyFn's result is appended. A nil keyFn, or
+// one returning "", falls back to IP-only — identical to Middleware(). Same fail-open + 429 behaviour.
+func (rl *RateLimiter) MiddlewareKeyedBy(keyFn func(c *gin.Context) string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ip := clientIP(c, rl.cfg.TrustedProxyCount)
 		key := rl.cfg.Prefix + ":" + ip
+		if keyFn != nil {
+			if extra := keyFn(c); extra != "" {
+				key += ":" + extra
+			}
+		}
 
 		allowed, retryAfter, err := rl.take(c.Request.Context(), key)
 		if err != nil {

@@ -176,6 +176,36 @@ type StaffPatch struct {
 	Status *string
 }
 
+// --- cross-app login handoff (sprint 011) ---
+
+// AuthorizeInput is POST /auth/authorize: mint a one-time cross-app login code. The caller
+// (accounts.) has the user's verified OTP; `target` is the destination APP SLUG (owner|kitchen|
+// waiter|admin) and `redirectUri` is that app's /auth/callback. Device.IP is derived server-side
+// (same client-IP rule as login) and binds the minted code to the issuing IP — never read from body.
+type AuthorizeInput struct {
+	Email       string     `json:"email"`
+	Code        string     `json:"code"` // the OTP, same credential /auth/login verify takes
+	Target      string     `json:"target"`
+	RedirectURI string     `json:"redirectUri"`
+	Device      DeviceInfo `json:"-"`
+}
+
+// AuthorizeView is the authorize success body: the opaque one-time code plus the (validated) redirect
+// the caller should send the browser to (echoed back so the FE has a single source for the next hop).
+type AuthorizeView struct {
+	Code        string `json:"code"`
+	RedirectURI string `json:"redirectUri"`
+}
+
+// ExchangeInput is POST /auth/exchange: trade a one-time code for the real token pair. `App` is the
+// exchanging app's slug (from the X-Servd-App header) and Device.IP is the exchanging client's IP —
+// both server-derived at the controller, never from the JSON body (which carries only `code`).
+type ExchangeInput struct {
+	Code   string     `json:"code"`
+	App    string     `json:"-"` // X-Servd-App slug (owner|kitchen|waiter|admin)
+	Device DeviceInfo `json:"-"`
+}
+
 // --- wire responses ---
 
 // TokenView is the auth response the client stores.

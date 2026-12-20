@@ -6,9 +6,10 @@ package upload
 
 // PresignReq asks for a presigned upload target.
 type PresignReq struct {
-	Kind        string `json:"kind"`        // logical bucket, e.g. "aisnap" | "menu-photo"
+	Kind        string `json:"kind"`        // logical bucket, e.g. "aisnap" | "menu-photo" (allow-listed)
 	ContentType string `json:"contentType"` // e.g. "image/jpeg"
 	Filename    string `json:"filename"`    // optional; only its extension is used
+	SizeBytes   int64  `json:"sizeBytes"`   // optional; when >0 it's checked against the kind's advisory cap
 }
 
 // PresignView is the presigned destination plus the ref the object will have after upload.

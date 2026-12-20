@@ -30,6 +30,7 @@ import (
 	tablemod "servd/backend/internal/modules/table"
 	"servd/backend/internal/modules/tax"
 	"servd/backend/internal/modules/upload"
+	"servd/backend/internal/platform/ai"
 	"servd/backend/internal/platform/audit"
 	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/codes"
@@ -45,6 +46,7 @@ import (
 	"servd/backend/internal/platform/outbox"
 	"servd/backend/internal/platform/postgres"
 	"servd/backend/internal/platform/providers"
+	"servd/backend/internal/platform/queue"
 	"servd/backend/internal/platform/redis"
 	"servd/backend/internal/platform/sse"
 
@@ -76,6 +78,14 @@ func (s *Server) SubscriptionService() subscription.Service { return s.subSvc }
 
 // PayoutService exposes the payout executor seam to cmd/worker.
 func (s *Server) PayoutService() payout.Service { return s.payoutSvc }
+
+// queueKeyAiSnap is the Redis list the AI-Snap extraction work queue uses (RFC-002 §3e). Shared by
+// the api process (CreateJob pushes) and cmd/worker (the consumer pops), so it lives here in the
+// composition root where both reach it.
+const queueKeyAiSnap = "queue:aisnap"
+
+// AiSnapQueueKey exposes the queue key to cmd/worker so the consumer binds the same list.
+func AiSnapQueueKey() string { return queueKeyAiSnap }
 
 // New builds the server: connects nothing itself except wiring (Postgres + Mongo + Redis are
 // passed in, already connected), registers middleware + routes, and runs each module's one-time
@@ -118,13 +128,13 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	registry := buildProviders(cfgStore, cfg, log)
 	var otpOpts []auth.Option
 	if cfg.DevOTP {
-		// Dev only (config.Load() has already force-disabled this in production). Every OTP challenge
-		// will be the same fixed code — log LOUDLY so it's never a surprise that auth is wide open.
 		log.Warn("DEV OTP ENABLED — every OTP challenge issues a fixed code; auth is effectively open",
 			"code", cfg.DefaultOTP, "env", cfg.Env)
 		otpOpts = append(otpOpts, auth.WithFixedCode(cfg.DefaultOTP))
 	}
 	otpStore := auth.NewOTPStore(rc.Raw(), otpOpts...)
+	// Cross-app login-handoff code store (sprint 011): short opaque codes in Redis, 60s TTL, single-use.
+	authCodeStore := auth.NewAuthCodeStore(rc.Raw())
 	issuer := auth.NewIssuer(cfg.JWTSecret, cfg.AccessTTL, cfg.RefreshTTL)
 
 	// --- auth rate limiter: the OTP/login/signup endpoints are public and abusable, so they get
@@ -154,6 +164,10 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Currency:          cfg.Currency,
 		Log:               log,
 		TrustedProxyCount: cfg.TrustedProxyCount,
+		// Cross-app login handoff (sprint 011): the code store + the redirect allow-list. An empty
+		// allow-list fails closed (every /auth/authorize is rejected).
+		AuthCodes:                  authCodeStore,
+		AuthRedirectAllowedOrigins: cfg.AuthRedirectAllowedOrigins,
 		// GeoIP left nil ⇒ no-op resolver (session locations stay null until a geo provider is wired).
 		// A real provider is an opt-in enrichment; sign-in never depends on it.
 		GeoIP: geoip.NewNoop(log),
@@ -174,13 +188,13 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	}
 
 	businessMod := business.New(business.Deps{
-		Pool:          pg.Pool(),
-		RU:            ru,
-		Auth:          identityMod.Authenticator(),
-		RequireManage: identityMod.RequirePerm(auth.PermManageBranches),
-		RequireOwner:  identityMod.RequireOwner(),
+		Pool:               pg.Pool(),
+		RU:                 ru,
+		Auth:               identityMod.Authenticator(),
+		RequireManage:      identityMod.RequirePerm(auth.PermManageBranches),
+		RequireOwner:       identityMod.RequireOwner(),
 		RequireViewReports: identityMod.RequirePerm(auth.PermViewReports),
-		Audit:         auditLog,
+		Audit:              auditLog,
 		Principal: func(c *gin.Context) (string, string, bool) {
 			p, ok := identity.CurrentPrincipal(c)
 			if !ok {
@@ -457,12 +471,19 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// action is plan-gated (RequireFeature(ai_snap)) via the subscription feature gate; publishing
 	// goes through a one-way adapter into the menu module's authoring methods. Outbox events carry
 	// extract/publish to the owner's screen.
+	// AI-Snap is now ASYNC (RFC-002): CreateJob enqueues onto the Redis work queue and returns
+	// `extracting`; the worker pops + runs the extraction through AIService (which owns provider
+	// selection + hard validation + retry×3). The api process only needs the queue (to push) and
+	// AIService is harmless to hold too; the actual extraction runs in cmd/worker.
+	aiSvc := ai.NewService(registry, cfg.AI.MaxAttempts, log)
+	aisnapQueue := queue.New(rc.Raw(), queueKeyAiSnap)
 	aisnapMod := aisnap.New(aisnap.Deps{
 		Col:         mc.Collection("aisnap_jobs"),
 		RU:          ru,
 		Log:         log,
 		Currency:    cfg.Currency,
-		Vision:      registry,
+		AI:          aiSvc,
+		Queue:       aisnapQueue,
 		Gate:        subscriptionMod.Service,
 		Publisher:   menuPublisher{authoring: menuMod.Authoring()},
 		Outbox:      standaloneOutbox{pool: pg.Pool()},
@@ -475,9 +496,26 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	}
 	aisnapMod.Register(v1)
 
-	// Uploads (FLAG-14): presigned-upload endpoint that mints a target + ref for AI-Snap photos and
-	// menu/item images. Storage is the global registry selection (mock in dev, S3/R2/GCS in prod);
-	// bytes go straight to storage, never through the API. Owner + edit-menus gated, like AI-Snap.
+	// Uploads (FLAG-14 + sprint-008 §4A): the general "give me an upload URI" primitive. POST /uploads
+	// is auth-only (any logged-in user) + rate-limited; POST /owner/uploads stays as an owner+edit-menus
+	// alias for one release. Storage is the global registry selection (mock in dev, R2 in prod); bytes
+	// go straight to storage, never through the API.
+	//
+	// The uploads limiter is keyed by authenticated user + IP: presigning mints a write capability, so
+	// URL-minting is throttled (one user can't mint unbounded URLs by IP-hopping, and one tenant behind
+	// a shared NAT can't exhaust another's budget). It reuses the public-endpoint limiter budget/window.
+	uploadLimiter := httpx.NewRateLimiter(rc.Raw(), httpx.RateLimitConfig{
+		Max:               cfg.RateLimitMax,
+		Window:            cfg.RateLimitWindow,
+		Prefix:            "rl:uploads",
+		TrustedProxyCount: cfg.TrustedProxyCount,
+	}, ru, log)
+	uploadRateLimit := uploadLimiter.MiddlewareKeyedBy(func(c *gin.Context) string {
+		if p, ok := identity.CurrentPrincipal(c); ok {
+			return "u:" + p.UserID.String()
+		}
+		return ""
+	})
 	uploadMod := upload.New(upload.Deps{
 		RU:          ru,
 		Log:         log,
@@ -485,6 +523,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Principal:   menuPrincipal,
 		Auth:        identityMod.Authenticator(),
 		RequireEdit: identityMod.RequirePerm(auth.PermEditMenus),
+		RateLimit:   uploadRateLimit,
 	})
 	if err := uploadMod.Init(); err != nil {
 		return nil, err
@@ -573,6 +612,22 @@ func BuildWorkerProviders(pool *pgxpool.Pool, rdb *goredis.Client, cfg config.Co
 	return buildProviders(cfgStore, cfg, log)
 }
 
+// BuildWorkerAiSnap assembles the worker-side AI-Snap service (RFC-002 §3f): it runs extraction popped
+// from the queue, so it needs the Mongo job collection, the registry-backed AIService (provider +
+// validation + retry), and the standalone Postgres outbox (to emit the extract/fail SSE event). The
+// request-only seams (queue / gate / publisher) are nil — RunExtraction never touches them. Returns
+// the WorkerService surface the consumer loop calls.
+func BuildWorkerAiSnap(pool *pgxpool.Pool, mc *mongo.Client, reg *providers.Registry, cfg config.Config, log *slog.Logger) aisnap.WorkerService {
+	aiSvc := ai.NewService(reg, cfg.AI.MaxAttempts, log)
+	return aisnap.NewService(
+		aisnap.NewMongoRepo(mc.Collection("aisnap_jobs")), aiSvc, nil, nil, nil,
+		standaloneOutbox{pool: pool}, cfg.Currency, log,
+	)
+}
+
+// AiSnapQueue binds the worker's consumer to the same Redis list the api pushes to.
+func AiSnapQueue(rdb *goredis.Client) *queue.Queue { return queue.New(rdb, queueKeyAiSnap) }
+
 // buildProviders assembles the global provider registry: every capability gets its scriptable
 // mock registered under "mock", plus the real impls that exist today (Resend email). Which impl
 // is active is decided at call time by the config store (seeded to mock/mock/resend/mock in the
@@ -584,7 +639,7 @@ func buildProviders(cfgStore *configstore.Store, cfg config.Config, log *slog.Lo
 	reg.RegisterOtp("mock", providers.NewMockOtp(log))
 	reg.RegisterEmail("mock", mockEmail)
 	reg.RegisterPayment("mock", providers.NewMockPayment(log))
-	reg.RegisterVision("mock", providers.NewMockVision(log))
+	reg.RegisterAI("mock", providers.NewMockAI(log))
 	reg.RegisterStorage("mock", providers.NewMockStorage(log))
 
 	// Real payment providers (RFC §6a: Payshiga-first, Paystack alternate). Each registers ONLY when
@@ -616,6 +671,32 @@ func buildProviders(cfgStore *configstore.Store, cfg config.Config, log *slog.Lo
 	}, log); ok {
 		reg.RegisterPayment("bachs", p)
 		log.Info("payment provider registered", "name", "bachs")
+	}
+
+	// Real file storage (Cloudflare R2 behind BlobStorage, S3-compatible via the AWS SDK). Registers
+	// ONLY when its config is complete (credentials + bucket + public base + a resolvable endpoint);
+	// otherwise "mock" stays the sole storage impl and the active selection, so a deploy without keys
+	// boots clean. To go live: set the R2 env keys + flip provider.storage → "r2" from the admin
+	// console (the "storage" capability is already switchable). Fully reversible.
+	if s, ok := providers.NewR2Storage(providers.R2Config{
+		AccountID: cfg.Storage.R2AccountID, AccessKeyID: cfg.Storage.R2AccessKeyID,
+		SecretAccessKey: cfg.Storage.R2SecretKey, Bucket: cfg.Storage.R2Bucket,
+		PublicBaseURL: cfg.Storage.R2PublicBaseURL, Endpoint: cfg.Storage.R2Endpoint,
+	}, log); ok {
+		reg.RegisterStorage("r2", s)
+		log.Info("storage provider registered", "name", "r2")
+	}
+
+	// Real AI provider (Anthropic, tool-use/forced JSON behind the AIProvider seam, RFC-002). Registers
+	// ONLY when ANTHROPIC_API_KEY is present; otherwise "mock" stays the sole + active AI impl so dev/CI
+	// run keyless with the deterministic two-dish output. To go live: set the key + flip provider.ai →
+	// "anthropic" from the admin console. All AI work runs async on the worker and is hard-validated +
+	// retried (max AI_MAX_ATTEMPTS) by AIService before a job can fail. Fully reversible.
+	if a, ok := providers.NewAnthropicAI(providers.AnthropicConfig{
+		APIKey: cfg.AI.AnthropicAPIKey, Model: cfg.AI.AnthropicModel, BaseURL: cfg.AI.AnthropicBaseURL,
+	}, log); ok {
+		reg.RegisterAI("anthropic", a)
+		log.Info("ai provider registered", "name", "anthropic")
 	}
 
 	// The "email" OTP sender delivers the login/signup code as a real email, reusing whichever

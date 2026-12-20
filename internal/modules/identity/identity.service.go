@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -31,6 +32,14 @@ type providerResolver interface {
 	Email(ctx context.Context) (providers.Emailer, error)
 }
 
+// authCodeStore is the cross-app login-handoff code seam (sprint 011). auth.AuthCodeStore satisfies
+// it; kept narrow + local so service tests can stub it without Redis. nil ⇒ the handoff endpoints are
+// not configured (Authorize/Exchange fail closed).
+type authCodeStore interface {
+	Issue(ctx context.Context, p auth.AuthCodePayload) (string, error)
+	Consume(ctx context.Context, code string) (auth.AuthCodePayload, error)
+}
+
 // service is the identity business logic (RFC §5). Typed in, ServiceResult out; never sees gin.
 type service struct {
 	repo      Repository
@@ -46,6 +55,12 @@ type service struct {
 	// geo resolves a login IP to a human location for the signed-in-devices list (owner gap d). It
 	// defaults to a no-op (location stays null); a real provider is opt-in and never blocks login.
 	geo geoip.Resolver
+	// authCodes mints/consumes the cross-app login-handoff codes (sprint 011). nil ⇒ the handoff is not
+	// configured and Authorize/Exchange fail closed (CodeRedirectNotAllowed / CodeCodeInvalid).
+	authCodes authCodeStore
+	// allowedRedirectOrigins is the set of app origins (scheme://host[:port]) a code may redirect to.
+	// Empty ⇒ fail closed: every authorize is rejected. Built from config at construction.
+	allowedRedirectOrigins map[string]struct{}
 }
 
 // ServiceOption configures the service.
@@ -69,16 +84,42 @@ func WithOnboardingHook(h func(ctx context.Context, businessID uuid.UUID) error)
 	return func(s *service) { s.onboarding = h }
 }
 
+// WithAuthCodes wires the cross-app login-handoff code store (sprint 011). A nil store is ignored, so
+// a deploy that never configured the handoff keeps Authorize/Exchange failing closed.
+func WithAuthCodes(store authCodeStore) ServiceOption {
+	return func(s *service) {
+		if store != nil {
+			s.authCodes = store
+		}
+	}
+}
+
+// WithAllowedRedirectOrigins sets the auth-code redirect allow-list (sprint 011 §3). Each entry is
+// normalized to its origin (scheme://host[:port]); unparseable or blank entries are dropped. The
+// resulting set is the ONLY thing authorize will mint a redirect for — an empty set rejects all.
+func WithAllowedRedirectOrigins(origins []string) ServiceOption {
+	return func(s *service) {
+		set := make(map[string]struct{}, len(origins))
+		for _, o := range origins {
+			if norm, ok := normalizeOrigin(o); ok {
+				set[norm] = struct{}{}
+			}
+		}
+		s.allowedRedirectOrigins = set
+	}
+}
+
 // NewService assembles the identity service.
 func NewService(repo Repository, issuer *auth.Issuer, otp otpStore, pr providerResolver, opts ...ServiceOption) *service {
 	s := &service{
-		repo:      repo,
-		issuer:    issuer,
-		otp:       otp,
-		providers: pr,
-		currency:  "NGN",
-		maxRoles:  20,
-		geo:       geoip.NewNoop(nil),
+		repo:                   repo,
+		issuer:                 issuer,
+		otp:                    otp,
+		providers:              pr,
+		currency:               "NGN",
+		maxRoles:               20,
+		geo:                    geoip.NewNoop(nil),
+		allowedRedirectOrigins: map[string]struct{}{}, // empty ⇒ fail closed until WithAllowedRedirectOrigins
 	}
 	for _, o := range opts {
 		o(s)
@@ -475,6 +516,187 @@ func (s *service) Login(ctx context.Context, in LoginInput) httpx.ServiceResult[
 		return httpx.Err[TokenView](*failure)
 	}
 	return httpx.Ok(TokenView{Tokens: pair, User: toUserView(user, perms, s.roleNameFor(ctx, user.BusinessID, user))}, CodeLoggedIn)
+}
+
+// =========================================================================================
+// Cross-app login handoff (sprint 011): /auth/authorize mints a one-time code bound to the user +
+// audience + issuing IP + an allow-listed redirect; /auth/exchange burns it for the real tokens.
+// =========================================================================================
+
+// appTargets maps an app SLUG (what the FE redirects with, ?target=<app>) to the token AUDIENCE the
+// user must hold to enter it. Audiences are only three (owner|staff|admin, from the user's role
+// kind), so kitchen and waiter — both staffed by non-owner roles — share the staff audience. A slug
+// not in this map is unknown and fails closed at authorize.
+var appTargets = map[string]string{
+	"owner":   auth.AudOwner,
+	"kitchen": auth.AudStaff,
+	"waiter":  auth.AudStaff,
+	"admin":   auth.AudAdmin,
+}
+
+// audienceForTarget resolves an app slug to its required audience. ok=false for an unknown/blank slug.
+func audienceForTarget(target string) (string, bool) {
+	aud, ok := appTargets[strings.ToLower(strings.TrimSpace(target))]
+	return aud, ok
+}
+
+// normalizeOrigin reduces a URL (or a bare origin) to its canonical origin "scheme://host[:port]",
+// lower-casing scheme + host. ok=false if it has no scheme or host (so a relative or junk value can
+// never match an allow-list entry). The default port for the scheme is dropped so that
+// "https://app.example.com" and "https://app.example.com:443" compare equal.
+func normalizeOrigin(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if scheme == "" || host == "" {
+		return "", false
+	}
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		host = host + ":" + port
+	}
+	return scheme + "://" + host, true
+}
+
+// redirectAllowed reports whether a redirectUri's ORIGIN is on the allow-list. An unparseable URI or
+// an empty allow-list (fail closed) returns false.
+func (s *service) redirectAllowed(redirectURI string) bool {
+	origin, ok := normalizeOrigin(redirectURI)
+	if !ok {
+		return false
+	}
+	_, allowed := s.allowedRedirectOrigins[origin]
+	return allowed
+}
+
+// Authorize mints a one-time cross-app login code after a verified OTP, for a target app the user is
+// allowed to enter and a redirect whose origin is on the server-side allow-list. It returns
+// {code, redirectUri}; the caller (accounts.) redirects the browser to redirectUri?code=<code>. The
+// code is bound to {userID, businessID, audience, issuing IP, redirectURI} and lives 60s, single-use.
+//
+// The allow-list check and the target check both run BEFORE minting — an un-allow-listed redirect or
+// an unknown/forbidden target never produces a code (open-redirect guard, RFC §3).
+func (s *service) Authorize(ctx context.Context, in AuthorizeInput) httpx.ServiceResult[AuthorizeView] {
+	if s.authCodes == nil {
+		// handoff not configured on this deploy ⇒ fail closed, same shape as a disallowed redirect.
+		return fail[AuthorizeView](CodeRedirectNotAllowed)
+	}
+	email := strings.TrimSpace(strings.ToLower(in.Email))
+	if !validEmail(email) || strings.TrimSpace(in.Code) == "" {
+		return failFields[AuthorizeView](CodeValidation, map[string]string{"email": "email and code are required"})
+	}
+	// Resolve the target app → required audience, and validate the redirect origin, BEFORE spending the
+	// OTP or touching the user — a bad target/redirect must never mint, and need not consume a code.
+	wantAud, ok := audienceForTarget(in.Target)
+	if !ok {
+		return failFields[AuthorizeView](CodeRedirectNotAllowed, map[string]string{"target": "unknown target app"})
+	}
+	if !s.redirectAllowed(in.RedirectURI) {
+		return failFields[AuthorizeView](CodeRedirectNotAllowed, map[string]string{"redirectUri": "redirect origin is not allowed"})
+	}
+	if f := s.verifyOTP(ctx, email, in.Code); f != nil {
+		return httpx.Err[AuthorizeView](*f)
+	}
+	user, found, err := s.repo.FindUserByEmailAnyBusiness(ctx, email)
+	if err != nil {
+		return httpx.Err[AuthorizeView](httpx.NewFailure(CodePersist).WithDiagnostic("find user: " + err.Error()))
+	}
+	if !found {
+		return fail[AuthorizeView](CodeUserNotFound)
+	}
+	// Is this user allowed in the app they're being sent to? The user's audience (role kind) must match
+	// the target app's required audience. An owner-role user authorizing for a staff app (kitchen/waiter)
+	// — or vice versa — is rejected here; the FE turns that into the "continue to <App>?" interstitial.
+	userAud := s.audienceFor(ctx, user)
+	if userAud != wantAud {
+		return fail[AuthorizeView](CodeCodeAudienceMismatch)
+	}
+	code, err := s.authCodes.Issue(ctx, auth.AuthCodePayload{
+		UserID:      user.ID.String(),
+		BusinessID:  user.BusinessID.String(),
+		Audience:    userAud,
+		IssuingIP:   strings.TrimSpace(in.Device.IP),
+		RedirectURI: strings.TrimSpace(in.RedirectURI),
+	})
+	if err != nil {
+		return httpx.Err[AuthorizeView](httpx.NewFailure(CodePersist).WithDiagnostic("mint auth code: " + err.Error()))
+	}
+	return httpx.Ok(AuthorizeView{Code: code, RedirectURI: strings.TrimSpace(in.RedirectURI)}, CodeCodeIssued)
+}
+
+// Exchange trades a one-time code for the real token pair (same TokenView /auth/login returns). It
+// burns the code atomically (single-use), then validates the bindings: issuing IP == exchanging IP,
+// and the exchanging app's audience == the code's audience. On success it reloads the user + their
+// current permissions and mints a fresh session (so the tokens reflect live perms, not a snapshot).
+func (s *service) Exchange(ctx context.Context, in ExchangeInput) httpx.ServiceResult[TokenView] {
+	if s.authCodes == nil {
+		return fail[TokenView](CodeCodeInvalid)
+	}
+	code := strings.TrimSpace(in.Code)
+	if code == "" {
+		return fail[TokenView](CodeCodeInvalid)
+	}
+	// Resolve the exchanging app → expected audience up front; an unknown X-Servd-App slug can't match
+	// any code, so treat it as an audience mismatch (fail closed) rather than leaking a different signal.
+	wantAud, ok := audienceForTarget(in.App)
+	if !ok {
+		// still burn the code below is impossible here (we haven't consumed yet); reject before consuming
+		// so a probe with a junk app header can't be used to drain codes. Audience mismatch, 403.
+		return fail[TokenView](CodeCodeAudienceMismatch)
+	}
+	// Burn first (atomic GETDEL): a code is spent on the first exchange attempt regardless of what the
+	// binding checks say, so a replay — even a racing one — can never succeed twice.
+	payload, err := s.authCodes.Consume(ctx, code)
+	if err != nil {
+		if errors.Is(err, auth.ErrAuthCodeInvalid) {
+			return fail[TokenView](CodeCodeInvalid)
+		}
+		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("consume auth code: " + err.Error()))
+	}
+	// IP-bind: the browser exchanging must be the one the code was minted for. Blank on either side
+	// (e.g. IP couldn't be resolved) is treated as a mismatch — fail closed.
+	exchIP := strings.TrimSpace(in.Device.IP)
+	if payload.IssuingIP == "" || exchIP == "" || payload.IssuingIP != exchIP {
+		return fail[TokenView](CodeCodeIPMismatch)
+	}
+	// Audience-bind: the app exchanging must be the audience the code was bound to.
+	if payload.Audience != wantAud {
+		return fail[TokenView](CodeCodeAudienceMismatch)
+	}
+	userID, err := uuid.Parse(payload.UserID)
+	if err != nil {
+		return fail[TokenView](CodeCodeInvalid)
+	}
+	businessID, err := uuid.Parse(payload.BusinessID)
+	if err != nil {
+		return fail[TokenView](CodeCodeInvalid)
+	}
+	user, found, err := s.repo.GetUser(ctx, businessID, userID)
+	if err != nil {
+		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("get user: " + err.Error()))
+	}
+	if !found {
+		return fail[TokenView](CodeCodeInvalid)
+	}
+	perms, err := s.PermissionsFor(ctx, user.BusinessID, user.ID)
+	if err != nil {
+		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("perms: " + err.Error()))
+	}
+	// Re-derive the audience from the live user rather than trusting the code's stored value for the
+	// mint — if the user's role changed in the 60s window, the token reflects the truth now. (The
+	// binding check above still uses the stored audience: it answers "was this code for this app".)
+	aud := s.audienceFor(ctx, user)
+	pair, failure := s.mintSession(ctx, user, user.BusinessID, perms, "", aud, in.Device)
+	if failure != nil {
+		return httpx.Err[TokenView](*failure)
+	}
+	return httpx.Ok(TokenView{Tokens: pair, User: toUserView(user, perms, s.roleNameFor(ctx, user.BusinessID, user))}, CodeCodeExchanged)
 }
 
 // =========================================================================================

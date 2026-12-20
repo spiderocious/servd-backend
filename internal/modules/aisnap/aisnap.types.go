@@ -57,6 +57,7 @@ type CreateJobReq struct {
 	ImageRefs   []string `json:"imageRefs"`
 	BranchID    *string  `json:"branchId"`
 	MenuGroupID *string  `json:"menuGroupId"`
+	Hint        string   `json:"hint"` // optional owner hint passed to the model ("this is a drinks menu")
 }
 
 // PublishReq selects which extracted dishes (by category index + dish index) to publish. An empty

@@ -94,6 +94,30 @@ func (ct *controller) refresh(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.Refresh(c.Request.Context(), in))
 }
 
+// authorize mints a cross-app login code (sprint 011). The client IP is derived server-side (same
+// rule as login) and binds the code to the issuing browser — never read from the body.
+func (ct *controller) authorize(c *gin.Context) {
+	var in AuthorizeInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	in.Device = ct.deviceFrom(c)
+	httpx.Result(ct.ru, c, ct.svc.Authorize(c.Request.Context(), in))
+}
+
+// exchange trades a code for the real tokens (sprint 011). Two things are read server-side, never
+// from the JSON body: the exchanging client IP (IP-bind) and the X-Servd-App slug (the app
+// self-identifies which audience it expects the code to carry).
+func (ct *controller) exchange(c *gin.Context) {
+	var in ExchangeInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	in.App = strings.TrimSpace(c.GetHeader("X-Servd-App"))
+	in.Device = ct.deviceFrom(c)
+	httpx.Result(ct.ru, c, ct.svc.Exchange(c.Request.Context(), in))
+}
+
 func (ct *controller) logout(c *gin.Context) {
 	p, ok := CurrentPrincipal(c)
 	if !ok {

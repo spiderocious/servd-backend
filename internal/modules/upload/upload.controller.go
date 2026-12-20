@@ -5,7 +5,6 @@ import (
 	"servd/backend/internal/platform/httpx"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 )
 
 type controller struct {
@@ -22,22 +21,21 @@ func newController(svc *service, ru *httpx.ResponseUtil, pf PrincipalFunc) *cont
 	return &controller{svc: svc, ru: ru, principal: pf}
 }
 
-func (ct *controller) biz(c *gin.Context) (uuid.UUID, bool) {
+// scope returns the caller's business id as the object-key scope. Any AUTHENTICATED caller is allowed
+// (§4A: the generalized endpoint is auth-only, not edit-menus-gated); an authenticated audience with
+// no business (e.g. a platform admin) yields an empty scope, which the service maps to a neutral
+// "platform" prefix. Only a missing/invalid principal is rejected (401).
+func (ct *controller) scope(c *gin.Context) (string, bool) {
 	bizS, _, _, authed := ct.principal(c)
 	if !authed {
 		ct.ru.FailCode(c, codes.Unauthorized)
-		return uuid.UUID{}, false
+		return "", false
 	}
-	b, err := uuid.Parse(bizS)
-	if err != nil {
-		ct.ru.FailCode(c, codes.Unauthorized)
-		return uuid.UUID{}, false
-	}
-	return b, true
+	return bizS, true
 }
 
 func (ct *controller) presign(c *gin.Context) {
-	biz, ok := ct.biz(c)
+	bizScope, ok := ct.scope(c)
 	if !ok {
 		return
 	}
@@ -46,5 +44,5 @@ func (ct *controller) presign(c *gin.Context) {
 		ct.ru.FailCode(c, codes.ReqMalformed)
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.Presign(c.Request.Context(), biz, in))
+	httpx.Result(ct.ru, c, ct.svc.Presign(c.Request.Context(), bizScope, in))
 }

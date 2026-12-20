@@ -19,7 +19,8 @@ type Deps struct {
 	RU          *httpx.ResponseUtil
 	Log         *slog.Logger
 	Currency    string
-	Vision      Vision
+	AI          AIExtractor // the platform AIService (validation + retry live there)
+	Queue       Enqueuer    // the extraction work queue (async pivot, RFC-002 §3e)
 	Gate        FeatureGate
 	Publisher   MenuPublisher
 	Outbox      Outbox
@@ -37,7 +38,7 @@ type Module struct {
 
 func New(d Deps) *Module {
 	repo := NewMongoRepo(d.Col)
-	svc := NewService(repo, d.Vision, d.Gate, d.Publisher, d.Outbox, d.Currency, d.Log)
+	svc := NewService(repo, d.AI, d.Queue, d.Gate, d.Publisher, d.Outbox, d.Currency, d.Log)
 	return &Module{
 		controller:  newController(svc, d.RU, d.Principal),
 		repo:        repo,

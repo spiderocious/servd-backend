@@ -44,6 +44,11 @@ var (
 	CodeBackupRegenerated = codes.New("SV-AUTH-OK-0019", "auth.backup_codes_regenerated", codes.SevOK, http.StatusOK)
 	CodeSessions        = codes.New("SV-AUTH-OK-0020", "auth.sessions", codes.SevOK, http.StatusOK)
 	CodeSessionRevoked  = codes.New("SV-AUTH-OK-0021", "auth.session_revoked", codes.SevOK, http.StatusOK)
+	// cross-app login handoff (sprint 011). CodeCodeIssued — /auth/authorize minted a one-time code
+	// for a validated target+redirect; carries {code, redirectUri}, 200. CodeCodeExchanged —
+	// /auth/exchange burned a valid code and returned the token pair; carries the usual TokenView, 200.
+	CodeCodeIssued    = codes.New("SV-AUTH-OK-0022", "auth.code_issued", codes.SevOK, http.StatusOK)
+	CodeCodeExchanged = codes.New("SV-AUTH-OK-0023", "auth.code_exchanged", codes.SevOK, http.StatusOK)
 
 	// failures — each a distinct branch; module band starts at 0100.
 	CodeOTPResendTooSoon = codes.New("SV-AUTH-ERR-0100", "auth.otp_resend_too_soon", codes.SevRateLimited, http.StatusTooManyRequests)
@@ -71,6 +76,19 @@ var (
 	CodeSessionNotFound  = codes.New("SV-AUTH-ERR-0120", "auth.session_not_found", codes.SevNotFound, http.StatusNotFound)
 
 	CodeBranchNotFound   = codes.New("SV-AUTH-ERR-0121", "auth.branch_not_found", codes.SevBodyValidation, http.StatusUnprocessableEntity) // #11: a branchId isn't a branch of this business
+
+	// cross-app login handoff (sprint 011) failures — each its own branch.
+	// CodeRedirectNotAllowed — the authorize redirectUri's origin (or the target slug) isn't permitted;
+	// rejected BEFORE minting (open-redirect guard, §3). 422.
+	CodeRedirectNotAllowed = codes.New("SV-AUTH-ERR-0122", "auth.redirect_not_allowed", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	// CodeCodeInvalid — exchange of a code that doesn't exist: never minted, already used, or expired.
+	// One code for all three (no "wrong vs expired vs used" oracle). 401.
+	CodeCodeInvalid = codes.New("SV-AUTH-ERR-0123", "auth.code_invalid_or_expired", codes.SevAuth, http.StatusUnauthorized)
+	// CodeCodeIPMismatch — the IP exchanging the code differs from the IP it was minted for. 401.
+	CodeCodeIPMismatch = codes.New("SV-AUTH-ERR-0124", "auth.code_ip_mismatch", codes.SevAuth, http.StatusUnauthorized)
+	// CodeCodeAudienceMismatch — the app exchanging the code (X-Servd-App slug → audience) doesn't match
+	// the audience the code was bound to (e.g. an owner code exchanged by the admin app). 403.
+	CodeCodeAudienceMismatch = codes.New("SV-AUTH-ERR-0125", "auth.code_audience_mismatch", codes.SevForbidden, http.StatusForbidden)
 )
 
 func init() {
@@ -118,6 +136,12 @@ func init() {
 		"auth.role_limit":           "You've reached your plan's limit for custom roles.",
 		"auth.otp_send_failed":      "We couldn't send your code right now. Please try again.",
 		"auth.persist":              "Something went wrong saving that. Please try again.",
+		"auth.code_issued":          "OK",
+		"auth.code_exchanged":       "Signed in.",
+		"auth.redirect_not_allowed": "That sign-in destination isn't allowed.",
+		"auth.code_invalid_or_expired": "This sign-in link has expired. Please sign in again.",
+		"auth.code_ip_mismatch":     "This sign-in link can't be used from here. Please sign in again.",
+		"auth.code_audience_mismatch": "This sign-in link is for a different app.",
 	} {
 		messages.Register(messages.DefaultLocale, k, v)
 	}
@@ -136,5 +160,7 @@ func requiredMessageKeys() []string {
 		"auth.invalid_refresh", "auth.pin_wrong", "auth.pin_locked", "auth.user_not_found",
 		"auth.email_taken", "auth.validation", "auth.role_limit", "auth.otp_send_failed", "auth.persist",
 		"auth.role_not_found", "auth.cannot_assign_owner_role", "auth.branch_not_found",
+		"auth.code_issued", "auth.code_exchanged", "auth.redirect_not_allowed",
+		"auth.code_invalid_or_expired", "auth.code_ip_mismatch", "auth.code_audience_mismatch",
 	}
 }

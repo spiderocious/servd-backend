@@ -24,7 +24,8 @@ const (
 	KeyPayment = "provider.payment"
 	KeyOTP     = "provider.otp"
 	KeyEmail   = "provider.email"
-	KeyVision  = "provider.vision"
+	KeyVision  = "provider.vision" // Deprecated (RFC-002): folded into KeyAI; kept one release, not switchable.
+	KeyAI      = "provider.ai"
 	KeyStorage = "provider.storage"
 )
 
@@ -38,6 +39,7 @@ type Registry struct {
 	email   map[string]Emailer
 	payment map[string]PaymentProvider
 	vision  map[string]MenuVision
+	ai      map[string]AIProvider
 	storage map[string]BlobStorage
 }
 
@@ -49,6 +51,7 @@ func NewRegistry(cfg *configstore.Store) *Registry {
 		email:   map[string]Emailer{},
 		payment: map[string]PaymentProvider{},
 		vision:  map[string]MenuVision{},
+		ai:      map[string]AIProvider{},
 		storage: map[string]BlobStorage{},
 	}
 }
@@ -61,6 +64,7 @@ func (r *Registry) RegisterPayment(name string, p PaymentProvider) {
 	r.set(func() { r.payment[name] = p })
 }
 func (r *Registry) RegisterVision(name string, v MenuVision)   { r.set(func() { r.vision[name] = v }) }
+func (r *Registry) RegisterAI(name string, a AIProvider)       { r.set(func() { r.ai[name] = a }) }
 func (r *Registry) RegisterStorage(name string, s BlobStorage) { r.set(func() { r.storage[name] = s }) }
 
 func (r *Registry) set(fn func()) {
@@ -116,6 +120,18 @@ func (r *Registry) Vision(ctx context.Context) (MenuVision, error) {
 	return nil, fmt.Errorf("providers: no Vision impl registered for %q", name)
 }
 
+// AI returns the active AIProvider impl (global selection, RFC-002). Reads provider.ai (default
+// "mock"). Callers go through AIService, which calls this — no caller resolves the provider directly.
+func (r *Registry) AI(ctx context.Context) (AIProvider, error) {
+	name := r.cfg.GetString(ctx, KeyAI, "mock", nil, nil)
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if impl, ok := r.ai[name]; ok {
+		return impl, nil
+	}
+	return nil, fmt.Errorf("providers: no AI impl registered for %q", name)
+}
+
 // Storage returns the active BlobStorage impl (global selection, FLAG-14).
 func (r *Registry) Storage(ctx context.Context) (BlobStorage, error) {
 	name := r.cfg.GetString(ctx, KeyStorage, "mock", nil, nil)
@@ -137,12 +153,14 @@ var capabilityKeys = map[string]struct {
 	"payment": {KeyPayment, "mock"},
 	"otp":     {KeyOTP, "mock"},
 	"email":   {KeyEmail, "resend"},
-	"vision":  {KeyVision, "mock"},
+	"ai":      {KeyAI, "mock"},
 	"storage": {KeyStorage, "mock"},
 }
 
-// Capabilities returns the capability names in a stable order.
-func Capabilities() []string { return []string{"payment", "otp", "email", "vision", "storage"} }
+// Capabilities returns the capability names in a stable order. "vision" is RETIRED as a switchable
+// capability (RFC-002) — folded into "ai"; the provider.vision config row lingers one release but the
+// admin console switches "ai".
+func Capabilities() []string { return []string{"payment", "otp", "email", "ai", "storage"} }
 
 // Capabilities (method form) lets a *Registry satisfy a consumer interface that expects it as a
 // method (e.g. the admin provider-switching seam) without the caller importing the package func.
@@ -167,8 +185,8 @@ func (r *Registry) RegisteredNames(capability string) []string {
 		for n := range r.email {
 			m = append(m, n)
 		}
-	case "vision":
-		for n := range r.vision {
+	case "ai":
+		for n := range r.ai {
 			m = append(m, n)
 		}
 	case "storage":

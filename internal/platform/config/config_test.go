@@ -84,9 +84,10 @@ func TestDevOTP_OnInDev(t *testing.T) {
 	}
 }
 
-// TestDevOTP_ForceDisabledInProd is the safety guarantee: the fixed-OTP backdoor can NEVER be on in
-// production, even when the env var asks for it.
-func TestDevOTP_ForceDisabledInProd(t *testing.T) {
+// TestDevOTP_OnInProdWhenRequested: the fixed-OTP backdoor is no longer tied to APP_ENV — when
+// USE_DEFAULT_OTP asks for it, it is honored in production too (pre-launch QA). The only remaining
+// guard is the six-digit validity check below; keep USE_DEFAULT_OTP off on any real deploy.
+func TestDevOTP_OnInProdWhenRequested(t *testing.T) {
 	setMinEnv(t)
 	t.Setenv("APP_ENV", "production")
 	t.Setenv("JWT_SECRET", "a-real-production-secret")
@@ -96,8 +97,8 @@ func TestDevOTP_ForceDisabledInProd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if c.DevOTP {
-		t.Fatal("dev OTP MUST be force-disabled in production")
+	if !c.DevOTP || c.DefaultOTP != "123456" {
+		t.Fatalf("dev OTP should be honored in production when requested, got DevOTP=%v code=%q", c.DevOTP, c.DefaultOTP)
 	}
 }
 

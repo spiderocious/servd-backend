@@ -258,19 +258,46 @@ func (m *MockPayment) VerifyTransfer(ctx context.Context, providerRef string) (T
 	return TransferResult{ProviderRef: providerRef, Status: "completed"}, nil
 }
 
-// --- mock MenuVision ---
+// --- mock AIProvider (RFC-002; was MockVision) ---
 
-type MockVision struct{ log *slog.Logger }
+// MockAI is the scriptable mock for the AI seam. By default ExtractMenu returns two deterministic
+// dishes as RAW JSON in the exact schema AIService validates — so dev + CI run keyless, no network,
+// and the AI-Snap flow produces the same two dishes it always has. A test can script the raw JSON
+// (ScriptExtractJSON) to exercise AIService's validation + retry, or an error (ScriptExtractError) to
+// exercise the transport-failure path. Scripting is one-shot-then-sticky: the scripted value is
+// returned until overwritten, matching MockPayment's style.
+type MockAI struct {
+	log         *slog.Logger
+	scriptJSON  json.RawMessage
+	scriptErr   error
+	scriptSet   bool
+}
 
-func NewMockVision(log *slog.Logger) *MockVision { return &MockVision{log: log} }
-func (m *MockVision) Name() string               { return "mock" }
+func NewMockAI(log *slog.Logger) *MockAI { return &MockAI{log: log} }
+func (m *MockAI) Name() string           { return "mock" }
 
-func (m *MockVision) Extract(ctx context.Context, imageURL string) (VisionResult, error) {
-	logging.FromContext(ctx, m.log).Info("mock vision extract", "image", imageURL)
-	return VisionResult{Dishes: []ExtractedDish{
-		{Name: "Jollof Rice", PriceMinor: 350000, Confidence: 0.94},
-		{Name: "Peppersoup", PriceMinor: 500000, Confidence: 0.88},
-	}}, nil
+// ScriptExtractJSON forces the next ExtractMenu calls to return this raw JSON (and no error). For
+// tests of AIService validation/retry.
+func (m *MockAI) ScriptExtractJSON(raw json.RawMessage) { m.scriptJSON = raw; m.scriptErr = nil; m.scriptSet = true }
+
+// ScriptExtractError forces the next ExtractMenu calls to fail with this error (transport path).
+func (m *MockAI) ScriptExtractError(err error) { m.scriptErr = err; m.scriptJSON = nil; m.scriptSet = true }
+
+func (m *MockAI) ExtractMenu(ctx context.Context, req MenuExtractRequest) (AIRawResult, error) {
+	logging.FromContext(ctx, m.log).Info("mock ai extract", "image", mask(req.ImageURL))
+	if m.scriptSet {
+		if m.scriptErr != nil {
+			return AIRawResult{}, m.scriptErr
+		}
+		return AIRawResult{JSON: m.scriptJSON, Model: "mock"}, nil
+	}
+	// Default deterministic output, in the schema AIService validates (dishes[] with name/priceMinor/
+	// confidence; prices are int64 minor units — no floats).
+	raw := json.RawMessage(`{"dishes":[` +
+		`{"name":"Jollof Rice","priceMinor":350000,"confidence":0.94},` +
+		`{"name":"Peppersoup","priceMinor":500000,"confidence":0.88}` +
+		`]}`)
+	return AIRawResult{JSON: raw, Model: "mock", InputToks: 0, OutputToks: 0}, nil
 }
 
 // mask hides the middle of an address for logs (no PII, RFC §4d.iv).

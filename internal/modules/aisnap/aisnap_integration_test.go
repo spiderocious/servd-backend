@@ -12,6 +12,7 @@ import (
 	"context"
 	"testing"
 
+	"servd/backend/internal/platform/ai"
 	"servd/backend/internal/platform/providers"
 	"servd/backend/internal/platform/testinfra"
 
@@ -52,10 +53,23 @@ func (p livePublisher) CreateItem(ctx context.Context, businessID, groupID, cate
 	return PublishedItem{ID: id.String(), Name: name}, nil
 }
 
-// staticVision / entitledGate / mongoOutbox are inert seams for the integration test.
-type staticVision struct{ v providers.MenuVision }
+// staticAIReg adapts a single AIProvider into the ai.Service registry seam — so the integration test
+// runs the REAL ai.Service (validation + retry) over the mock AI provider, exercising the whole
+// extraction path against live Mongo.
+type staticAIReg struct{ p providers.AIProvider }
 
-func (s staticVision) Vision(ctx context.Context) (providers.MenuVision, error) { return s.v, nil }
+func (s staticAIReg) AI(ctx context.Context) (providers.AIProvider, error) { return s.p, nil }
+
+// recordingQueue records pushed jobs so the test can drain them through RunExtraction (standing in for
+// the worker consumer).
+type recordingQueue struct{ jobs []ExtractionJob }
+
+func (q *recordingQueue) Push(ctx context.Context, payload any) error {
+	if j, ok := payload.(ExtractionJob); ok {
+		q.jobs = append(q.jobs, j)
+	}
+	return nil
+}
 
 type entitledGate struct{}
 
@@ -80,31 +94,53 @@ func seedBusinessBranch(t *testing.T, h *testinfra.Harness) (uuid.UUID, uuid.UUI
 	return biz, branch
 }
 
-func liveService(h *testinfra.Harness) *service {
+func liveService(h *testinfra.Harness) (*service, *recordingQueue) {
 	repo := NewMongoRepo(h.Mongo.Collection(collectionName))
 	// clean the Mongo collection so a shared test server doesn't carry jobs between runs.
 	_, _ = h.Mongo.Collection(collectionName).DeleteMany(context.Background(), map[string]any{})
-	return NewService(repo, staticVision{v: providers.NewMockVision(testLog)}, entitledGate{},
+	aiSvc := ai.NewService(staticAIReg{p: providers.NewMockAI(testLog)}, 3, testLog)
+	q := &recordingQueue{}
+	svc := NewService(repo, aiSvc, q, entitledGate{},
 		livePublisher{pool: h.Pool}, noopOutbox{}, "NGN", testLog)
+	return svc, q
 }
 
-func TestIntegration_AiSnap_CreateExtractsAndStoresInMongo(t *testing.T) {
+// createAndRun does the async round-trip against live Mongo: CreateJob enqueues (returns extracting),
+// then the recorded job is handed to RunExtraction (as the worker would) to reach review.
+func createAndRun(t *testing.T, svc *service, q *recordingQueue, biz uuid.UUID, req CreateJobReq) string {
+	t.Helper()
+	created := svc.CreateJob(context.Background(), biz, req)
+	if !created.IsOk() {
+		t.Fatalf("create: %s / %s", created.Failure().Code.Identity, created.Failure().Diagnostic)
+	}
+	if created.Value().Status != StatusExtracting {
+		t.Fatalf("create status=%s want extracting", created.Value().Status)
+	}
+	if len(q.jobs) == 0 {
+		t.Fatalf("create did not enqueue")
+	}
+	if err := svc.RunExtraction(context.Background(), q.jobs[len(q.jobs)-1]); err != nil {
+		t.Fatalf("run extraction: %v", err)
+	}
+	return created.Value().ID
+}
+
+func TestIntegration_AiSnap_CreateEnqueuesThenWorkerExtractsToMongo(t *testing.T) {
 	h := testinfra.New(t)
 	ctx := context.Background()
 	biz, _ := seedBusinessBranch(t, h)
-	svc := liveService(h)
+	svc, q := liveService(h)
 
-	res := svc.CreateJob(ctx, biz, CreateJobReq{ImageRefs: []string{"menu-page-1.jpg"}})
-	if !res.IsOk() {
-		t.Fatalf("create: %s / %s", res.Failure().Code.Identity, res.Failure().Diagnostic)
-	}
-	if res.Value().Status != StatusReview {
-		t.Fatalf("status=%s want review", res.Value().Status)
-	}
-	// round-trips from Mongo via Get
-	got := svc.GetJob(ctx, biz, res.Value().ID)
+	// CreateJob is async: it enqueues + stores `extracting` (no extraction in the request path).
+	id := createAndRun(t, svc, q, biz, CreateJobReq{ImageRefs: []string{"menu-page-1.jpg"}})
+
+	// after the worker ran RunExtraction, the job is `review` with the mock's two validated dishes.
+	got := svc.GetJob(ctx, biz, id)
 	if !got.IsOk() {
 		t.Fatalf("get: %s", got.Failure().Code.Identity)
+	}
+	if got.Value().Status != StatusReview {
+		t.Fatalf("status=%s want review", got.Value().Status)
 	}
 	if len(got.Value().Extracted) != 1 || len(got.Value().Extracted[0].Dishes) != 2 {
 		t.Fatalf("extracted shape from mongo = %+v", got.Value().Extracted)
@@ -115,10 +151,9 @@ func TestIntegration_AiSnap_PublishWritesMenuItems(t *testing.T) {
 	h := testinfra.New(t)
 	ctx := context.Background()
 	biz, branch := seedBusinessBranch(t, h)
-	svc := liveService(h)
+	svc, q := liveService(h)
 
-	created := svc.CreateJob(ctx, biz, CreateJobReq{ImageRefs: []string{"menu.jpg"}, BranchID: strPtr(branch.String())})
-	id := created.Value().ID
+	id := createAndRun(t, svc, q, biz, CreateJobReq{ImageRefs: []string{"menu.jpg"}, BranchID: strPtr(branch.String())})
 
 	res := svc.Publish(ctx, biz, id, PublishReq{Selections: []Selection{
 		{CategoryIndex: 0, DishIndex: 0},

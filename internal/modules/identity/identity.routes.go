@@ -31,6 +31,12 @@ type Deps struct {
 	// GeoIP resolves a login IP to a location for the signed-in-devices list. Optional; nil ⇒ no-op
 	// (locations stay null). Never blocks login.
 	GeoIP geoip.Resolver
+	// AuthCodes is the cross-app login-handoff code store (sprint 011). nil ⇒ /auth/authorize and
+	// /auth/exchange fail closed (the handoff is simply not configured on this deploy).
+	AuthCodes authCodeStore // *auth.AuthCodeStore
+	// AuthRedirectAllowedOrigins is the allow-list of app origins an auth code may redirect to (§3).
+	// Empty ⇒ every authorize is rejected (fail closed).
+	AuthRedirectAllowedOrigins []string
 }
 
 // Module is the assembled identity feature. Built once at startup. It exposes Service (the
@@ -54,6 +60,10 @@ func New(d Deps) *Module {
 	if d.GeoIP != nil {
 		opts = append(opts, WithGeoIP(d.GeoIP))
 	}
+	if d.AuthCodes != nil {
+		opts = append(opts, WithAuthCodes(d.AuthCodes))
+	}
+	opts = append(opts, WithAllowedRedirectOrigins(d.AuthRedirectAllowedOrigins))
 	svc := NewService(repo, d.Issuer, d.OTP, d.Providers, opts...)
 	return &Module{
 		Service:    svc,
@@ -98,6 +108,10 @@ func (m *Module) Register(r *gin.RouterGroup, publicMW ...gin.HandlerFunc) {
 		pub.POST("/signup", m.controller.signup)
 		pub.POST("/login", m.controller.login)
 		pub.POST("/refresh", m.controller.refresh)
+		// cross-app login handoff (sprint 011): accounts. mints a one-time code (/authorize), the target
+		// app burns it for tokens (/exchange). Both public + rate-limited like the rest of /auth/*.
+		pub.POST("/authorize", m.controller.authorize)
+		pub.POST("/exchange", m.controller.exchange)
 
 		// authenticated session actions
 		sec := ag.Group("")
@@ -153,4 +167,5 @@ func (m *Module) Register(r *gin.RouterGroup, publicMW ...gin.HandlerFunc) {
 var (
 	_ otpStore         = (*auth.OTPStore)(nil)
 	_ providerResolver = (*providers.Registry)(nil)
+	_ authCodeStore    = (*auth.AuthCodeStore)(nil)
 )

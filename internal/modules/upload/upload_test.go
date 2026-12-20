@@ -29,7 +29,7 @@ func newSvc() *service {
 
 func TestPresign_HappyPath(t *testing.T) {
 	biz := uuid.New()
-	res := newSvc().Presign(context.Background(), biz, PresignReq{
+	res := newSvc().Presign(context.Background(), biz.String(), PresignReq{
 		Kind: "aisnap", ContentType: "image/jpeg", Filename: "menu.jpg",
 	})
 	if !res.IsOk() {
@@ -55,31 +55,70 @@ func TestPresign_HappyPath(t *testing.T) {
 }
 
 func TestPresign_RejectsNonImage(t *testing.T) {
-	res := newSvc().Presign(context.Background(), uuid.New(), PresignReq{Kind: "aisnap", ContentType: "application/pdf"})
+	res := newSvc().Presign(context.Background(), uuid.NewString(), PresignReq{Kind: "aisnap", ContentType: "application/pdf"})
 	if res.IsOk() || res.Failure().Code.Identity != CodeBadType.Identity {
 		t.Fatalf("want bad-content-type, got %+v", res.Failure())
 	}
 }
 
 func TestPresign_RequiresContentType(t *testing.T) {
-	res := newSvc().Presign(context.Background(), uuid.New(), PresignReq{Kind: "aisnap"})
+	res := newSvc().Presign(context.Background(), uuid.NewString(), PresignReq{Kind: "aisnap"})
 	if res.IsOk() || res.Failure().Code.Identity != CodeValidation.Identity {
 		t.Fatalf("want validation, got %+v", res.Failure())
 	}
 }
 
-// TestPresign_RejectsPathTraversalKind: the kind becomes a path segment, so it must reject anything
-// that could escape the prefix.
-func TestPresign_RejectsPathTraversalKind(t *testing.T) {
-	res := newSvc().Presign(context.Background(), uuid.New(), PresignReq{Kind: "../secrets", ContentType: "image/png"})
+// TestPresign_RejectsUnknownKind: §4A pins kind to an allow-list, so a free-form / traversal kind is a
+// distinct unknown-kind failure (not a generic validation error, and never a silent default).
+func TestPresign_RejectsUnknownKind(t *testing.T) {
+	for _, k := range []string{"../secrets", "whatever", "menu_photo"} {
+		res := newSvc().Presign(context.Background(), uuid.NewString(), PresignReq{Kind: k, ContentType: "image/png"})
+		if res.IsOk() || res.Failure().Code.Identity != CodeUnknownKind.Identity {
+			t.Fatalf("kind %q: want unknown-kind, got %+v", k, res.Failure())
+		}
+	}
+}
+
+func TestPresign_RequiresKind(t *testing.T) {
+	res := newSvc().Presign(context.Background(), uuid.NewString(), PresignReq{ContentType: "image/png"})
 	if res.IsOk() || res.Failure().Code.Identity != CodeValidation.Identity {
-		t.Fatalf("want validation on a traversal kind, got %+v", res.Failure())
+		t.Fatalf("want validation on missing kind, got %+v", res.Failure())
+	}
+}
+
+// TestPresign_EnforcesSizeCap: a declared size over the kind's advisory cap is rejected up front.
+func TestPresign_EnforcesSizeCap(t *testing.T) {
+	over := int64(5 << 20) // 5 MiB — over the 4 MiB logo cap
+	res := newSvc().Presign(context.Background(), uuid.NewString(), PresignReq{
+		Kind: "logo", ContentType: "image/png", SizeBytes: over,
+	})
+	if res.IsOk() || res.Failure().Code.Identity != CodeTooLarge.Identity {
+		t.Fatalf("want too-large, got %+v", res.Failure())
+	}
+	// a size within the cap (or unspecified) passes
+	ok := newSvc().Presign(context.Background(), uuid.NewString(), PresignReq{
+		Kind: "logo", ContentType: "image/png", SizeBytes: 1 << 20,
+	})
+	if !ok.IsOk() {
+		t.Fatalf("a within-cap size should pass, got %+v", ok.Failure())
+	}
+}
+
+// TestPresign_PlatformScopeWhenNoBusiness: an authenticated audience with no business (empty scope)
+// gets a neutral "platform" key prefix — not a failure, and never another tenant's prefix.
+func TestPresign_PlatformScopeWhenNoBusiness(t *testing.T) {
+	res := newSvc().Presign(context.Background(), "", PresignReq{Kind: "avatar", ContentType: "image/png"})
+	if !res.IsOk() {
+		t.Fatalf("empty scope should presign under a platform prefix, got %+v", res.Failure())
+	}
+	if !strings.Contains(res.Value().ObjectRef, "/platform/") {
+		t.Fatalf("business-less upload should sit under the platform prefix, got %q", res.Value().ObjectRef)
 	}
 }
 
 // TestPresign_UniqueKeys: two presigns for the same business/kind must not collide (random suffix).
 func TestPresign_UniqueKeys(t *testing.T) {
-	biz := uuid.New()
+	biz := uuid.NewString()
 	svc := newSvc()
 	a := svc.Presign(context.Background(), biz, PresignReq{Kind: "aisnap", ContentType: "image/jpeg"})
 	b := svc.Presign(context.Background(), biz, PresignReq{Kind: "aisnap", ContentType: "image/jpeg"})

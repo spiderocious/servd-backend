@@ -4,6 +4,7 @@ package providers
 
 import (
 	"context"
+	"encoding/json"
 
 	"servd/backend/internal/platform/money"
 )
@@ -200,6 +201,11 @@ type UploadTarget struct {
 }
 
 // MenuVision extracts dishes from a photo of a paper menu (AI-Snap, RFC §9a.xiv).
+//
+// Deprecated: sprint-008 RFC-002 replaces this with AIProvider as the registry seam — AI capabilities
+// now go through AIService (which owns validation + retry), and the provider returns RAW JSON rather
+// than a pre-shaped result. The type is kept only so a transitional reference compiles; new code uses
+// AIProvider. VisionResult/ExtractedDish remain the shape the aisnap extract-folding understands.
 type MenuVision interface {
 	Extract(ctx context.Context, imageURL string) (VisionResult, error)
 	Name() string
@@ -211,4 +217,34 @@ type ExtractedDish struct {
 	Name       string
 	PriceMinor int64
 	Confidence float64
+}
+
+// AIProvider is the single seam every AI capability goes through (sprint-008 RFC-002). A provider
+// (Anthropic today, mock always, OpenAI later) implements one method per structured task; callers
+// hold AIService, never a concrete provider, so no caller names Anthropic. Each method returns RAW
+// decoded JSON bytes + token usage; VALIDATION lives in AIService, not the provider, so every provider
+// is validated identically and the 3-attempt retry policy is enforced once for all of them.
+type AIProvider interface {
+	// ExtractMenu asks the model (tool-use / forced JSON) to read a menu image and return dishes.
+	// Returns the raw JSON the model produced for the tool call (NOT yet validated) + usage.
+	ExtractMenu(ctx context.Context, req MenuExtractRequest) (AIRawResult, error)
+	Name() string
+}
+
+// MenuExtractRequest is the input to a menu extraction: the source image + context that shapes the
+// prompt. Currency is display context only (we still parse prices to int64 minor units).
+type MenuExtractRequest struct {
+	ImageURL string // the uploaded source image (public URL from BlobStorage)
+	Currency string // price-unit context for the model (display only; we parse to minor units)
+	Hint     string // optional owner hint ("this is a drinks menu")
+}
+
+// AIRawResult is a provider's unvalidated structured output + token usage. The JSON is the model's
+// tool_use input (or JSON block); AIService validates it against the strict schema before any caller
+// sees domain data.
+type AIRawResult struct {
+	JSON       json.RawMessage // the model's structured output — NOT yet validated
+	Model      string
+	InputToks  int
+	OutputToks int
 }

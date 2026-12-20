@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -18,12 +19,15 @@ import (
 	"servd/backend/internal/modules/payment"
 	"servd/backend/internal/modules/payout"
 	"servd/backend/internal/modules/subscription"
+	"servd/backend/internal/modules/aisnap"
 	"servd/backend/internal/platform/config"
 	"servd/backend/internal/platform/ledger"
 	"servd/backend/internal/platform/logging"
 	"servd/backend/internal/platform/metrics"
+	"servd/backend/internal/platform/mongo"
 	"servd/backend/internal/platform/outbox"
 	"servd/backend/internal/platform/postgres"
+	"servd/backend/internal/platform/queue"
 	"servd/backend/internal/platform/redis"
 	"servd/backend/internal/platform/sse"
 	"servd/backend/internal/server"
@@ -60,13 +64,21 @@ func run() error {
 	defer pg.Close()
 	log.Info("postgres connected")
 
-	// Redis — SSE fan-out channels + backlog.
+	// Redis — SSE fan-out channels + backlog + the AI-Snap work queue.
 	rc, err := redis.Connect(bootCtx, cfg.RedisURL, cfg.RedisTimeout)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rc.Close() }()
 	log.Info("redis connected")
+
+	// Mongo — AI-Snap jobs live here; the extraction consumer reads/writes them. Connect-only.
+	mc, err := mongo.Connect(bootCtx, cfg.MongoURI, cfg.MongoDB, cfg.MongoTimeout)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = mc.Disconnect(context.Background()) }()
+	log.Info("mongo connected")
 
 	// Build the realtime pipeline: outbox → SSE dispatcher → Redis channels.
 	hub := sse.NewHub(rc.Raw(), log)
@@ -114,6 +126,16 @@ func run() error {
 	paymentSvc := payment.NewService(payment.NewRepo(pg.Pool()), registry, nil, nil, nil, log).
 		WithScheduler(payment.NewRedisPollScheduler(rc.Raw()))
 	go runPaymentReconcile(ctx, paymentSvc, log)
+
+	// AI-Snap extraction (RFC-002 §3e/§3f): the ASYNC consumer. CreateJob (api) enqueues a job onto the
+	// Redis queue; this loop BRPOPs each, runs extraction through AIService (hard-validated, retry×3),
+	// and flips the job to review/failed, emitting the SSE event. A stopped worker ⇒ AI-Snap jobs sit
+	// in `extracting` forever (the worker is now on AI-Snap's critical path, like payouts/renewals) —
+	// the queue-depth gauge below makes a backlog visible.
+	aiSnapSvc := server.BuildWorkerAiSnap(pg.Pool(), mc, registry, cfg, log)
+	aiSnapQueue := server.AiSnapQueue(rc.Raw())
+	go runAiSnap(ctx, aiSnapQueue, aiSnapSvc, log)
+	go reportAiSnapDepth(ctx, aiSnapQueue, log)
 
 	// Drain loop — blocks until the signal cancels ctx.
 	worker.Run(ctx)
@@ -236,6 +258,72 @@ func runPaymentReconcile(ctx context.Context, svc payment.Reconciler, log *slog.
 			if n > 0 {
 				log.Info("payments reconciled", "count", n)
 			}
+		}
+	}
+}
+
+// runAiSnap is the AI-Snap extraction consumer (RFC-002). It BRPOPs the queue with a short block, so a
+// cancelled ctx is noticed promptly, decodes the job, and runs RunExtraction. A decode error on a
+// single payload is logged and skipped (a poison message can't wedge the loop); a RunExtraction error
+// is logged — the job's own failJob path already recorded any terminal extraction failure, so a
+// returned error here is a transient persist/transport issue the owner can re-run past. The worker
+// NEVER dies on a single job.
+func runAiSnap(ctx context.Context, q *queue.Queue, svc aisnap.WorkerService, log *slog.Logger) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		raw, ok, err := q.Pop(ctx, 2*time.Second)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Warn("aisnap queue pop failed", "err", err.Error())
+			// brief backoff so a Redis blip doesn't spin the loop hot
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+			continue
+		}
+		if !ok {
+			continue // idle timeout — re-check ctx and block again
+		}
+		var job aisnap.ExtractionJob
+		if err := json.Unmarshal(raw, &job); err != nil {
+			log.Warn("aisnap queue: bad payload, skipping", "err", err.Error())
+			continue
+		}
+		if err := svc.RunExtraction(ctx, job); err != nil {
+			log.Warn("aisnap extraction run failed", "job", job.JobID, "err", err.Error())
+		} else {
+			log.Info("aisnap extraction complete", "job", job.JobID)
+		}
+	}
+}
+
+// reportAiSnapDepth publishes the AI-Snap queue depth to the labeled queue-depth gauge on a 15s tick,
+// so a stuck consumer (or a flood of jobs) is visible on /metrics — the AI-Snap analogue of outbox lag.
+func reportAiSnapDepth(ctx context.Context, q *queue.Queue, log *slog.Logger) {
+	t := time.NewTicker(15 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := q.Depth(ctx)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				log.Warn("aisnap queue depth probe failed", "err", err.Error())
+				continue
+			}
+			metrics.SetQueueDepth("aisnap", n)
 		}
 	}
 }

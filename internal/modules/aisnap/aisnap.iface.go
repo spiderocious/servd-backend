@@ -3,6 +3,7 @@ package aisnap
 import (
 	"context"
 
+	"servd/backend/internal/platform/ai"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/providers"
 
@@ -18,9 +19,19 @@ type Repository interface {
 	EnsureIndexes(ctx context.Context) error
 }
 
-// Vision resolves the active MenuVision provider (global selection) at call time.
-type Vision interface {
-	Vision(ctx context.Context) (providers.MenuVision, error)
+// AIExtractor is the AI seam (RFC-002): the service calls it to read a menu image into validated
+// dishes. It is the platform AIService — which owns provider selection, hard validation, and the
+// 3-attempt retry — so this module never names Anthropic and never sees a raw/invalid payload.
+// *ai.Service satisfies it.
+type AIExtractor interface {
+	ExtractMenu(ctx context.Context, req providers.MenuExtractRequest) (ai.MenuExtraction, error)
+}
+
+// Enqueuer pushes an extraction job onto the work queue (RFC-002 §3e). CreateJob enqueues and returns
+// immediately (no provider call in the request path); the worker pops + runs RunExtraction.
+// *queue.Queue satisfies it.
+type Enqueuer interface {
+	Push(ctx context.Context, payload any) error
 }
 
 // FeatureGate reports whether the business's plan includes AI-Snap (RFC §10g RequireFeature). Wired
@@ -52,6 +63,14 @@ type MenuPublisher interface {
 // standalone enqueue on the Postgres outbox). A one-way seam to the outbox package.
 type Outbox interface {
 	Enqueue(ctx context.Context, kind string, businessID, branchID *uuid.UUID, payload any) error
+}
+
+// WorkerService is the worker-facing surface (RFC-002 §3f): the AI-Snap queue consumer in cmd/worker
+// pops an ExtractionJob and calls RunExtraction. *service satisfies it; the worker builds its own
+// service via NewService (repo + AI + outbox; the request-only seams — queue/gate/publisher — may be
+// nil since RunExtraction never touches them).
+type WorkerService interface {
+	RunExtraction(ctx context.Context, j ExtractionJob) error
 }
 
 // controllerService is the owner-facing surface.

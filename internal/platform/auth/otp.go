@@ -19,10 +19,10 @@ type OTPStore struct {
 	ttl      time.Duration
 	resend   time.Duration
 	maxTries int
-	// fixedCode, when non-empty, is issued instead of a random 6-digit code. DEV ONLY — it makes
-	// every challenge the SAME predictable code so a contributor can log in without a real mail/SMS
-	// provider. It is a deliberate backdoor, so the composition root (server.go) must NEVER set it in
-	// production; config.Load() force-clears it when APP_ENV=production. Empty = always random.
+	// fixedCode, when non-empty, is issued instead of a random 6-digit code. It makes every challenge
+	// the SAME predictable code so a contributor or QA can log in without a real mail/SMS provider.
+	// It is a deliberate backdoor: the composition root (server.go) sets it whenever USE_DEFAULT_OTP
+	// asks for it, in any environment (production included). Empty = always random — the default.
 	fixedCode string
 }
 

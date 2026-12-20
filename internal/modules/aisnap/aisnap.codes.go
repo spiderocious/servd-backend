@@ -15,6 +15,9 @@ var (
 	CodeJobDetail    = codes.New("SV-SNAP-OK-0002", "aisnap.job_detail", codes.SevOK, http.StatusOK)
 	CodeJobList      = codes.New("SV-SNAP-OK-0003", "aisnap.job_list", codes.SevOK, http.StatusOK)
 	CodePublished    = codes.New("SV-SNAP-OK-0004", "aisnap.published", codes.SevOK, http.StatusOK)
+	// RFC-002: CreateJob now ENQUEUES + returns `extracting` (async) rather than extracting inline and
+	// returning `review`. Distinct 202-ish identity so the trail shows "queued for the worker".
+	CodeJobQueued = codes.New("SV-SNAP-OK-0005", "aisnap.job_queued", codes.SevOK, http.StatusAccepted)
 
 	// validation
 	CodeValidation = codes.New("SV-SNAP-ERR-0001", "aisnap.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
@@ -32,12 +35,17 @@ var (
 	// provider / persistence
 	CodeExtractFailed = codes.New("SV-SNAP-ERR-0030", "aisnap.extract_failed", codes.SevServerFault, http.StatusBadGateway)
 	CodePublishFailed = codes.New("SV-SNAP-ERR-0031", "aisnap.publish_failed", codes.SevServerFault, http.StatusInternalServerError)
-	CodePersist       = codes.New("SV-SNAP-ERR-0040", "aisnap.persist", codes.SevServerFault, http.StatusInternalServerError)
+	// RFC-002: the model couldn't produce VALID output within the 3-attempt budget — distinct from a
+	// hard provider/transport failure (CodeExtractFailed), so the trail separates "AI gave bad output
+	// 3×" from "provider died". Both land the job in `failed`; the failureReason carries the detail.
+	CodeExtractExhausted = codes.New("SV-SNAP-ERR-0032", "aisnap.extract_exhausted", codes.SevServerFault, http.StatusBadGateway)
+	CodePersist          = codes.New("SV-SNAP-ERR-0040", "aisnap.persist", codes.SevServerFault, http.StatusInternalServerError)
 )
 
 func init() {
 	for k, v := range map[string]string{
 		"aisnap.job_created":       "We're reading your menu photo.",
+		"aisnap.job_queued":        "We're reading your menu photo.",
 		"aisnap.job_detail":        "OK",
 		"aisnap.job_list":          "OK",
 		"aisnap.published":         "Dishes added to your menu.",
@@ -49,6 +57,7 @@ func init() {
 		"aisnap.not_reviewable":    "This job isn't ready for review yet.",
 		"aisnap.already_published": "This job has already been published.",
 		"aisnap.extract_failed":    "We couldn't read that menu photo. Try a clearer image.",
+		"aisnap.extract_exhausted": "We couldn't read that menu photo. Try a clearer image.",
 		"aisnap.publish_failed":    "Something went wrong adding the dishes.",
 		"aisnap.persist":           "Something went wrong with AI-Snap.",
 	} {
@@ -58,9 +67,9 @@ func init() {
 
 func requiredMessageKeys() []string {
 	return []string{
-		"aisnap.job_created", "aisnap.job_detail", "aisnap.job_list", "aisnap.published",
+		"aisnap.job_created", "aisnap.job_queued", "aisnap.job_detail", "aisnap.job_list", "aisnap.published",
 		"aisnap.validation", "aisnap.no_images", "aisnap.none_selected", "aisnap.feature_locked",
 		"aisnap.job_not_found", "aisnap.not_reviewable", "aisnap.already_published",
-		"aisnap.extract_failed", "aisnap.publish_failed", "aisnap.persist",
+		"aisnap.extract_failed", "aisnap.extract_exhausted", "aisnap.publish_failed", "aisnap.persist",
 	}
 }
