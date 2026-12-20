@@ -54,5 +54,6 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		g.GET("/payments/items/export", m.controller.paymentItemsExport) // #20: CSV export of the payments history
 		g.GET("/waiter-calls", m.controller.waiterCalls)
 		g.GET("/waiter-calls/breakdown", m.controller.waiterCallsBreakdown) // FLAG-21: by waiter + reason
+		g.GET("/prep-time", m.controller.prepTime)                          // honest average kitchen prep time
 	}
 }

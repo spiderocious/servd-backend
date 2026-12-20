@@ -319,6 +319,10 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// #30 — wire the owner's typed preferences into placement (auto-accept + target prep). businessMod
 	// is already built above, so this is a straight post-construction wire.
 	orderMod.WirePrefs(orderPrefs{svc: businessMod.Service})
+	// AD2-F1 — gate order-taking on tenancy status: a suspended business can't take new orders, on the
+	// guest path too (which the money-route suspension middleware can't reach, having no principal).
+	// Reads status straight from Postgres, like newSuspensionGate; fail-open on error (service side).
+	orderMod.WireStatus(orderStatus{q: db.New(pg.Pool())})
 	orderMod.Register(v1)
 	s.orderSvc = orderMod.Service
 
@@ -953,6 +957,18 @@ func (o orderPrefs) OrderPrefs(ctx context.Context, businessID uuid.UUID) (bool,
 		return false, 0
 	}
 	return p.AutoAccept, p.TargetPrepMinutes
+}
+
+// orderStatus adapts the business tenancy-status query to order.StatusReader (AD2-F1), so a suspended
+// business can't take new orders — on the UNAUTHENTICATED guest path too, where the money-route
+// suspension middleware (which needs a principal) can't reach. It reads status straight from Postgres
+// via db.GetBusinessStatus, exactly as newSuspensionGate does, so order never imports business. Unlike
+// the money gate, placement fails OPEN on an error (returns the error to the service, which does not
+// block) — see order.service.placeInScope for the rationale.
+type orderStatus struct{ q *db.Queries }
+
+func (o orderStatus) ActiveStatus(ctx context.Context, businessID uuid.UUID) (string, error) {
+	return o.q.GetBusinessStatus(ctx, businessID)
 }
 
 // mongoRawCapture stores a provider's raw webhook body to Mongo before processing (RFC §6f.ii).

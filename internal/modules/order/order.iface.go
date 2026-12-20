@@ -88,6 +88,19 @@ type PrefsReader interface {
 	OrderPrefs(ctx context.Context, businessID uuid.UUID) (autoAccept bool, targetPrepMinutes int)
 }
 
+// StatusReader is the one-way seam onto a business's tenancy status (AD2-F1): placement reads only
+// the status string ("active" = may take orders; anything else — "suspended", "deleted" — is
+// blocked) and never imports the business package. The composition root adapts the business status
+// query (db.GetBusinessStatus) to this, mirroring PrefsReader. A nil reader (unwired) OR a read
+// error means placement does NOT block — see service.placeInScope for the deliberate fail-OPEN
+// rationale (a status-read blip must not take down healthy guest ordering; suspension is still
+// enforced on the money path regardless).
+type StatusReader interface {
+	// ActiveStatus returns the business's current tenancy status. status=="active" means the business
+	// may take orders; err non-nil means the read failed (placement treats it as fail-open).
+	ActiveStatus(ctx context.Context, businessID uuid.UUID) (status string, err error)
+}
+
 // Repository is the Postgres persistence seam for the order domain. Write paths that must be atomic
 // (place an order + its lines + its ticket + the outbox event) run inside Tx; Enqueue is only valid
 // inside Tx so the event is durable exactly when the rows commit.

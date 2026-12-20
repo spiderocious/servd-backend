@@ -85,6 +85,16 @@ type WaiterCallsView struct {
 	To               string  `json:"to"`
 }
 
+// PrepTimeView is the honest kitchen prep-time report: the average seconds a ticket took from
+// started_at to ready_at, over tickets that actually reached 'ready', plus the sample size
+// (readyTickets) that average was computed from. avgPrepSeconds is 0 when no ticket qualified.
+type PrepTimeView struct {
+	ReadyTickets   int64   `json:"readyTickets"`
+	AvgPrepSeconds float64 `json:"avgPrepSeconds"`
+	From           string  `json:"from"`
+	To             string  `json:"to"`
+}
+
 // ItemSales is one menu item's sales over the window (FLAG-21 per-item breakdown).
 type ItemSales struct {
 	ItemID       string      `json:"itemId"`
@@ -268,6 +278,14 @@ func toWaiterCalls(r db.ReportWaiterCallsRow, rng Range) WaiterCallsView {
 		Calls: r.Calls, Completed: r.Completed, Cancelled: r.Cancelled,
 		AvgResponseSecs: r.AvgResponseSeconds, WithinTwoMin: r.WithinTwoMin, WithinTwoMinPct: pct,
 		From: iso(rng.From), To: iso(rng.To),
+	}
+}
+
+func toPrepTime(r db.ReportPrepTimeRow, rng Range) PrepTimeView {
+	return PrepTimeView{
+		ReadyTickets:   r.ReadyTickets,
+		AvgPrepSeconds: r.AvgPrepSeconds,
+		From:           iso(rng.From), To: iso(rng.To),
 	}
 }
 

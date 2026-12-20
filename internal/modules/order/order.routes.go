@@ -89,6 +89,15 @@ func (m *Module) WirePrefs(p PrefsReader) {
 	}
 }
 
+// WireStatus injects the business-status reader (AD2-F1 suspension gate) so a suspended business can't
+// take new orders. Post-construction wire like WirePrefs. A no-op if the service isn't the concrete
+// type. If never called the service fails OPEN (never blocks placement) — see WithStatus.
+func (m *Module) WireStatus(r StatusReader) {
+	if s, ok := m.Service.(*service); ok {
+		s.WithStatus(r)
+	}
+}
+
 // Register mounts the order + ticket + table-session routes (RFC §10).
 func (m *Module) Register(r *gin.RouterGroup) {
 	// ---- guest (public, rate-limited) ----

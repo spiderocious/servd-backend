@@ -416,6 +416,11 @@ type Querier interface {
 	ReportPaymentItems(ctx context.Context, arg ReportPaymentItemsParams) ([]ReportPaymentItemsRow, error)
 	// Payment mix (card/transfer/cash) over the window — successful payments only.
 	ReportPaymentsByMethod(ctx context.Context, arg ReportPaymentsByMethodParams) ([]ReportPaymentsByMethodRow, error)
+	// Kitchen prep-time metrics (honest "average prep time"). A ticket's prep time is ready_at -
+	// started_at (seconds), counted only for tickets that reached 'ready' with both timestamps set.
+	// Windowed on new_at (when the ticket landed in the kitchen), matching how orders window on
+	// placed_at. ready_tickets is the sample size behind the average; avg is 0 when there is none.
+	ReportPrepTime(ctx context.Context, arg ReportPrepTimeParams) (ReportPrepTimeRow, error)
 	// #19: refunded amount + attributed qty per item in the window (for the sales report's per-item
 	// Refunds column). Same scope/basis as ReportRefundsTotal.
 	ReportRefundsByItem(ctx context.Context, arg ReportRefundsByItemParams) ([]ReportRefundsByItemRow, error)

@@ -236,6 +236,45 @@ func (q *Queries) ReportPaymentsByMethod(ctx context.Context, arg ReportPayments
 	return items, nil
 }
 
+const reportPrepTime = `-- name: ReportPrepTime :one
+SELECT
+    count(*) FILTER (WHERE status = 'ready' AND ready_at IS NOT NULL AND started_at IS NOT NULL) AS ready_tickets,
+    coalesce(avg(EXTRACT(EPOCH FROM (ready_at - started_at)))
+             FILTER (WHERE ready_at IS NOT NULL AND started_at IS NOT NULL), 0)::float8          AS avg_prep_seconds
+FROM tickets
+WHERE business_id = $1
+  AND ($2::uuid IS NULL OR branch_id = $2)
+  AND new_at >= $3 AND new_at < $4
+`
+
+type ReportPrepTimeParams struct {
+	BusinessID uuid.UUID
+	BranchID   pgtype.UUID
+	FromTs     time.Time
+	ToTs       time.Time
+}
+
+type ReportPrepTimeRow struct {
+	ReadyTickets   int64
+	AvgPrepSeconds float64
+}
+
+// Kitchen prep-time metrics (honest "average prep time"). A ticket's prep time is ready_at -
+// started_at (seconds), counted only for tickets that reached 'ready' with both timestamps set.
+// Windowed on new_at (when the ticket landed in the kitchen), matching how orders window on
+// placed_at. ready_tickets is the sample size behind the average; avg is 0 when there is none.
+func (q *Queries) ReportPrepTime(ctx context.Context, arg ReportPrepTimeParams) (ReportPrepTimeRow, error) {
+	row := q.db.QueryRow(ctx, reportPrepTime,
+		arg.BusinessID,
+		arg.BranchID,
+		arg.FromTs,
+		arg.ToTs,
+	)
+	var i ReportPrepTimeRow
+	err := row.Scan(&i.ReadyTickets, &i.AvgPrepSeconds)
+	return i, err
+}
+
 const reportRefundsByItem = `-- name: ReportRefundsByItem :many
 SELECT rl.item_id, coalesce(sum(rl.amount_minor), 0)::bigint AS refunded_minor,
        coalesce(sum(rl.qty), 0)::bigint AS refunded_qty

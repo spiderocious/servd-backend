@@ -139,6 +139,14 @@ func (ct *controller) waiterCalls(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.WaiterCalls(c.Request.Context(), biz, branchFrom(c), rangeFrom(c)))
 }
 
+func (ct *controller) prepTime(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.PrepTime(c.Request.Context(), biz, branchFrom(c), rangeFrom(c)))
+}
+
 // topN reads an optional ?top= cap on the per-item list (0/absent/invalid = no cap).
 func topN(c *gin.Context) int {
 	n, err := strconv.Atoi(strings.TrimSpace(c.Query("top")))

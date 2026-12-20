@@ -26,6 +26,7 @@ type fakeRepo struct {
 	gotStatus   *string
 	gotLimit    int32
 	calls       db.ReportWaiterCallsRow
+	prep        db.ReportPrepTimeRow
 	items       []db.ReportSalesByItemRow
 	byWaiter    []db.ReportWaiterCallsByWaiterRow
 	byReason    []db.ReportWaiterCallsByReasonRow
@@ -61,6 +62,9 @@ func (f *fakeRepo) PaymentItems(_ context.Context, _ uuid.UUID, _ Range, status 
 }
 func (f *fakeRepo) WaiterCalls(_ context.Context, _ uuid.UUID, _ *uuid.UUID, _ Range) (db.ReportWaiterCallsRow, error) {
 	return f.calls, f.err
+}
+func (f *fakeRepo) PrepTime(_ context.Context, _ uuid.UUID, _ *uuid.UUID, _ Range) (db.ReportPrepTimeRow, error) {
+	return f.prep, f.err
 }
 func (f *fakeRepo) SalesByItem(_ context.Context, _ uuid.UUID, _ *uuid.UUID, _ Range) ([]db.ReportSalesByItemRow, error) {
 	return f.items, f.err

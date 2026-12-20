@@ -17,6 +17,7 @@ type Repository interface {
 	PaymentsByMethod(ctx context.Context, businessID uuid.UUID, rng Range) ([]db.ReportPaymentsByMethodRow, error)
 	PaymentItems(ctx context.Context, businessID uuid.UUID, rng Range, status *string, limit int32) ([]db.ReportPaymentItemsRow, error)
 	WaiterCalls(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) (db.ReportWaiterCallsRow, error)
+	PrepTime(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) (db.ReportPrepTimeRow, error)
 	SalesByItem(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportSalesByItemRow, error)
 	WaiterCallsByWaiter(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportWaiterCallsByWaiterRow, error)
 	WaiterCallsByReason(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportWaiterCallsByReasonRow, error)
@@ -31,6 +32,7 @@ type controllerService interface {
 	Payments(ctx context.Context, businessID uuid.UUID, rng Range) httpx.ServiceResult[[]PaymentSlice]
 	PaymentItems(ctx context.Context, businessID uuid.UUID, rng Range, status string, limit int) httpx.ServiceResult[[]PaymentItemView]
 	WaiterCalls(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[WaiterCallsView]
+	PrepTime(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[PrepTimeView]
 	SalesByItem(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range, topN int) httpx.ServiceResult[ItemSalesView]
 	WaiterCallsBreakdown(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[WaiterCallsBreakdown]
 	SummaryCompare(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[SummaryComparison]

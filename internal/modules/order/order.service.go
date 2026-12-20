@@ -39,6 +39,7 @@ type service struct {
 	tokens   TokenResolver
 	tables   TableResolver // optional: resolves a table id → branch for the staff order path; may be nil
 	prefs    PrefsReader   // optional: business preferences (#30 auto-accept + target prep); may be nil
+	status   StatusReader  // optional: business tenancy status (AD2-F1 suspension gate); may be nil
 	currency money.Currency
 	log      *slog.Logger
 }
@@ -60,6 +61,10 @@ func (s *service) WithTables(t TableResolver) *service { s.tables = t; return s 
 // WithPrefs wires the business-preferences reader (#30). Without it, orders never auto-accept and use
 // the default prep target — placement stays correct, just not preference-driven.
 func (s *service) WithPrefs(p PrefsReader) *service { s.prefs = p; return s }
+
+// WithStatus wires the business-status reader (AD2-F1 suspension gate). Without it, placement never
+// blocks on suspension here (fail-open) — the money path still enforces suspension regardless.
+func (s *service) WithStatus(r StatusReader) *service { s.status = r; return s }
 
 // placementPrefs resolves auto-accept + the target prep minutes for a business, with safe defaults
 // when no reader is wired or none are set. A prefs read never fails placement: an error/zero target
@@ -118,6 +123,23 @@ func (s *service) placeInScope(ctx context.Context, scope GuestScope, req PlaceO
 	// turns a bad-input into a 500 server-fault. Return a clean validation code instead.
 	if hasControlChars(req.Note) {
 		return failFields[OrderView](CodeValidation, map[string]string{"note": "must not contain control characters"})
+	}
+
+	// AD2-F1 — a suspended (or deleted) business may not take new orders. This runs before any pricing
+	// or DB write so a suspended tenant is stopped at the door, on BOTH the guest path (PlaceOrder) and
+	// the staff path (PlaceStaffOrder), which share this pipeline. The guest path is unauthenticated, so
+	// the money-route suspension middleware (which reads a principal) can't gate it — we resolve the
+	// status from scope.BusinessID instead, mirroring the PrefsReader seam.
+	//
+	// Deliberate fail-OPEN (unlike the money gate, which fails CLOSED): if no status reader is wired, or
+	// the read errors, we do NOT block. Rationale — a transient status-read blip must never take down
+	// ALL guest ordering for healthy businesses; suspension is still enforced on the money path (where a
+	// stale/unreadable status fails closed), so a missed block here only delays enforcement by a request
+	// or two and never moves money. Only a successful read of a non-"active" status blocks placement.
+	if s.status != nil {
+		if st, err := s.status.ActiveStatus(ctx, scope.BusinessID); err == nil && st != "active" {
+			return fail[OrderView](codes.BusinessSuspended)
+		}
 	}
 
 	branch := scope.BranchID

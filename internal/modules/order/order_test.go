@@ -3,6 +3,7 @@ package order
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
 	"testing"
 	"time"
@@ -473,6 +474,23 @@ func (p fakePrefs) OrderPrefs(_ context.Context, _ uuid.UUID) (bool, int) {
 	return p.autoAccept, p.prepTarget
 }
 
+// fakeStatus scripts the business-status seam (AD2-F1 suspension gate) for placement tests. An empty
+// status defaults to "active" so wiring it never accidentally blocks; err forces the fail-open path.
+type fakeStatus struct {
+	status string
+	err    error
+}
+
+func (s fakeStatus) ActiveStatus(_ context.Context, _ uuid.UUID) (string, error) {
+	if s.status == "" && s.err == nil {
+		return "active", nil
+	}
+	return s.status, s.err
+}
+
+// errStatusProbe stands in for a status-read failure in the fail-open placement test.
+var errStatusProbe = errors.New("status probe failed")
+
 // fakeTables is a scripted TableResolver: tableID → branch, within the business it was built for.
 type fakeTables struct {
 	biz    uuid.UUID
@@ -551,6 +569,75 @@ func TestPlaceOrder_NoAutoAccept_StaysIncoming(t *testing.T) {
 		if o.PrepTargetMinutes != defaultPrepTargetMinutes {
 			t.Fatalf("prep target = %d, want default %d", o.PrepTargetMinutes, defaultPrepTargetMinutes)
 		}
+	}
+}
+
+// AD2-F1 — a suspended business can't take new orders. The check sits at the top of placeInScope, so
+// it gates BOTH the guest path (here) and the staff path (TestPlaceStaffOrder_SuspendedBusiness).
+func TestPlaceOrder_SuspendedBusiness_IsBlockedWithNoOrderRow(t *testing.T) {
+	svc, repo, _, itemID := build(t)
+	svc.WithStatus(fakeStatus{status: "suspended"})
+
+	res := svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}})
+	assertFail(t, res, codes.BusinessSuspended)
+	if len(repo.orders) != 0 {
+		t.Fatalf("suspended business wrote %d order rows, want 0", len(repo.orders))
+	}
+	if len(repo.tickets) != 0 {
+		t.Fatalf("suspended business wrote %d ticket rows, want 0", len(repo.tickets))
+	}
+}
+
+func TestPlaceOrder_ActiveBusiness_StillPlaces(t *testing.T) {
+	svc, repo, _, itemID := build(t)
+	svc.WithStatus(fakeStatus{status: "active"})
+
+	res := svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}})
+	if !res.IsOk() {
+		t.Fatalf("active business placement failed: %s", res.Failure().Code.Identity)
+	}
+	if len(repo.orders) != 1 {
+		t.Fatalf("expected one order row, got %d", len(repo.orders))
+	}
+}
+
+// Fail-OPEN: a nil status reader (unwired) must never block placement — suspension is still enforced
+// on the money path, so a missed block here only delays enforcement, it never moves money.
+func TestPlaceOrder_NilStatusReader_StillPlaces(t *testing.T) {
+	svc, repo, _, itemID := build(t) // build() wires no StatusReader
+	res := svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}})
+	if !res.IsOk() {
+		t.Fatalf("placement with no status reader failed: %s", res.Failure().Code.Identity)
+	}
+	if len(repo.orders) != 1 {
+		t.Fatalf("expected one order row, got %d", len(repo.orders))
+	}
+}
+
+// Fail-OPEN on a read error: a status-read blip must not take down healthy guest ordering.
+func TestPlaceOrder_StatusReadError_FailsOpenAndPlaces(t *testing.T) {
+	svc, repo, _, itemID := build(t)
+	svc.WithStatus(fakeStatus{err: errStatusProbe})
+
+	res := svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}})
+	if !res.IsOk() {
+		t.Fatalf("placement on a status-read error should fail open, got: %s", res.Failure().Code.Identity)
+	}
+	if len(repo.orders) != 1 {
+		t.Fatalf("expected one order row, got %d", len(repo.orders))
+	}
+}
+
+func TestPlaceStaffOrder_SuspendedBusiness_IsBlocked(t *testing.T) {
+	svc, repo, scope, itemID := build(t)
+	svc.WithTables(fakeTables{biz: scope.BusinessID, byID: map[uuid.UUID]uuid.UUID{scope.TableID: scope.BranchID}})
+	svc.WithStatus(fakeStatus{status: "suspended"})
+
+	res := svc.PlaceStaffOrder(context.Background(), scope.BusinessID, scope.BranchID, scope.TableID,
+		PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}})
+	assertFail(t, res, codes.BusinessSuspended)
+	if len(repo.orders) != 0 {
+		t.Fatalf("suspended business wrote %d order rows on the staff path, want 0", len(repo.orders))
 	}
 }
 

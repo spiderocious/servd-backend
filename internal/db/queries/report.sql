@@ -99,6 +99,20 @@ WHERE business_id = sqlc.arg(business_id)
   AND (sqlc.narg(branch_id)::uuid IS NULL OR branch_id = sqlc.narg(branch_id))
   AND created_at >= sqlc.arg(from_ts) AND created_at < sqlc.arg(to_ts);
 
+-- name: ReportPrepTime :one
+-- Kitchen prep-time metrics (honest "average prep time"). A ticket's prep time is ready_at -
+-- started_at (seconds), counted only for tickets that reached 'ready' with both timestamps set.
+-- Windowed on new_at (when the ticket landed in the kitchen), matching how orders window on
+-- placed_at. ready_tickets is the sample size behind the average; avg is 0 when there is none.
+SELECT
+    count(*) FILTER (WHERE status = 'ready' AND ready_at IS NOT NULL AND started_at IS NOT NULL) AS ready_tickets,
+    coalesce(avg(EXTRACT(EPOCH FROM (ready_at - started_at)))
+             FILTER (WHERE ready_at IS NOT NULL AND started_at IS NOT NULL), 0)::float8          AS avg_prep_seconds
+FROM tickets
+WHERE business_id = sqlc.arg(business_id)
+  AND (sqlc.narg(branch_id)::uuid IS NULL OR branch_id = sqlc.narg(branch_id))
+  AND new_at >= sqlc.arg(from_ts) AND new_at < sqlc.arg(to_ts);
+
 -- name: ReportSalesByItem :many
 -- Per-item sales breakdown (FLAG-21: top/lowest-selling items). Groups paid orders' lines by the
 -- item, using the name SNAPSHOT (so a renamed/deleted item still reads correctly). qty is units

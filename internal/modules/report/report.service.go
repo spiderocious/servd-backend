@@ -132,6 +132,19 @@ func (s *service) WaiterCalls(ctx context.Context, businessID uuid.UUID, branchI
 	return httpx.Ok(toWaiterCalls(row, rng), CodeWaiterCalls)
 }
 
+// PrepTime is the honest average kitchen prep time over the window (seconds from started_at to
+// ready_at), with the ready-ticket sample size the average was computed from.
+func (s *service) PrepTime(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[PrepTimeView] {
+	if !rng.valid() {
+		return badRange[PrepTimeView]()
+	}
+	row, err := s.repo.PrepTime(ctx, businessID, branchID, rng)
+	if err != nil {
+		return persist[PrepTimeView]("prep time", err)
+	}
+	return httpx.Ok(toPrepTime(row, rng), CodePrepTime)
+}
+
 // SalesByItem is the per-item sales breakdown (FLAG-21). The repo returns items best-selling first;
 // topN (when > 0) caps the returned list, and Top/Lowest convenience pointers come from the full
 // result's head and tail so the UI's "best/lowest selling" tiles bind without re-sorting.
