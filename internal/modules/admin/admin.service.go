@@ -52,6 +52,18 @@ func failDiag[T any](c codes.Code, diag string) httpx.ServiceResult[T] {
 	return httpx.Err[T](httpx.NewFailure(c).WithDiagnostic(diag))
 }
 
+// failMoney turns an error from the money-ops seam (Refund / RetryPayout) into the right failure
+// (MO-F1). The money domain carries its failing code with codes.NewError, so a business-rule
+// rejection — refund-too-much, payout-not-found, wrong-state — is relayed with its OWN code and
+// 4xx status. Only a genuinely uncoded error (a raw infra fault) or a server-fault code falls back
+// to CodePersist (500), so a correctly-refused money action no longer masquerades as a server error.
+func failMoney[T any](op string, err error) httpx.ServiceResult[T] {
+	if c, ok := codes.AsError(err); ok && !c.ServerFaulting() {
+		return httpx.Err[T](httpx.NewFailure(c).WithDiagnostic(op + ": " + err.Error()))
+	}
+	return failDiag[T](CodePersist, op+": "+err.Error())
+}
+
 // --- auth ---
 
 // RequestOTP issues a login code to an email IF it belongs to an active operator. The response is
@@ -311,7 +323,7 @@ func (s *service) IssueRefund(ctx context.Context, p Principal, req AdminRefundR
 	}
 	amt := money.New(req.AmountMinor, cur) // 0 = full refund; the payment service interprets zero
 	if err := s.money.Refund(ctx, bizID, payID, amt, req.Reason); err != nil {
-		return failDiag[struct{}](CodePersist, "refund: "+err.Error())
+		return failMoney[struct{}]("refund", err)
 	}
 	action := audit.ActionRefundIssued
 	if req.AmountMinor > 0 {
@@ -334,7 +346,7 @@ func (s *service) RetryPayout(ctx context.Context, p Principal, req AdminPayoutR
 		return fail[struct{}](CodeValidation)
 	}
 	if err := s.money.RetryPayout(ctx, bizID, payoutID); err != nil {
-		return failDiag[struct{}](CodePersist, "retry payout: "+err.Error())
+		return failMoney[struct{}]("retry payout", err)
 	}
 	s.writeAudit(ctx, bizID.String(), p.AdminID, p.Role, audit.ActionPayoutRetried, map[string]any{"payoutId": payoutID.String()})
 	return httpx.Ok(struct{}{}, CodePayoutRetried)

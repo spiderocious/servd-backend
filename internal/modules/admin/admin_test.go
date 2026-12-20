@@ -5,12 +5,14 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"testing"
 	"time"
 
 	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/audit"
 	"servd/backend/internal/platform/auth"
+	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/money"
 
@@ -202,13 +204,26 @@ func (f *fakeFlags) SetGlobal(_ context.Context, key string, value any, _ *uuid.
 	return nil
 }
 
-type fakeMoney struct{ refunds, retries int }
+type fakeMoney struct {
+	refunds, retries int
+	refundErr        error // if set, Refund returns it (and does not count)
+	retryErr         error // if set, RetryPayout returns it (and does not count)
+}
 
 func (m *fakeMoney) Refund(_ context.Context, _, _ uuid.UUID, _ money.Money, _ string) error {
+	if m.refundErr != nil {
+		return m.refundErr
+	}
 	m.refunds++
 	return nil
 }
-func (m *fakeMoney) RetryPayout(_ context.Context, _, _ uuid.UUID) error { m.retries++; return nil }
+func (m *fakeMoney) RetryPayout(_ context.Context, _, _ uuid.UUID) error {
+	if m.retryErr != nil {
+		return m.retryErr
+	}
+	m.retries++
+	return nil
+}
 
 type fakeAudit struct{ events []audit.Event }
 
@@ -479,6 +494,62 @@ func TestRetryPayout_DelegatesAndAudits(t *testing.T) {
 	}
 	if k.money.retries != 1 {
 		t.Fatalf("retry not delegated")
+	}
+}
+
+// MO-F1: a business-rule rejection from the money seam (carried via codes.NewError) must be relayed
+// with its OWN code + 4xx status, not flattened to CodePersist/500. A refund-too-much (SV-PAY-ERR-0022,
+// 409 conflict) is the canonical case.
+func TestIssueRefund_BusinessRuleRejection_Relays4xxNot500(t *testing.T) {
+	k := newKit()
+	a := seedAdmin(k, auth.AdminRoleFinanceOps)
+	refundTooMuch := codes.New("SV-TEST-ERR-9022", "test.refund_too_much", codes.SevConflict, http.StatusConflict)
+	k.money.refundErr = codes.NewError(refundTooMuch, "refund exceeds remaining")
+	r := k.svc.IssueRefund(context.Background(), superPrincipal(a), AdminRefundReq{
+		BusinessID: uuid.NewString(), PaymentID: uuid.NewString(), AmountMinor: 999999, Reason: "oops",
+	})
+	if r.IsOk() {
+		t.Fatalf("expected failure")
+	}
+	if got := r.Failure().Code.Identity; got != refundTooMuch.Identity {
+		t.Fatalf("want relayed business-rule code %s, got %s (MO-F1: must not be CodePersist)", refundTooMuch.Identity, got)
+	}
+	if got := r.Failure().Code.HTTPStatus; got != http.StatusConflict {
+		t.Fatalf("want 409 from the relayed code, got %d", got)
+	}
+	if hasAction(k.audit.events, audit.ActionRefundIssued) {
+		t.Fatalf("a rejected refund must not write a refund_issued audit event")
+	}
+}
+
+// MO-F1: a raw, uncoded error from the money seam (a genuine infra fault) still maps to CodePersist/500.
+func TestIssueRefund_RawError_FallsBackTo500(t *testing.T) {
+	k := newKit()
+	a := seedAdmin(k, auth.AdminRoleFinanceOps)
+	k.money.refundErr = errors.New("db connection reset")
+	r := k.svc.IssueRefund(context.Background(), superPrincipal(a), AdminRefundReq{
+		BusinessID: uuid.NewString(), PaymentID: uuid.NewString(), AmountMinor: 0, Reason: "x",
+	})
+	if r.IsOk() || code(r) != CodePersist.Identity {
+		t.Fatalf("want CodePersist fallback for a raw infra error, got ok=%v code=%v", r.IsOk(), code(r))
+	}
+	if r.Failure().Code.HTTPStatus != http.StatusInternalServerError {
+		t.Fatalf("raw infra error must stay a 500, got %d", r.Failure().Code.HTTPStatus)
+	}
+}
+
+// MO-F1: a server-fault code carried from the money seam is NOT relayed as-is to the client — it still
+// maps to CodePersist (a deeper 500 shouldn't leak another module's internal fault identity).
+func TestRetryPayout_ServerFaultCode_FallsBackTo500(t *testing.T) {
+	k := newKit()
+	a := seedAdmin(k, auth.AdminRoleFinanceOps)
+	deepFault := codes.New("SV-TEST-ERR-9500", "test.deep_fault", codes.SevServerFault, http.StatusInternalServerError)
+	k.money.retryErr = codes.NewError(deepFault, "ledger write failed")
+	r := k.svc.RetryPayout(context.Background(), superPrincipal(a), AdminPayoutRetryReq{
+		BusinessID: uuid.NewString(), PayoutID: uuid.NewString(),
+	})
+	if r.IsOk() || code(r) != CodePersist.Identity {
+		t.Fatalf("want CodePersist for a relayed server-fault, got ok=%v code=%v", r.IsOk(), code(r))
 	}
 }
 

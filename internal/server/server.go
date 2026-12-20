@@ -1108,10 +1108,14 @@ type adminMoneyOps struct {
 }
 
 func (m adminMoneyOps) Refund(ctx context.Context, businessID, paymentID uuid.UUID, amount money.Money, reason string) error {
+	// AdminRefund already carries its failing code via codes.NewError, so the admin caller can relay
+	// a business-rule rejection as a 4xx (MO-F1). Pass it straight through.
 	return m.payment.AdminRefund(ctx, businessID, paymentID, amount.Amount())
 }
 
 func (m adminMoneyOps) RetryPayout(ctx context.Context, businessID, payoutID uuid.UUID) error {
+	// RequeuePayout carries a business-rule rejection's code via codes.NewError (MO-F1), so admin can
+	// relay a 4xx; a raw infra error stays uncoded and maps to admin's generic 500. Pass it through.
 	return m.payout.RequeuePayout(ctx, businessID, payoutID)
 }
 

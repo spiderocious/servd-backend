@@ -273,10 +273,13 @@ func (s *service) RequeuePayout(ctx context.Context, businessID, id uuid.UUID) e
 		return err
 	}
 	if !ok {
+		// Business-rule rejections carry their code across this plain-error seam (MO-F1) so the admin
+		// caller relays a 4xx (not-found → 404, wrong-state → 409) rather than a blanket 500. A raw
+		// repo error above stays uncoded and surfaces as the caller's generic server fault.
 		if _, found, gerr := s.repo.GetPayout(ctx, businessID, id); gerr == nil && !found {
-			return errPayoutNotFound
+			return codes.NewError(CodePayoutNotFound, errPayoutNotFound.Error())
 		}
-		return errPayoutNotRequeable
+		return codes.NewError(CodeNotApprovable, errPayoutNotRequeable.Error())
 	}
 	_ = s.repo.Tx(ctx, func(tr TxRepository) error {
 		bid := businessID

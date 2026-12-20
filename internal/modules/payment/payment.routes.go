@@ -2,10 +2,10 @@ package payment
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
+	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
 
@@ -73,8 +73,9 @@ func (m *Module) Init(ctx context.Context) error { return messages.MustHave(requ
 
 // AdminRefund is the admin money-ops seam (RFC §7d.iii): it runs the SAME ledger-safe Refund path
 // the staff controller uses, so an admin-issued refund posts the same balanced journal and emits
-// the same events. amountMinor == 0 means a full refund. Returns a plain error (code identity +
-// diagnostic) because the caller is the admin module, not an HTTP controller.
+// the same events. amountMinor == 0 means a full refund. It carries the failing code across this
+// plain-error seam with codes.NewError, so the admin caller can relay a business-rule rejection
+// (e.g. refund-too-much → 409) as a 4xx instead of flattening every failure to a 500 (MO-F1).
 func (m *Module) AdminRefund(ctx context.Context, businessID, paymentID uuid.UUID, amountMinor int64) error {
 	req := RefundReq{PaymentID: paymentID.String()}
 	if amountMinor > 0 {
@@ -85,11 +86,7 @@ func (m *Module) AdminRefund(ctx context.Context, businessID, paymentID uuid.UUI
 		return nil
 	}
 	f := res.Failure()
-	msg := f.Code.Identity
-	if f.Diagnostic != "" {
-		msg += ": " + f.Diagnostic
-	}
-	return errors.New(msg)
+	return codes.NewError(f.Code, f.Diagnostic)
 }
 
 // ReconcilePending is the worker's poll-first settle pass (RFC §6 poll-first): verify pending

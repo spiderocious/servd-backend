@@ -8,6 +8,7 @@
 package codes
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -43,6 +44,47 @@ type Code struct {
 
 // OK reports whether this code is a success code.
 func (c Code) OK() bool { return c.Severity == SevOK }
+
+// ServerFaulting reports whether this code is a server-side fault (5xx band). A caller that relays
+// a code from a deeper layer uses this to tell a client-facing business-rule rejection (relay the
+// real code) apart from an internal failure (relay a generic 500), without hard-coding status.
+func (c Code) ServerFaulting() bool { return c.Severity == SevServerFault || c.Severity == SevUpstream }
+
+// Error carries a registered Code across a seam that is typed as a plain `error` — e.g. a domain
+// service exposed to another module as `func(...) error`. The deeper layer wraps its failing Code
+// with NewError; the caller recovers it with AsError and can relay the real code (so a business-rule
+// rejection stays a 4xx) instead of flattening every failure to a generic 500. Implements error.
+type Error struct {
+	Code       Code
+	Diagnostic string
+}
+
+func (e *Error) Error() string {
+	if e.Diagnostic != "" {
+		return e.Code.Identity + ": " + e.Diagnostic
+	}
+	return e.Code.Identity
+}
+
+// NewError wraps a Code (and optional diagnostic) as an error for a plain-error seam. Returns nil
+// for a success code, so `return NewError(res.SuccessCode(), "")` on an OK path is a no-op error.
+func NewError(c Code, diag string) error {
+	if c.OK() {
+		return nil
+	}
+	return &Error{Code: c, Diagnostic: diag}
+}
+
+// AsError recovers the Code carried by an error produced with NewError, anywhere in its wrap chain.
+// ok is false for a nil error or one that carries no Code (a raw infra error), so the caller falls
+// back to its own generic fault code.
+func AsError(err error) (Code, bool) {
+	var e *Error
+	if err != nil && errors.As(err, &e) {
+		return e.Code, true
+	}
+	return Code{}, false
+}
 
 var (
 	mu       sync.RWMutex
