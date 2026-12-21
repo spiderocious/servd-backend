@@ -81,10 +81,6 @@ start = "/app/worker"
 # the worker's logs and the dashboard report role=worker.
 PROCESS_ROLE = "worker"
 
-[services.servd-worker.scale]
-# Exactly one. The worker is a singleton by design — see the note above.
-replicas = 1
-
 [services.servd-worker.resources]
 # Smaller than the api: no request fan-in, just the outbox drain + a few tickers. Same disk floor.
 cpu = 0.2
