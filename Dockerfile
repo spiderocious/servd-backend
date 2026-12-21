@@ -62,10 +62,18 @@ COPY --from=build --chown=servd:servd /out/api /app/api
 COPY --from=build --chown=servd:servd /out/migrate /app/migrate
 COPY --from=build --chown=servd:servd /out/worker /app/worker
 
+# Role-based entrypoint. Brimble's `deploy.start` from brimble.toml is NOT reliable for the worker
+# service (its config-apply fails with "Autoscaling group already exists", so the start override never
+# lands and the "worker" ran /app/api silently — AI-Snap jobs sat in `extracting` forever). The image
+# itself therefore picks the binary from PROCESS_ROLE: `worker` runs /app/worker, anything else (the
+# api service sets nothing / "api") runs /app/api. exec so tini's child is the real process (SIGTERM).
+RUN printf '#!/bin/sh\nif [ "$PROCESS_ROLE" = "worker" ]; then exec /app/worker; fi\nexec /app/api\n' > /app/entrypoint.sh \
+    && chmod 0755 /app/entrypoint.sh && chown servd:servd /app/entrypoint.sh
+
 # Document the default port; Brimble assigns $PORT at runtime and the app reads it.
 ENV PORT=8080
 EXPOSE 8080
 
 # Non-root. No DB is ever started here. tini reaps and forwards signals to the API.
 USER servd:servd
-ENTRYPOINT ["/sbin/tini", "--", "/app/api"]
+ENTRYPOINT ["/sbin/tini", "--", "/app/entrypoint.sh"]
