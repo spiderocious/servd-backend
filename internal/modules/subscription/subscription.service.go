@@ -330,10 +330,37 @@ func (s *service) GetInvoice(ctx context.Context, businessID, id uuid.UUID) http
 
 // ============================ feature gate (Service seam) ============================
 
+// trialEntitlementPlan is the plan whose features/limits an active trial is entitled to.
+//
+// TEMPORARY product decision (note-2 #41): a trial gets FULL access — everything the top plan has —
+// so onboarding features (AI-Snap, …) work for brand-new businesses. This resolves ENTITLEMENTS only:
+// the subscription row stays on Starter, so the renewal worker still bills the Starter price when
+// the trial ends (moving the trial onto Pro would have charged the Pro price). The long-term fix is
+// a permission-based system where a trial is a plan with expiring permissions (#41).
+const trialEntitlementPlan = "business"
+
+// entitlementPlan resolves the plan the feature gate/limits should read: the top plan during an
+// active trial, otherwise the subscription's own plan. found=false ⇒ un-entitled.
+func (s *service) entitlementPlan(ctx context.Context, businessID uuid.UUID) (db.Plan, bool, error) {
+	sub, plan, found, err := s.load(ctx, businessID)
+	if err != nil || !found {
+		return db.Plan{}, false, err
+	}
+	trialActive := sub.Status == StatusTrialing && (sub.TrialEndsAt == nil || s.now().Before(*sub.TrialEndsAt))
+	if trialActive {
+		if top, ok, err := s.repo.GetPlanByCode(ctx, trialEntitlementPlan); err != nil {
+			return db.Plan{}, false, err
+		} else if ok {
+			return top, true, nil
+		}
+	}
+	return plan, true, nil
+}
+
 // FeatureEnabled reports whether the business's plan includes a feature. A business with no
 // subscription (shouldn't happen post-signup) is treated as un-entitled, not an error.
 func (s *service) FeatureEnabled(ctx context.Context, businessID uuid.UUID, feature string) (bool, error) {
-	_, plan, found, err := s.load(ctx, businessID)
+	plan, found, err := s.entitlementPlan(ctx, businessID)
 	if err != nil || !found {
 		return false, err
 	}
@@ -342,7 +369,7 @@ func (s *service) FeatureEnabled(ctx context.Context, businessID uuid.UUID, feat
 
 // LimitFor returns the plan limit for a key; -1 means unlimited. A missing key returns 0 (deny).
 func (s *service) LimitFor(ctx context.Context, businessID uuid.UUID, key string) (int64, error) {
-	_, plan, found, err := s.load(ctx, businessID)
+	plan, found, err := s.entitlementPlan(ctx, businessID)
 	if err != nil || !found {
 		return 0, err
 	}

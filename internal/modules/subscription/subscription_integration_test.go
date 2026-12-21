@@ -291,9 +291,9 @@ func TestIntegration_ChangePlan_PersistsAndGates(t *testing.T) {
 	if err := svc.EnsureTrialing(ctx, biz); err != nil {
 		t.Fatalf("ensure trialing: %v", err)
 	}
-	// starter has no ai_snap; upgrade to pro while trialing (no card needed yet) and re-check the gate.
-	if on, _ := svc.FeatureEnabled(ctx, biz, "ai_snap"); on {
-		t.Fatal("starter should not have ai_snap")
+	// A trialing business gets full access (note-2 #41) even though its plan row is Starter.
+	if on, _ := svc.FeatureEnabled(ctx, biz, "ai_snap"); !on {
+		t.Fatal("an active trial must have ai_snap")
 	}
 	res := svc.ChangePlan(ctx, biz, ChangePlanReq{PlanCode: "pro", Cycle: CycleAnnual})
 	if !res.IsOk() {

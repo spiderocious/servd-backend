@@ -40,9 +40,13 @@ func newFakeRepo() *fakeRepo {
 		Prices:   `{"monthly":1500000,"quarterly":4050000,"annual":15000000}`,
 		Limits:   `{"staff":15,"kitchens":3}`,
 		Features: `{"ai_snap":true,"csv_export":true}`, Active: true}
+	business := db.Plan{ID: uuid.New(), Code: "business", Name: "Business", Currency: "NGN",
+		Prices:   `{"monthly":4000000,"quarterly":10800000,"annual":40000000}`,
+		Limits:   `{"staff":-1,"kitchens":-1}`,
+		Features: `{"ai_snap":true,"csv_export":true}`, Active: true}
 	return &fakeRepo{
-		plans:     map[string]db.Plan{"starter": starter, "pro": pro},
-		plansByID: map[uuid.UUID]db.Plan{starter.ID: starter, pro.ID: pro},
+		plans:     map[string]db.Plan{"starter": starter, "pro": pro, "business": business},
+		plansByID: map[uuid.UUID]db.Plan{starter.ID: starter, pro.ID: pro, business.ID: business},
 		subs:      map[uuid.UUID]db.Subscription{},
 	}
 }
@@ -450,6 +454,43 @@ func TestFeatureGate(t *testing.T) {
 	// a business with no subscription is un-entitled, not an error
 	if on, err := svc.FeatureEnabled(ctx, uuid.New(), "ai_snap"); err != nil || on {
 		t.Fatalf("no-sub feature gate: on=%v err=%v", on, err)
+	}
+}
+
+// A trial gets full access (top-plan entitlements) but stays on Starter for BILLING; once the trial
+// window passes, or the sub is no longer trialing, the Starter gate applies again.
+func TestFeatureGate_TrialGetsFullAccess(t *testing.T) {
+	ctx := context.Background()
+	biz := uuid.New()
+	f := newFakeRepo()
+	svc := newSvc(f)
+	f.seed(biz, "starter", StatusTrialing, CycleMonthly, false)
+	end := svc.now().Add(24 * time.Hour)
+	sub := f.subs[biz]
+	sub.TrialEndsAt = &end
+	f.subs[biz] = sub
+
+	if on, _ := svc.FeatureEnabled(ctx, biz, "ai_snap"); !on {
+		t.Fatal("active trial must have ai_snap")
+	}
+	if lim, _ := svc.LimitFor(ctx, biz, "staff"); lim != -1 {
+		t.Fatalf("active trial staff limit = %d, want -1 (unlimited)", lim)
+	}
+	if f.subs[biz].PlanID != f.plans["starter"].ID {
+		t.Fatal("trial must remain on the starter plan for billing")
+	}
+
+	past := svc.now().Add(-time.Hour)
+	sub.TrialEndsAt = &past
+	f.subs[biz] = sub
+	if on, _ := svc.FeatureEnabled(ctx, biz, "ai_snap"); on {
+		t.Fatal("an elapsed trial must fall back to starter entitlements")
+	}
+	sub.TrialEndsAt = &end
+	sub.Status = StatusActive
+	f.subs[biz] = sub
+	if on, _ := svc.FeatureEnabled(ctx, biz, "ai_snap"); on {
+		t.Fatal("a non-trialing starter must not have ai_snap")
 	}
 }
 
