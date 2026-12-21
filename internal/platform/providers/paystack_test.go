@@ -138,44 +138,34 @@ func TestPaystack_ClientError_NotRetriedAsSuccess(t *testing.T) {
 	}
 }
 
-func TestPaystack_ListBanks_FollowsCursorAndFilters(t *testing.T) {
-	var calls []string
+func TestPaystack_ListBanks_OneRequestAndFilters(t *testing.T) {
+	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls = append(calls, r.URL.RequestURI())
-		if r.URL.Path != "/bank" || r.URL.Query().Get("currency") != "NGN" || r.URL.Query().Get("use_cursor") != "true" {
+		calls++
+		if r.URL.Path != "/bank" || r.URL.Query().Get("currency") != "NGN" || r.URL.Query().Get("use_cursor") != "" {
 			t.Errorf("unexpected request %s", r.URL.RequestURI())
 		}
 		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Query().Get("next") {
-		case "":
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": true, "meta": map[string]any{"next": "CURSOR2"}, "data": []map[string]any{
-				{"name": "Access Bank", "code": "044", "active": true, "type": "nuban", "supports_transfer": true},
-				{"name": "Access Bank (dup)", "code": "044", "active": true, "type": "nuban"},
-				{"name": "Closed Bank", "code": "999", "active": false, "type": "nuban"},
-				{"name": "Gone Bank", "code": "998", "active": true, "is_deleted": true, "type": "nuban"},
-			}})
-		case "CURSOR2":
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": true, "meta": map[string]any{"next": "CURSOR3"}, "data": []map[string]any{
-				{"name": "A Wallet", "code": "997", "active": true, "type": "mobile_money"},
-				{"name": "No Transfer MFB", "code": "996", "active": true, "type": "nuban", "supports_transfer": false},
-				{"name": "GTBank", "code": "058", "active": true, "type": "nuban"},
-			}})
-		default: // last page: meta.next is null
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": true, "meta": map[string]any{"next": nil}, "data": []map[string]any{
-				{"name": "Zenith Bank", "code": "057", "active": true, "type": "nuban"},
-			}})
-		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": true, "data": []map[string]any{
+			{"name": "Access Bank", "code": "044", "active": true, "type": "nuban", "supports_transfer": true},
+			{"name": "Access Bank (dup)", "code": "044", "active": true, "type": "nuban"},
+			{"name": "Closed Bank", "code": "999", "active": false, "type": "nuban"},
+			{"name": "Gone Bank", "code": "998", "active": true, "is_deleted": true, "type": "nuban"},
+			{"name": "A Wallet", "code": "997", "active": true, "type": "mobile_money"},
+			{"name": "No Transfer MFB", "code": "996", "active": true, "type": "nuban", "supports_transfer": false},
+			{"name": "GTBank", "code": "058", "active": true, "type": "nuban"},
+		}})
 	}))
 	defer srv.Close()
 	got, err := newTestPaystack(t, srv.URL).ListBanks(context.Background(), "NGN")
 	if err != nil {
 		t.Fatalf("ListBanks: %v", err)
 	}
-	if len(calls) != 3 {
-		t.Fatalf("want 3 page requests (follow next until null), got %d: %v", len(calls), calls)
+	if calls != 1 {
+		t.Fatalf("the whole list comes in ONE request, got %d", calls)
 	}
-	if len(got) != 3 || got[0].Code != "044" || got[1].Code != "058" || got[2].Code != "057" {
-		t.Fatalf("want [044 058 057] after filtering, got %+v", got)
+	if len(got) != 2 || got[0].Code != "044" || got[1].Code != "058" {
+		t.Fatalf("want [044 058] after filtering, got %+v", got)
 	}
 }
 

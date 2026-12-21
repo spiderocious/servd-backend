@@ -223,59 +223,41 @@ func (p *paystack) ResolveAccount(ctx context.Context, q AccountQuery) (AccountN
 	return AccountName{AccountName: out.Data.AccountName, Resolved: out.Data.AccountName != ""}, nil
 }
 
-// ListBanks reads Paystack's NGN bank list (GET /bank) using its cursor pagination (`use_cursor=true`,
-// follow `meta.next` until it's empty) so the whole list is fetched however many pages it spans. Only
-// active, non-deleted NUBAN banks that support transfers are returned (mobile-money / non-bank
-// institutions can't take a payout), de-duplicated by code. (Without `use_cursor` Paystack ignores
-// page/perPage and dumps everything in one response — cursor mode is the documented, deterministic path.)
+// ListBanks reads Paystack's NGN bank list with ONE request (GET /bank?currency=NGN): without cursor
+// mode Paystack returns the whole list at once (~300 banks), so there is nothing to page through. The
+// caller (payout.ProviderBanks) caches the result for 24h, so this runs about once a day. Only active,
+// non-deleted NUBAN banks that support transfers are kept (mobile-money / non-bank institutions can't
+// take a payout), de-duplicated by code.
 func (p *paystack) ListBanks(ctx context.Context, currency string) ([]Bank, error) {
-	const (
-		perPage  = 100
-		maxPages = 30 // hard stop: ~3000 banks is far beyond reality; guards a cursor that never ends
-	)
+	var res struct {
+		Status bool `json:"status"`
+		Data   []struct {
+			Name      string `json:"name"`
+			Code      string `json:"code"`
+			Active    bool   `json:"active"`
+			IsDeleted bool   `json:"is_deleted"`
+			Type      string `json:"type"`
+			// SupportsTransfer is a pointer so an absent field (older API shapes) isn't read as false.
+			SupportsTransfer *bool `json:"supports_transfer"`
+		} `json:"data"`
+	}
+	if err := p.http.do(ctx, "GET", "/bank?currency="+url.QueryEscape(currency), nil, &res); err != nil {
+		return nil, err
+	}
 	seen := map[string]bool{}
 	var out []Bank
-	next := ""
-	for page := 0; page < maxPages; page++ {
-		var res struct {
-			Status bool `json:"status"`
-			Data   []struct {
-				Name      string `json:"name"`
-				Code      string `json:"code"`
-				Active    bool   `json:"active"`
-				IsDeleted bool   `json:"is_deleted"`
-				Type      string `json:"type"`
-				// SupportsTransfer is a pointer so an absent field (older API shapes) isn't read as false.
-				SupportsTransfer *bool `json:"supports_transfer"`
-			} `json:"data"`
-			Meta struct {
-				Next *string `json:"next"`
-			} `json:"meta"`
+	for _, b := range res.Data {
+		if !b.Active || b.IsDeleted || b.Code == "" || b.Name == "" || seen[b.Code] {
+			continue
 		}
-		path := fmt.Sprintf("/bank?currency=%s&use_cursor=true&perPage=%d", currency, perPage)
-		if next != "" {
-			path += "&next=" + url.QueryEscape(next)
+		if b.Type != "" && b.Type != "nuban" {
+			continue
 		}
-		if err := p.http.do(ctx, "GET", path, nil, &res); err != nil {
-			return nil, err
+		if b.SupportsTransfer != nil && !*b.SupportsTransfer {
+			continue // can't receive a payout
 		}
-		for _, b := range res.Data {
-			if !b.Active || b.IsDeleted || b.Code == "" || b.Name == "" || seen[b.Code] {
-				continue
-			}
-			if b.Type != "" && b.Type != "nuban" {
-				continue
-			}
-			if b.SupportsTransfer != nil && !*b.SupportsTransfer {
-				continue // can't receive a payout
-			}
-			seen[b.Code] = true
-			out = append(out, Bank{Code: b.Code, Name: b.Name})
-		}
-		if res.Meta.Next == nil || *res.Meta.Next == "" || *res.Meta.Next == next {
-			break
-		}
-		next = *res.Meta.Next
+		seen[b.Code] = true
+		out = append(out, Bank{Code: b.Code, Name: b.Name})
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("paystack: empty bank list")
