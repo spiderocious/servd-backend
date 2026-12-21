@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"servd/backend/internal/platform/otpdelivery"
 	"strings"
 	"time"
 
@@ -33,6 +34,7 @@ type service struct {
 	tokens    Tokens
 	otp       Challenge
 	sender    Sender
+	queue     OTPQueue // optional async delivery; nil ⇒ inline via sender
 	providers Providers
 	flags     Flags
 	money     MoneyOps
@@ -86,7 +88,12 @@ func (s *service) RequestOTP(ctx context.Context, req LoginStartReq) httpx.Servi
 		}
 		return failDiag[struct{}](CodePersist, "otp issue: "+err.Error())
 	}
-	if s.sender != nil {
+	if s.queue != nil {
+		// Async: the worker reads the live code back from Redis and sends it (retrying with backoff).
+		if err := s.queue.Enqueue(ctx, otpID(admin.ID), admin.Email, otpdelivery.PurposeAdmin); err != nil && s.log != nil {
+			s.log.Warn("admin otp enqueue failed", "err", err) // best-effort; code is still valid
+		}
+	} else if s.sender != nil {
 		if err := s.sender.SendOTP(ctx, admin.Email, code); err != nil && s.log != nil {
 			s.log.Warn("admin otp send failed", "err", err) // best-effort; code is still valid
 		}

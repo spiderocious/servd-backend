@@ -15,7 +15,7 @@ const enqueueOutbox = `-- name: EnqueueOutbox :one
 
 INSERT INTO outbox_events (kind, business_id, branch_id, payload, trace_id)
 VALUES ($1, $2, $3, $4::jsonb, $5)
-RETURNING id, event_id, kind, business_id, branch_id, payload, trace_id, created_at, published_at, attempts, last_error
+RETURNING id, event_id, kind, business_id, branch_id, payload, trace_id, created_at, published_at, attempts, last_error, next_attempt_at
 `
 
 type EnqueueOutboxParams struct {
@@ -48,13 +48,14 @@ func (q *Queries) EnqueueOutbox(ctx context.Context, arg EnqueueOutboxParams) (O
 		&i.PublishedAt,
 		&i.Attempts,
 		&i.LastError,
+		&i.NextAttemptAt,
 	)
 	return i, err
 }
 
 const fetchPendingOutbox = `-- name: FetchPendingOutbox :many
-SELECT id, event_id, kind, business_id, branch_id, payload, trace_id, created_at, published_at, attempts, last_error FROM outbox_events
-WHERE published_at IS NULL
+SELECT id, event_id, kind, business_id, branch_id, payload, trace_id, created_at, published_at, attempts, last_error, next_attempt_at FROM outbox_events
+WHERE published_at IS NULL AND next_attempt_at <= now()
 ORDER BY created_at ASC
 LIMIT $1
 `
@@ -80,6 +81,7 @@ func (q *Queries) FetchPendingOutbox(ctx context.Context, limit int32) ([]Outbox
 			&i.PublishedAt,
 			&i.Attempts,
 			&i.LastError,
+			&i.NextAttemptAt,
 		); err != nil {
 			return nil, err
 		}
@@ -193,7 +195,11 @@ func (q *Queries) ListConfigByKey(ctx context.Context, key string) ([]ConfigEntr
 }
 
 const markOutboxFailed = `-- name: MarkOutboxFailed :exec
-UPDATE outbox_events SET attempts = attempts + 1, last_error = $2 WHERE id = $1
+UPDATE outbox_events
+SET attempts = attempts + 1,
+    last_error = $2,
+    next_attempt_at = now() + make_interval(secs => LEAST(60::float8, power(2, attempts)))
+WHERE id = $1
 `
 
 type MarkOutboxFailedParams struct {
@@ -201,6 +207,7 @@ type MarkOutboxFailedParams struct {
 	LastError *string
 }
 
+// Exponential backoff: 1s, 2s, 4s … capped at 60s (attempts is the pre-increment value here).
 func (q *Queries) MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error {
 	_, err := q.db.Exec(ctx, markOutboxFailed, arg.ID, arg.LastError)
 	return err

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"servd/backend/internal/platform/auth"
+	"servd/backend/internal/platform/otpdelivery"
 	"servd/backend/internal/platform/providers"
 )
 
@@ -203,5 +204,45 @@ func TestLoginInitiateThenVerify_UnknownStaysUnknown(t *testing.T) {
 	li := svc.Login(context.Background(), LoginInput{Email: "ghost@shop.com", Code: "111111"})
 	if li.IsOk() || li.Failure().Code.Identity != CodeUserNotFound.Identity {
 		t.Fatalf("unknown account must fail user-not-found even with a valid code, got %+v", li)
+	}
+}
+
+// fakeQueue records async OTP deliveries (and can fail).
+type fakeQueue struct {
+	got []string
+	err error
+}
+
+func (q *fakeQueue) Enqueue(_ context.Context, id, to string, _ otpdelivery.Purpose) error {
+	if q.err != nil {
+		return q.err
+	}
+	q.got = append(q.got, id+"|"+to)
+	return nil
+}
+
+// With a queue configured the request path must ENQUEUE and never call the provider inline.
+func TestRequestOTP_AsyncEnqueuesInsteadOfSending(t *testing.T) {
+	svc, rec := newIntentService(newFakeRepo(), &fakeOTP{code: "111111"})
+	q := &fakeQueue{}
+	WithOTPQueue(q)(svc)
+	r := svc.RequestOTP(context.Background(), OTPRequestInput{Address: "New@Shop.com"})
+	if !r.IsOk() {
+		t.Fatalf("expected ok, got %s", r.Failure().Code.Identity)
+	}
+	if rec.sends != 0 {
+		t.Fatalf("provider called inline %d times; must be 0 when queued", rec.sends)
+	}
+	if len(q.got) != 1 || q.got[0] != "new@shop.com|new@shop.com" {
+		t.Fatalf("queue = %v", q.got)
+	}
+}
+
+func TestRequestOTP_EnqueueFailureSurfacesSendFailed(t *testing.T) {
+	svc, _ := newIntentService(newFakeRepo(), &fakeOTP{code: "111111"})
+	WithOTPQueue(&fakeQueue{err: context.DeadlineExceeded})(svc)
+	r := svc.RequestOTP(context.Background(), OTPRequestInput{Address: "a@shop.com"})
+	if r.IsOk() || r.Failure().Code.Identity != CodeOTPSendFailed.Identity {
+		t.Fatal("a failed enqueue must surface CodeOTPSendFailed")
 	}
 }

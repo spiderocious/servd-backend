@@ -83,7 +83,10 @@ func run() error {
 
 	// Build the realtime pipeline: outbox → SSE dispatcher → Redis channels.
 	hub := sse.NewHub(rc.Raw(), log)
-	dispatcher := sse.NewDispatcher(hub)
+	sseDispatcher := sse.NewDispatcher(hub)
+	// Provider registry: shared by the OTP mailer (below) and the money-movement schedulers.
+	registry := server.BuildWorkerProviders(pg.Pool(), rc.Raw(), cfg, log)
+	dispatcher := server.BuildWorkerOutboxDispatcher(rc.Raw(), registry, sseDispatcher, cfg, log)
 	worker := outbox.NewWorker(pg.Pool(), dispatcher, log)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -107,7 +110,6 @@ func run() error {
 
 	// Provider registry for the money-movement schedulers (RFC §6e, §6h). Same global selection as
 	// the api process, resolved at call time from the config store.
-	registry := server.BuildWorkerProviders(pg.Pool(), rc.Raw(), cfg, log)
 
 	// Subscription renewals (RFC §6e): Servd is the recurring-billing engine (Payshiga has none), so
 	// the worker charges the stored card-auth of every subscription whose period/trial has elapsed,

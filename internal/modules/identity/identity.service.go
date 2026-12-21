@@ -13,6 +13,7 @@ import (
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/geoip"
 	"servd/backend/internal/platform/httpx"
+	"servd/backend/internal/platform/otpdelivery"
 	"servd/backend/internal/platform/providers"
 
 	"github.com/google/uuid"
@@ -23,6 +24,12 @@ import (
 type otpStore interface {
 	Issue(ctx context.Context, id string) (string, error)
 	Verify(ctx context.Context, id, code string) error
+}
+
+// otpQueue schedules asynchronous OTP delivery (outbox → worker). When configured, the request path
+// only issues the code + enqueues; the worker sends it and retries with backoff. nil ⇒ send inline.
+type otpQueue interface {
+	Enqueue(ctx context.Context, id, to string, purpose otpdelivery.Purpose) error
 }
 
 // providerResolver is the subset of the providers.Registry the service uses — resolves the active
@@ -46,8 +53,9 @@ type service struct {
 	issuer    *auth.Issuer
 	otp       otpStore
 	providers providerResolver
-	currency  string // platform default currency for a new business (NGN today)
-	maxRoles  int    // plan cap on custom roles (v1 flat cap)
+	otpQueue  otpQueue // async OTP delivery; nil ⇒ inline send (tests / no worker)
+	currency  string   // platform default currency for a new business (NGN today)
+	maxRoles  int      // plan cap on custom roles (v1 flat cap)
 	// onboarding runs after a new business's signup commits — the server wires it to
 	// subscription.EnsureTrialing (start the 14-day trial). A one-way seam: identity never imports
 	// the subscription module. A nil hook or a hook error never fails signup (best-effort).
@@ -65,6 +73,10 @@ type service struct {
 
 // ServiceOption configures the service.
 type ServiceOption func(*service)
+
+// WithOTPQueue makes OTP delivery asynchronous: RequestOTP/login/signup enqueue an outbox event the
+// worker delivers (with retry) instead of calling the email provider inside the request.
+func WithOTPQueue(q otpQueue) ServiceOption { return func(s *service) { s.otpQueue = q } }
 
 func WithMaxCustomRoles(n int) ServiceOption { return func(s *service) { s.maxRoles = n } }
 func WithCurrency(c string) ServiceOption    { return func(s *service) { s.currency = c } }
@@ -194,12 +206,8 @@ func (s *service) RequestOTP(ctx context.Context, in OTPRequestInput) httpx.Serv
 	if err != nil {
 		return httpx.Err[OTPChallengeView](httpx.NewFailure(CodePersist).WithDiagnostic("otp issue: " + err.Error()))
 	}
-	sender, err := s.providers.OTP(ctx)
-	if err != nil {
-		return httpx.Err[OTPChallengeView](httpx.NewFailure(CodeOTPSendFailed).WithDiagnostic("resolve otp provider: " + err.Error()))
-	}
-	if err := sender.SendOTP(ctx, providers.Recipient{Channel: "email", Address: addr}, code); err != nil {
-		return httpx.Err[OTPChallengeView](httpx.NewFailure(CodeOTPSendFailed).WithDiagnostic("send otp: " + err.Error()))
+	if err := s.deliverOTP(ctx, addr, code); err != nil {
+		return httpx.Err[OTPChallengeView](httpx.NewFailure(CodeOTPSendFailed).WithDiagnostic(err.Error()))
 	}
 	return httpx.Ok(OTPChallengeView{Address: addr, ExpiresIn: 600}, CodeOTPSent)
 }
@@ -213,6 +221,26 @@ func (s *service) RequestOTP(ctx context.Context, in OTPRequestInput) httpx.Serv
 // =========================================================================================
 
 const otpTTLSeconds = 600
+
+// deliverOTP hands an issued code to delivery. With a queue configured it only enqueues (the worker
+// sends + retries, so a provider outage never blocks or fails the request, and known/unknown-account
+// login responses take the same time); without one it sends inline through the active provider.
+func (s *service) deliverOTP(ctx context.Context, addr, code string) error {
+	if s.otpQueue != nil {
+		if err := s.otpQueue.Enqueue(ctx, addr, addr, otpdelivery.PurposeUser); err != nil {
+			return fmt.Errorf("enqueue otp: %w", err)
+		}
+		return nil
+	}
+	sender, err := s.providers.OTP(ctx)
+	if err != nil {
+		return fmt.Errorf("resolve otp provider: %w", err)
+	}
+	if err := sender.SendOTP(ctx, providers.Recipient{Channel: "email", Address: addr}, code); err != nil {
+		return fmt.Errorf("send otp: %w", err)
+	}
+	return nil
+}
 
 // issueChallenge issues an OTP into the store for addr, and — only when `send` is true — delivers it
 // over email. The store write (code + resend cooldown) ALWAYS happens regardless of `send`, so the
@@ -229,12 +257,8 @@ func (s *service) issueChallenge(ctx context.Context, addr string, send bool) ht
 		return httpx.Err[ChallengeView](httpx.NewFailure(CodePersist).WithDiagnostic("otp issue: " + err.Error()))
 	}
 	if send {
-		sender, err := s.providers.OTP(ctx)
-		if err != nil {
-			return httpx.Err[ChallengeView](httpx.NewFailure(CodeOTPSendFailed).WithDiagnostic("resolve otp provider: " + err.Error()))
-		}
-		if err := sender.SendOTP(ctx, providers.Recipient{Channel: "email", Address: addr}, code); err != nil {
-			return httpx.Err[ChallengeView](httpx.NewFailure(CodeOTPSendFailed).WithDiagnostic("send otp: " + err.Error()))
+		if err := s.deliverOTP(ctx, addr, code); err != nil {
+			return httpx.Err[ChallengeView](httpx.NewFailure(CodeOTPSendFailed).WithDiagnostic(err.Error()))
 		}
 	}
 	return httpx.Ok(ChallengeView{Challenge: "otp", Channel: "email", ExpiresIn: otpTTLSeconds}, CodeChallengeIssued)
@@ -400,9 +424,9 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 	}
 
 	var (
-		biz    BusinessRow
-		user   UserRow
-		perms  = auth.OwnerPerms()
+		biz   BusinessRow
+		user  UserRow
+		perms = auth.OwnerPerms()
 	)
 	err := s.repo.Tx(ctx, func(r Repository) error {
 		var typ *string
@@ -458,10 +482,10 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 		// Emit the signup event in the SAME tx (transactional outbox): it is durable only if the
 		// whole provisioning commits. The worker fans it out (welcome email / admin audit / SSE).
 		if err := r.Enqueue(ctx, EventBusinessCreated, &b.ID, &branch.ID, map[string]any{
-			"businessId": b.ID.String(),
+			"businessId":   b.ID.String(),
 			"businessName": b.Name,
-			"ownerName":  u.Name,
-			"ownerEmail": email,
+			"ownerName":    u.Name,
+			"ownerEmail":   email,
 		}); err != nil {
 			return fmt.Errorf("enqueue business.created: %w", err)
 		}

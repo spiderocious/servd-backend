@@ -26,8 +26,8 @@ func testLog(_ *testing.T) *slog.Logger { return slog.New(slog.NewTextHandler(io
 // ---- fakes ----
 
 type fakeRepo struct {
-	byEmail    map[string]db.AdminUser
-	byID       map[uuid.UUID]db.AdminUser
+	byEmail         map[string]db.AdminUser
+	byID            map[uuid.UUID]db.AdminUser
 	businesses      map[uuid.UUID]db.AdminBusinessDetailRow
 	suspended       map[uuid.UUID]string // id -> reason
 	sessionsRevoked map[uuid.UUID]bool   // id -> sessions revoked on suspend (BUG-08)
@@ -132,10 +132,10 @@ func (t *fakeTokens) MintAdmin(_ uuid.UUID, _ string, _ []string) (string, int64
 // fakeChallenge simulates the OTP store: issue stores a fixed code; verify matches it and models
 // the expired / wrong / too-many branches by sentinel codes.
 type fakeChallenge struct {
-	code     string
-	issued   bool
-	resend   bool // Issue returns ErrResendTooSoon
-	outcome  error
+	code    string
+	issued  bool
+	resend  bool // Issue returns ErrResendTooSoon
+	outcome error
 }
 
 func (c *fakeChallenge) Issue(_ context.Context, _ string) (string, error) {
@@ -174,8 +174,8 @@ func newProviders() *fakeProviders {
 		names:  map[string][]string{"payment": {"mock", "payshiga"}, "otp": {"mock"}, "email": {"mock", "resend"}, "vision": {"mock"}},
 	}
 }
-func (p *fakeProviders) Capabilities() []string { return []string{"payment", "otp", "email", "vision"} }
-func (p *fakeProviders) RegisteredNames(c string) []string { return p.names[c] }
+func (p *fakeProviders) Capabilities() []string                    { return []string{"payment", "otp", "email", "vision"} }
+func (p *fakeProviders) RegisteredNames(c string) []string         { return p.names[c] }
 func (p *fakeProviders) Active(_ context.Context, c string) string { return p.active[c] }
 func (p *fakeProviders) Switch(_ context.Context, c, name string, _ *uuid.UUID) error {
 	for _, n := range p.names[c] {
@@ -231,7 +231,9 @@ func (a *fakeAudit) Write(_ context.Context, e audit.Event) error {
 	a.events = append(a.events, e)
 	return nil
 }
-func (a *fakeAudit) List(_ context.Context, _ audit.Query) ([]audit.Event, error) { return a.events, nil }
+func (a *fakeAudit) List(_ context.Context, _ audit.Query) ([]audit.Event, error) {
+	return a.events, nil
+}
 
 // ---- harness ----
 
@@ -257,8 +259,8 @@ func newKit() *kit {
 	mon := &fakeMoney{}
 	aud := &fakeAudit{}
 	return &kit{
-		svc:   NewService(repo, tok, otp, snd, prov, flags, mon, aud, nil),
-		repo:  repo, tok: tok, otp: otp, snd: snd, prov: prov, flags: flags, money: mon, audit: aud,
+		svc:  NewService(repo, tok, otp, snd, prov, flags, mon, aud, nil),
+		repo: repo, tok: tok, otp: otp, snd: snd, prov: prov, flags: flags, money: mon, audit: aud,
 	}
 }
 

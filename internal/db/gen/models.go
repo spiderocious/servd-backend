@@ -351,17 +351,18 @@ type OrderLine struct {
 }
 
 type OutboxEvent struct {
-	ID          int64
-	EventID     uuid.UUID
-	Kind        string
-	BusinessID  pgtype.UUID
-	BranchID    pgtype.UUID
-	Payload     string
-	TraceID     string
-	CreatedAt   time.Time
-	PublishedAt *time.Time
-	Attempts    int32
-	LastError   *string
+	ID            int64
+	EventID       uuid.UUID
+	Kind          string
+	BusinessID    pgtype.UUID
+	BranchID      pgtype.UUID
+	Payload       string
+	TraceID       string
+	CreatedAt     time.Time
+	PublishedAt   *time.Time
+	Attempts      int32
+	LastError     *string
+	NextAttemptAt time.Time
 }
 
 type Payment struct {

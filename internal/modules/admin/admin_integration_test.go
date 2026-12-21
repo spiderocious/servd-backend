@@ -68,8 +68,12 @@ func liveService(t *testing.T, h *testinfra.Harness) (*service, *auth.OTPStore, 
 // otpChallenge adapts the real OTP store to the Challenge seam.
 type otpChallenge struct{ s *auth.OTPStore }
 
-func (c otpChallenge) Issue(ctx context.Context, id string) (string, error) { return c.s.Issue(ctx, id) }
-func (c otpChallenge) Verify(ctx context.Context, id, code string) error    { return c.s.Verify(ctx, id, code) }
+func (c otpChallenge) Issue(ctx context.Context, id string) (string, error) {
+	return c.s.Issue(ctx, id)
+}
+func (c otpChallenge) Verify(ctx context.Context, id, code string) error {
+	return c.s.Verify(ctx, id, code)
+}
 
 type liveFlags struct{ cfg *configstore.Store }
 

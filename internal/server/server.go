@@ -44,6 +44,7 @@ import (
 	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/mongo"
 	"servd/backend/internal/platform/notify"
+	"servd/backend/internal/platform/otpdelivery"
 	"servd/backend/internal/platform/outbox"
 	"servd/backend/internal/platform/postgres"
 	"servd/backend/internal/platform/providers"
@@ -164,7 +165,11 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	}
 	leadMod.Register(v1, demoLimiter.Middleware())
 
+	// Async OTP delivery: the request path issues the code into Redis + enqueues an outbox event; the
+	// worker (cmd/worker) sends it with retry/backoff, so a mail-provider outage can't stall login.
+	otpQueue := otpdelivery.NewQueue(pg.Pool())
 	identityMod := identity.New(identity.Deps{
+		OTPQueue:          otpQueue,
 		Pool:              pg.Pool(),
 		RU:                ru,
 		Issuer:            issuer,
@@ -599,6 +604,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Tokens:         adminTokens{issuer: issuer},
 		OTP:            otpStore,
 		Sender:         adminSender{reg: registry, log: log},
+		OTPQueue:       otpQueue,
 		Providers:      registry,
 		Flags:          adminFlags{cfg: cfgStore},
 		Money:          adminMoneyOps{payment: paymentMod, payout: payoutMod.Service},
@@ -635,6 +641,16 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	})
 
 	return s, nil
+}
+
+// BuildWorkerOutboxDispatcher is the worker's outbox dispatcher: OTP-delivery events go to the OTP
+// mailer (reads the live code from Redis, sends via the active provider); everything else goes to
+// the SSE fan-out as before.
+func BuildWorkerOutboxDispatcher(rdb *goredis.Client, reg *providers.Registry, sse outbox.Dispatcher, cfg config.Config, log *slog.Logger) outbox.Dispatcher {
+	return otpdelivery.Mux{
+		OTP:     otpdelivery.NewDispatcher(auth.NewOTPStore(rdb), reg, log),
+		Default: sse,
+	}
 }
 
 // BuildWorkerProviders assembles the SAME global provider registry the api process uses, for the

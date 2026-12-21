@@ -24,6 +24,7 @@ type Deps struct {
 	Tokens    Tokens
 	OTP       Challenge
 	Sender    Sender
+	OTPQueue  OTPQueue // optional: async OTP delivery
 	Providers Providers
 	Flags     Flags
 	Money     MoneyOps
@@ -49,6 +50,7 @@ type Module struct {
 
 func New(d Deps) *Module {
 	svc := NewService(NewRepo(d.Pool), d.Tokens, d.OTP, d.Sender, d.Providers, d.Flags, d.Money, d.Audit, d.Log)
+	svc.queue = d.OTPQueue
 	return &Module{
 		controller: newController(svc, d.RU),
 		svc:        svc,

@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"servd/backend/internal/platform/otpdelivery"
 
 	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/audit"
@@ -50,6 +51,12 @@ type Challenge interface {
 // Sender delivers the login code (reuses the active email provider). Best-effort.
 type Sender interface {
 	SendOTP(ctx context.Context, email, code string) error
+}
+
+// OTPQueue schedules asynchronous OTP delivery (outbox → worker, with retry). Optional: when set the
+// login path enqueues instead of calling Sender inline.
+type OTPQueue interface {
+	Enqueue(ctx context.Context, id, to string, purpose otpdelivery.Purpose) error
 }
 
 // Providers is the provider-switching seam (RFC §7c) over the global registry.

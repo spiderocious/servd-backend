@@ -119,3 +119,17 @@ func isSixDigits(s string) bool {
 	}
 	return true
 }
+
+// Peek returns the currently-live code for id WITHOUT consuming it or touching the attempt counter.
+// It exists for the async delivery worker (which sends the code the API issued); it is never exposed
+// to a request path. ErrNoChallenge when the code expired or was already consumed.
+func (s *OTPStore) Peek(ctx context.Context, id string) (string, error) {
+	code, err := s.rdb.Get(ctx, codeKey(id)).Result()
+	if errors.Is(err, goredis.Nil) {
+		return "", ErrNoChallenge
+	}
+	if err != nil {
+		return "", fmt.Errorf("otp peek: %w", err)
+	}
+	return code, nil
+}

@@ -7,7 +7,7 @@ RETURNING *;
 
 -- name: FetchPendingOutbox :many
 SELECT * FROM outbox_events
-WHERE published_at IS NULL
+WHERE published_at IS NULL AND next_attempt_at <= now()
 ORDER BY created_at ASC
 LIMIT $1;
 
@@ -15,7 +15,12 @@ LIMIT $1;
 UPDATE outbox_events SET published_at = now() WHERE id = $1;
 
 -- name: MarkOutboxFailed :exec
-UPDATE outbox_events SET attempts = attempts + 1, last_error = $2 WHERE id = $1;
+-- Exponential backoff: 1s, 2s, 4s … capped at 60s (attempts is the pre-increment value here).
+UPDATE outbox_events
+SET attempts = attempts + 1,
+    last_error = $2,
+    next_attempt_at = now() + make_interval(secs => LEAST(60::float8, power(2, attempts)))
+WHERE id = $1;
 
 -- name: GetIdempotency :one
 SELECT * FROM idempotency_keys WHERE scope = $1 AND idem_key = $2;

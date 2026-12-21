@@ -394,6 +394,7 @@ type Querier interface {
 	MarkExportJobProcessing(ctx context.Context, id uuid.UUID) error
 	// Guarded: a job cancelled mid-render must not be flipped back to ready.
 	MarkExportJobReady(ctx context.Context, arg MarkExportJobReadyParams) error
+	// Exponential backoff: 1s, 2s, 4s … capped at 60s (attempts is the pre-increment value here).
 	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error
 	MarkOutboxPublished(ctx context.Context, id int64) error
 	MarkPaymentFailed(ctx context.Context, id uuid.UUID) (Payment, error)

@@ -13,9 +13,9 @@ import (
 // Every branch carries a distinct identity, separate from its HTTP status.
 var (
 	// --- auth / session ---
-	CodeOTPSent      = codes.New("SV-ADMIN-OK-0001", "admin.otp_sent", codes.SevOK, http.StatusOK)
-	CodeLoggedIn     = codes.New("SV-ADMIN-OK-0002", "admin.logged_in", codes.SevOK, http.StatusOK)
-	CodeMe           = codes.New("SV-ADMIN-OK-0003", "admin.me", codes.SevOK, http.StatusOK)
+	CodeOTPSent  = codes.New("SV-ADMIN-OK-0001", "admin.otp_sent", codes.SevOK, http.StatusOK)
+	CodeLoggedIn = codes.New("SV-ADMIN-OK-0002", "admin.logged_in", codes.SevOK, http.StatusOK)
+	CodeMe       = codes.New("SV-ADMIN-OK-0003", "admin.me", codes.SevOK, http.StatusOK)
 
 	// --- config / flags / providers ---
 	CodeConfigList   = codes.New("SV-ADMIN-OK-0010", "admin.config_list", codes.SevOK, http.StatusOK)
@@ -24,13 +24,13 @@ var (
 	CodeProviderSet  = codes.New("SV-ADMIN-OK-0013", "admin.provider_set", codes.SevOK, http.StatusOK)
 
 	// --- businesses console ---
-	CodeBusinessList   = codes.New("SV-ADMIN-OK-0020", "admin.business_list", codes.SevOK, http.StatusOK)
-	CodeBusinessDetail = codes.New("SV-ADMIN-OK-0021", "admin.business_detail", codes.SevOK, http.StatusOK)
-	CodeBusinessSuspended = codes.New("SV-ADMIN-OK-0022", "admin.business_suspended", codes.SevOK, http.StatusOK)
+	CodeBusinessList        = codes.New("SV-ADMIN-OK-0020", "admin.business_list", codes.SevOK, http.StatusOK)
+	CodeBusinessDetail      = codes.New("SV-ADMIN-OK-0021", "admin.business_detail", codes.SevOK, http.StatusOK)
+	CodeBusinessSuspended   = codes.New("SV-ADMIN-OK-0022", "admin.business_suspended", codes.SevOK, http.StatusOK)
 	CodeBusinessReactivated = codes.New("SV-ADMIN-OK-0023", "admin.business_reactivated", codes.SevOK, http.StatusOK)
 
 	// --- money ops ---
-	CodeRefundIssued = codes.New("SV-ADMIN-OK-0030", "admin.refund_issued", codes.SevOK, http.StatusOK)
+	CodeRefundIssued  = codes.New("SV-ADMIN-OK-0030", "admin.refund_issued", codes.SevOK, http.StatusOK)
 	CodePayoutRetried = codes.New("SV-ADMIN-OK-0031", "admin.payout_retried", codes.SevOK, http.StatusOK)
 
 	// --- dashboards / trace ---
@@ -45,7 +45,7 @@ var (
 	CodeAdminUpdated = codes.New("SV-ADMIN-OK-0052", "admin.admin_updated", codes.SevOK, http.StatusOK)
 
 	// --- validation ---
-	CodeValidation = codes.New("SV-ADMIN-ERR-0001", "admin.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeValidation  = codes.New("SV-ADMIN-ERR-0001", "admin.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 	CodeBadProvider = codes.New("SV-ADMIN-ERR-0002", "admin.bad_provider", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 	CodeBadRole     = codes.New("SV-ADMIN-ERR-0003", "admin.bad_role", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 
@@ -72,41 +72,41 @@ var (
 
 func init() {
 	for k, v := range map[string]string{
-		"admin.otp_sent":              "If that email is an operator, a code is on its way.",
-		"admin.logged_in":             "Signed in.",
-		"admin.me":                    "OK",
-		"admin.config_list":           "OK",
-		"admin.config_set":            "Setting updated.",
-		"admin.provider_list":         "OK",
-		"admin.provider_set":          "Active provider switched.",
-		"admin.business_list":         "OK",
-		"admin.business_detail":       "OK",
-		"admin.business_suspended":    "Business suspended.",
-		"admin.business_reactivated":  "Business reactivated.",
-		"admin.refund_issued":         "Refund issued.",
-		"admin.payout_retried":        "Payout re-queued.",
-		"admin.dashboard":             "OK",
-		"admin.code_list":             "OK",
-		"admin.code_trace":            "OK",
-		"admin.audit_list":            "OK",
-		"admin.admin_list":            "OK",
-		"admin.admin_created":         "Operator added.",
-		"admin.admin_updated":         "Operator updated.",
-		"admin.validation":            "Some fields need attention.",
-		"admin.bad_provider":          "That provider isn't available.",
-		"admin.bad_role":              "That isn't a valid admin role.",
-		"admin.bad_credentials":       "That didn't match. Check the code and try again.",
-		"admin.not_an_admin":          "That didn't match. Check the code and try again.",
-		"admin.otp_resend_soon":       "Hang on a moment before requesting another code.",
-		"admin.otp_expired":           "That code has expired. Request a new one.",
-		"admin.otp_wrong":             "That code isn't right.",
-		"admin.otp_too_many":          "Too many attempts. Request a new code.",
-		"admin.business_not_found":    "No such business.",
-		"admin.code_not_found":        "No such code.",
-		"admin.admin_not_found":       "No such operator.",
-		"admin.not_suspendable":       "That business can't be suspended from its current state.",
-		"admin.not_reactivatable":     "That business isn't suspended.",
-		"admin.persist":               "Something went wrong on our end. Please try again.",
+		"admin.otp_sent":             "If that email is an operator, a code is on its way.",
+		"admin.logged_in":            "Signed in.",
+		"admin.me":                   "OK",
+		"admin.config_list":          "OK",
+		"admin.config_set":           "Setting updated.",
+		"admin.provider_list":        "OK",
+		"admin.provider_set":         "Active provider switched.",
+		"admin.business_list":        "OK",
+		"admin.business_detail":      "OK",
+		"admin.business_suspended":   "Business suspended.",
+		"admin.business_reactivated": "Business reactivated.",
+		"admin.refund_issued":        "Refund issued.",
+		"admin.payout_retried":       "Payout re-queued.",
+		"admin.dashboard":            "OK",
+		"admin.code_list":            "OK",
+		"admin.code_trace":           "OK",
+		"admin.audit_list":           "OK",
+		"admin.admin_list":           "OK",
+		"admin.admin_created":        "Operator added.",
+		"admin.admin_updated":        "Operator updated.",
+		"admin.validation":           "Some fields need attention.",
+		"admin.bad_provider":         "That provider isn't available.",
+		"admin.bad_role":             "That isn't a valid admin role.",
+		"admin.bad_credentials":      "That didn't match. Check the code and try again.",
+		"admin.not_an_admin":         "That didn't match. Check the code and try again.",
+		"admin.otp_resend_soon":      "Hang on a moment before requesting another code.",
+		"admin.otp_expired":          "That code has expired. Request a new one.",
+		"admin.otp_wrong":            "That code isn't right.",
+		"admin.otp_too_many":         "Too many attempts. Request a new code.",
+		"admin.business_not_found":   "No such business.",
+		"admin.code_not_found":       "No such code.",
+		"admin.admin_not_found":      "No such operator.",
+		"admin.not_suspendable":      "That business can't be suspended from its current state.",
+		"admin.not_reactivatable":    "That business isn't suspended.",
+		"admin.persist":              "Something went wrong on our end. Please try again.",
 	} {
 		messages.Register(messages.DefaultLocale, k, v)
 	}

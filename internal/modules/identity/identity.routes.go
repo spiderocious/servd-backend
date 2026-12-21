@@ -21,9 +21,9 @@ type Deps struct {
 	Pool      *pgxpool.Pool
 	RU        *httpx.ResponseUtil
 	Issuer    *auth.Issuer
-	OTP       otpStore            // *auth.OTPStore
-	Providers providerResolver    // *providers.Registry
-	Currency  string              // platform default currency for new businesses
+	OTP       otpStore         // *auth.OTPStore
+	Providers providerResolver // *providers.Registry
+	Currency  string           // platform default currency for new businesses
 	Log       *slog.Logger
 	// TrustedProxyCount is how many reverse-proxy hops sit in front of the app, so the login path can
 	// resolve the real client IP (owner gap d) with the same spoof-resistant rule as the rate limiter.
@@ -37,6 +37,9 @@ type Deps struct {
 	// AuthRedirectAllowedOrigins is the allow-list of app origins an auth code may redirect to (§3).
 	// Empty ⇒ every authorize is rejected (fail closed).
 	AuthRedirectAllowedOrigins []string
+	// OTPQueue, when set, delivers OTP emails asynchronously (outbox → worker, with retry). nil ⇒ the
+	// request sends inline through Providers.
+	OTPQueue otpQueue
 }
 
 // Module is the assembled identity feature. Built once at startup. It exposes Service (the
@@ -62,6 +65,9 @@ func New(d Deps) *Module {
 	}
 	if d.AuthCodes != nil {
 		opts = append(opts, WithAuthCodes(d.AuthCodes))
+	}
+	if d.OTPQueue != nil {
+		opts = append(opts, WithOTPQueue(d.OTPQueue))
 	}
 	opts = append(opts, WithAllowedRedirectOrigins(d.AuthRedirectAllowedOrigins))
 	svc := NewService(repo, d.Issuer, d.OTP, d.Providers, opts...)
