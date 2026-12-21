@@ -300,17 +300,20 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Prefix:            "rl:guestmenu",
 		TrustedProxyCount: cfg.TrustedProxyCount,
 	}, ru, log)
+	// A table's custom link (slug) resolves like a QR token for every guest-facing module (note-2 #42).
+	guestIdentity := newSlugAwareIdentity(identityMod.Service, pg.Pool())
 	menuMod := menu.New(menu.Deps{
 		Pool:           pg.Pool(),
 		RU:             ru,
 		Currency:       cfg.Currency,
-		Tokens:         tokenResolver{svc: identityMod.Service},
+		Tokens:         tokenResolver{svc: guestIdentity, pool: pg.Pool()},
 		Business:       businessInfo{svc: businessMod.Service},
 		Principal:      menuPrincipal,
 		Auth:           identityMod.Authenticator(),
 		RequireEdit:    identityMod.RequirePerm(auth.PermEditMenus),
 		RequireSoldOut: identityMod.RequirePerm(auth.PermSoldOut),
 		GuestLimiter:   menuGuestLimiter.Middleware(),
+		PreviewSecret:  cfg.JWTSecret,
 	})
 	if err := menuMod.Init(ctx); err != nil {
 		return nil, err
@@ -334,7 +337,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Log:                 log,
 		Pricer:              orderPricer{svc: menuMod.Service},
 		Taxer:               orderTaxer{svc: taxMod.Service},
-		Tokens:              orderTokens{svc: identityMod.Service},
+		Tokens:              orderTokens{svc: guestIdentity},
 		Principal:           menuPrincipal,
 		Auth:                identityMod.Authenticator(),
 		RequireTakeOrders:   identityMod.RequirePerm(auth.PermTakeOrders),
@@ -370,7 +373,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Pool:              pg.Pool(),
 		RU:                ru,
 		Log:               log,
-		Tokens:            callTokens{svc: identityMod.Service, pool: pg.Pool()},
+		Tokens:            callTokens{svc: guestIdentity, pool: pg.Pool()},
 		Principal:         menuPrincipal,
 		Auth:              identityMod.Authenticator(),
 		RequireTableCalls: identityMod.RequirePerm(auth.PermTableCalls),
@@ -848,7 +851,10 @@ func (s *Server) healthz(c *gin.Context) {
 // --- menu module seam adapters (one-way deps, defined here at the composition root) ---
 
 // tokenResolver adapts identity.Service.ResolveTableToken to menu.TokenResolver.
-type tokenResolver struct{ svc identity.Service }
+type tokenResolver struct {
+	svc  identity.Service
+	pool *pgxpool.Pool
+}
 
 func (t tokenResolver) Resolve(ctx context.Context, token string) (menu.GuestScope, bool) {
 	res := t.svc.ResolveTableToken(ctx, token)
@@ -856,7 +862,13 @@ func (t tokenResolver) Resolve(ctx context.Context, token string) (menu.GuestSco
 		return menu.GuestScope{}, false
 	}
 	v := res.Value()
-	return menu.GuestScope{BusinessID: v.BusinessID, BranchID: v.BranchID, TableID: v.TableID}, true
+	scope := menu.GuestScope{BusinessID: v.BusinessID, BranchID: v.BranchID, TableID: v.TableID}
+	// best-effort: the table's "ask for the guest's name" gate (note-2 #42). A failed read just leaves it off.
+	var requireName bool
+	if err := t.pool.QueryRow(ctx, `SELECT require_guest_name FROM tables WHERE id = $1`, v.TableID).Scan(&requireName); err == nil {
+		scope.RequireGuestName = requireName
+	}
+	return scope, true
 }
 
 // businessInfo adapts business.Service.GetBusiness to menu.BusinessInfo.
@@ -869,6 +881,16 @@ func (b businessInfo) NameAndCurrency(ctx context.Context, businessID uuid.UUID)
 	}
 	v := res.Value()
 	return v.Name, v.Currency, true
+}
+
+// Timezone adapts business.Service.GetBusiness to the menu module's optional timezone seam, so a
+// menu's schedule is evaluated in the restaurant's local time.
+func (b businessInfo) Timezone(ctx context.Context, businessID uuid.UUID) (string, bool) {
+	res := b.svc.GetBusiness(ctx, businessID)
+	if !res.IsOk() || res.Value().Timezone == "" {
+		return "", false
+	}
+	return res.Value().Timezone, true
 }
 
 // GuestPrefs adapts business.Service.Preferences to menu.BusinessInfo (#30), exposing the guest-facing

@@ -541,17 +541,20 @@ type Subscription struct {
 }
 
 type Table struct {
-	ID         uuid.UUID
-	BusinessID uuid.UUID
-	BranchID   uuid.UUID
-	AreaID     pgtype.UUID
-	Label      string
-	Seats      int32
-	Status     string
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-	Tag        *string
-	Note       *string
+	ID               uuid.UUID
+	BusinessID       uuid.UUID
+	BranchID         uuid.UUID
+	AreaID           pgtype.UUID
+	Label            string
+	Seats            int32
+	Status           string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	Tag              *string
+	Note             *string
+	Slug             *string
+	QrStyle          string
+	RequireGuestName bool
 }
 
 type TableScan struct {

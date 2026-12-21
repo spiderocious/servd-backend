@@ -148,7 +148,7 @@ func (q *Queries) ListTableMenuGroups(ctx context.Context, tableID uuid.UUID) ([
 }
 
 const listTablesForBranch = `-- name: ListTablesForBranch :many
-SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note FROM tables
+SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name FROM tables
 WHERE business_id = $1 AND branch_id = $2
 ORDER BY label
 `
@@ -182,6 +182,9 @@ func (q *Queries) ListTablesForBranch(ctx context.Context, arg ListTablesForBran
 			&i.UpdatedAt,
 			&i.Tag,
 			&i.Note,
+			&i.Slug,
+			&i.QrStyle,
+			&i.RequireGuestName,
 		); err != nil {
 			return nil, err
 		}
@@ -194,7 +197,7 @@ func (q *Queries) ListTablesForBranch(ctx context.Context, arg ListTablesForBran
 }
 
 const listTablesForBusiness = `-- name: ListTablesForBusiness :many
-SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note FROM tables
+SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name FROM tables
 WHERE business_id = $1
   AND ($2::text IS NULL OR status = $2)
   AND ($3::uuid IS NULL OR area_id = $3)
@@ -231,6 +234,9 @@ func (q *Queries) ListTablesForBusiness(ctx context.Context, arg ListTablesForBu
 			&i.UpdatedAt,
 			&i.Tag,
 			&i.Note,
+			&i.Slug,
+			&i.QrStyle,
+			&i.RequireGuestName,
 		); err != nil {
 			return nil, err
 		}
@@ -266,24 +272,88 @@ func (q *Queries) RecordTableScan(ctx context.Context, arg RecordTableScanParams
 	return err
 }
 
+const resolveTableSlug = `-- name: ResolveTableSlug :one
+SELECT id, business_id, branch_id FROM tables WHERE lower(slug) = lower($1)
+`
+
+type ResolveTableSlugRow struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+}
+
+// The guest-side fallback of identity.ResolveTableToken: a slug identifies its table exactly like a
+// token does (business + branch + table).
+func (q *Queries) ResolveTableSlug(ctx context.Context, slug string) (ResolveTableSlugRow, error) {
+	row := q.db.QueryRow(ctx, resolveTableSlug, slug)
+	var i ResolveTableSlugRow
+	err := row.Scan(&i.ID, &i.BusinessID, &i.BranchID)
+	return i, err
+}
+
+const tableSlugTaken = `-- name: TableSlugTaken :one
+
+SELECT EXISTS (
+  SELECT 1 FROM tables
+  WHERE lower(slug) = lower($1) AND id <> $2
+) AS taken
+`
+
+type TableSlugTakenParams struct {
+	Slug      string
+	ExcludeID uuid.UUID
+}
+
+// ===== custom slug (the readable short-link code) =====
+// True when ANOTHER table (any business — the slug is the path of a shared public URL) already uses
+// this slug, case-insensitively. exclude_id lets a table keep its own slug.
+func (q *Queries) TableSlugTaken(ctx context.Context, arg TableSlugTakenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, tableSlugTaken, arg.Slug, arg.ExcludeID)
+	var taken bool
+	err := row.Scan(&taken)
+	return taken, err
+}
+
+const tokenCodeTaken = `-- name: TokenCodeTaken :one
+SELECT EXISTS (SELECT 1 FROM table_tokens WHERE token = $1) AS taken
+`
+
+// True when the string is already a QR token, so a slug can never shadow a printed code.
+func (q *Queries) TokenCodeTaken(ctx context.Context, token string) (bool, error) {
+	row := q.db.QueryRow(ctx, tokenCodeTaken, token)
+	var taken bool
+	err := row.Scan(&taken)
+	return taken, err
+}
+
 const updateTable = `-- name: UpdateTable :one
 
 
 UPDATE tables
 SET label = $1, seats = $2, area_id = $3,
-    tag = $4, note = $5, updated_at = now()
-WHERE id = $6 AND business_id = $7
-RETURNING id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note
+    tag = $4, note = $5,
+    -- slug / qr_style / require_guest_name: a NULL arg leaves the column unchanged (set_* flags let the
+    -- caller also CLEAR the slug, which a bare COALESCE can't express).
+    slug = CASE WHEN $6::boolean THEN $7 ELSE slug END,
+    qr_style = COALESCE($8::jsonb, qr_style),
+    require_guest_name = COALESCE($9::boolean, require_guest_name),
+    updated_at = now()
+WHERE id = $10 AND business_id = $11
+RETURNING id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name
 `
 
 type UpdateTableParams struct {
-	Label      string
-	Seats      int32
-	AreaID     pgtype.UUID
-	Tag        *string
-	Note       *string
-	ID         uuid.UUID
-	BusinessID uuid.UUID
+	Label            string
+	Seats            int32
+	AreaID           pgtype.UUID
+	Tag              *string
+	Note             *string
+	SetSlug          bool
+	Slug             *string
+	QrStyle          []byte
+	RequireGuestName *bool
+	ID               uuid.UUID
+	BusinessID       uuid.UUID
 }
 
 // Table + QR queries for the owner tables module (RFC §10h, ui-detail §4.5). Table create/list/get/
@@ -297,6 +367,10 @@ func (q *Queries) UpdateTable(ctx context.Context, arg UpdateTableParams) (Table
 		arg.AreaID,
 		arg.Tag,
 		arg.Note,
+		arg.SetSlug,
+		arg.Slug,
+		arg.QrStyle,
+		arg.RequireGuestName,
 		arg.ID,
 		arg.BusinessID,
 	)
@@ -313,6 +387,9 @@ func (q *Queries) UpdateTable(ctx context.Context, arg UpdateTableParams) (Table
 		&i.UpdatedAt,
 		&i.Tag,
 		&i.Note,
+		&i.Slug,
+		&i.QrStyle,
+		&i.RequireGuestName,
 	)
 	return i, err
 }

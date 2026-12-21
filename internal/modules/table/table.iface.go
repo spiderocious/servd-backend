@@ -27,6 +27,11 @@ type Repository interface {
 	DeactivateTokens(ctx context.Context, tableID uuid.UUID) error
 	ResolveToken(ctx context.Context, token string) (db.TableToken, bool, error)
 
+	// note-2 #42: the readable table link (slug).
+	SlugTaken(ctx context.Context, slug string, excludeID uuid.UUID) (bool, error)
+	TokenCodeTaken(ctx context.Context, token string) (bool, error)
+	ResolveSlug(ctx context.Context, slug string) (db.ResolveTableSlugRow, bool, error)
+
 	// menu-group assignment (replace-set).
 	ClearMenuGroups(ctx context.Context, tableID uuid.UUID) error
 	AssignMenuGroup(ctx context.Context, menuGroupID, tableID uuid.UUID) error
@@ -73,6 +78,8 @@ type controllerService interface {
 	Resume(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[TableView]
 	SetMenuGroups(ctx context.Context, businessID, id uuid.UUID, req SetMenuGroupsReq) httpx.ServiceResult[struct{}]
 	QR(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[QRView]
+	// CheckSlug says whether a candidate table link can be used (excludeID = the table keeping its own).
+	CheckSlug(ctx context.Context, slug string, excludeID *uuid.UUID) httpx.ServiceResult[SlugCheckView]
 	ScansToday(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[ScanCountView]
 
 	// RecordScan is the public guest hit (resolves the token → table → records a scan). ok even when

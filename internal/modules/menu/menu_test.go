@@ -14,26 +14,29 @@ import (
 
 // fakeRepo is an in-memory menu Repository sufficient for the guest-composition + pricing tests.
 type fakeRepo struct {
-	groups    []MenuGroupRow
-	cats      map[uuid.UUID][]CategoryRow
-	items     map[uuid.UUID][]ItemRow
-	variations map[uuid.UUID][]VariationRow // by group
-	sides     map[uuid.UUID][]SideRow       // by group
-	avail     []AvailabilityRow
-	variByID  map[uuid.UUID]VariationRow
-	sideByID  map[uuid.UUID]SideRow
-	itemByID  map[uuid.UUID]ItemRow
-	tableGroups map[uuid.UUID][]uuid.UUID
-	variationSets map[uuid.UUID][]db.VariationSet // by group
-	sideSets      map[uuid.UUID][]db.SideSet      // by group
-	variationsBySet map[uuid.UUID][]VariationRow  // by set
-	sidesBySet      map[uuid.UUID][]SideRow       // by set
+	groups          []MenuGroupRow
+	cats            map[uuid.UUID][]CategoryRow
+	items           map[uuid.UUID][]ItemRow
+	variations      map[uuid.UUID][]VariationRow // by group
+	sides           map[uuid.UUID][]SideRow      // by group
+	avail           []AvailabilityRow
+	variByID        map[uuid.UUID]VariationRow
+	sideByID        map[uuid.UUID]SideRow
+	itemByID        map[uuid.UUID]ItemRow
+	tableGroups     map[uuid.UUID][]uuid.UUID
+	variationSets   map[uuid.UUID][]db.VariationSet // by group
+	sideSets        map[uuid.UUID][]db.SideSet      // by group
+	variationsBySet map[uuid.UUID][]VariationRow    // by set
+	sidesBySet      map[uuid.UUID][]SideRow         // by set
 }
 
-func (f *fakeRepo) ListGroups(ctx context.Context, b uuid.UUID) ([]MenuGroupRow, error) { return f.groups, nil }
+func (f *fakeRepo) ListGroups(ctx context.Context, b uuid.UUID) ([]MenuGroupRow, error) {
+	return f.groups, nil
+}
 func (f *fakeRepo) GetGroup(ctx context.Context, b, g uuid.UUID) (MenuGroupRow, bool, error) {
 	for _, x := range f.groups {
-		if x.ID == g {
+		// tenant-scoped like the real query (WHERE id = $1 AND business_id = $2)
+		if x.ID == g && x.BusinessID == b {
 			return x, true, nil
 		}
 	}
@@ -58,7 +61,9 @@ func (f *fakeRepo) LiveGroupsForBranch(ctx context.Context, b uuid.UUID, br *uui
 func (f *fakeRepo) GroupIDsForTable(ctx context.Context, t uuid.UUID) ([]uuid.UUID, error) {
 	return f.tableGroups[t], nil
 }
-func (f *fakeRepo) ListCategories(ctx context.Context, g uuid.UUID) ([]CategoryRow, error) { return f.cats[g], nil }
+func (f *fakeRepo) ListCategories(ctx context.Context, g uuid.UUID) ([]CategoryRow, error) {
+	return f.cats[g], nil
+}
 func (f *fakeRepo) ListVisibleCategories(ctx context.Context, g uuid.UUID) ([]CategoryRow, error) {
 	out := []CategoryRow{}
 	for _, c := range f.cats[g] {
@@ -138,13 +143,19 @@ func (f *fakeRepo) CreateSide(ctx context.Context, set uuid.UUID, in SideInput) 
 func (f *fakeRepo) ListSideSets(ctx context.Context, g uuid.UUID) ([]db.SideSet, error) {
 	return f.sideSets[g], nil
 }
-func (f *fakeRepo) ListSidesForGroup(ctx context.Context, g uuid.UUID) ([]SideRow, error) { return f.sides[g], nil }
-func (f *fakeRepo) ListSides(ctx context.Context, set uuid.UUID) ([]SideRow, error)       { return f.sidesBySet[set], nil }
+func (f *fakeRepo) ListSidesForGroup(ctx context.Context, g uuid.UUID) ([]SideRow, error) {
+	return f.sides[g], nil
+}
+func (f *fakeRepo) ListSides(ctx context.Context, set uuid.UUID) ([]SideRow, error) {
+	return f.sidesBySet[set], nil
+}
 func (f *fakeRepo) GetSide(ctx context.Context, id uuid.UUID) (SideRow, bool, error) {
 	s, ok := f.sideByID[id]
 	return s, ok, nil
 }
-func (f *fakeRepo) ListItems(ctx context.Context, g uuid.UUID) ([]ItemRow, error) { return f.items[g], nil }
+func (f *fakeRepo) ListItems(ctx context.Context, g uuid.UUID) ([]ItemRow, error) {
+	return f.items[g], nil
+}
 func (f *fakeRepo) ListItemsForGuest(ctx context.Context, g uuid.UUID) ([]ItemRow, error) {
 	out := []ItemRow{}
 	for _, it := range f.items[g] {
@@ -183,7 +194,9 @@ type fakeTokens struct {
 	ok    bool
 }
 
-func (t fakeTokens) Resolve(ctx context.Context, token string) (GuestScope, bool) { return t.scope, t.ok }
+func (t fakeTokens) Resolve(ctx context.Context, token string) (GuestScope, bool) {
+	return t.scope, t.ok
+}
 
 type fakeBiz struct {
 	// prefs override for #30 guest-settings tests; zero value (prefsSet=false) ⇒ GuestPrefs returns

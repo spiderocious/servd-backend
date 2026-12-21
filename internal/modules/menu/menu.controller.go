@@ -1,6 +1,9 @@
 package menu
 
 import (
+	"errors"
+	"io"
+
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
 
@@ -69,6 +72,25 @@ func (ct *controller) groupParam(c *gin.Context) (uuid.UUID, bool) {
 func (ct *controller) guestMenu(c *gin.Context) {
 	token := c.Param("tableToken")
 	httpx.Result(ct.ru, c, ct.svc.GuestMenuByToken(c.Request.Context(), token))
+}
+
+// guestPreview serves a menu-preview token's payload (public, read-only; the token is the credential).
+func (ct *controller) guestPreview(c *gin.Context) {
+	httpx.Result(ct.ru, c, ct.svc.GuestPreview(c.Request.Context(), c.Param("token")))
+}
+
+// createPreviewLink mints a long-lived signed preview link for the caller's business (or one menu of it).
+func (ct *controller) createPreviewLink(c *gin.Context) {
+	biz, _, _, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	var in PreviewLinkReq
+	if err := c.ShouldBindJSON(&in); err != nil && !errors.Is(err, io.EOF) {
+		ct.ru.FailCode(c, codes.ReqMalformed)
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.PreviewLink(c.Request.Context(), biz, in))
 }
 
 // --- owner authoring ---

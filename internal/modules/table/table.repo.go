@@ -76,6 +76,20 @@ func (r *pgRepo) ResolveToken(ctx context.Context, token string) (db.TableToken,
 	return tok, err == nil, err
 }
 
+func (r *pgRepo) SlugTaken(ctx context.Context, slug string, excludeID uuid.UUID) (bool, error) {
+	return r.q.TableSlugTaken(ctx, db.TableSlugTakenParams{Slug: slug, ExcludeID: excludeID})
+}
+func (r *pgRepo) TokenCodeTaken(ctx context.Context, token string) (bool, error) {
+	return r.q.TokenCodeTaken(ctx, token)
+}
+func (r *pgRepo) ResolveSlug(ctx context.Context, slug string) (db.ResolveTableSlugRow, bool, error) {
+	row, err := r.q.ResolveTableSlug(ctx, slug)
+	if noRows(err) {
+		return db.ResolveTableSlugRow{}, false, nil
+	}
+	return row, err == nil, err
+}
+
 func (r *pgRepo) ClearMenuGroups(ctx context.Context, tableID uuid.UUID) error {
 	return r.q.ClearTableMenuGroups(ctx, tableID)
 }

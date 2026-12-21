@@ -105,7 +105,7 @@ func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
 // envelope is the minimal shape of the API response envelope the auth-intent test asserts on.
 type envelope struct {
-	OK   bool `json:"ok"`
+	OK   bool   `json:"ok"`
 	Code string `json:"code"`
 	Data struct {
 		Challenge string `json:"challenge"`

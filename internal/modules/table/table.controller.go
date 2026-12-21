@@ -213,3 +213,21 @@ func (ct *controller) scans(c *gin.Context) {
 func (ct *controller) recordScan(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.RecordScan(c.Request.Context(), c.Param("token"), c.Request.UserAgent()))
 }
+
+// slugCheck is GET /owner/table-slug-check?slug=&exclude=<tableId> — the live availability tick next to
+// the table-link field. `exclude` lets a table keep its own slug.
+func (ct *controller) slugCheck(c *gin.Context) {
+	if _, ok := ct.biz(c); !ok {
+		return
+	}
+	var exclude *uuid.UUID
+	if raw := strings.TrimSpace(c.Query("exclude")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			ct.ru.FailCode(c, codes.ReqValidation)
+			return
+		}
+		exclude = &id
+	}
+	httpx.Result(ct.ru, c, ct.svc.CheckSlug(c.Request.Context(), c.Query("slug"), exclude))
+}

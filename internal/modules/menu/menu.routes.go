@@ -15,16 +15,19 @@ import (
 // authoring needs auth + edit-menus; the kitchen board needs auth + sold-out. The resolver +
 // business-info seams + the principal accessor keep this module from importing identity/business.
 type Deps struct {
-	Pool          *pgxpool.Pool
-	RU            *httpx.ResponseUtil
-	Currency      string
-	Tokens        TokenResolver
-	Business      BusinessInfo
-	Principal     PrincipalFunc
-	Auth          gin.HandlerFunc
-	RequireEdit   gin.HandlerFunc // edit-menus
+	Pool           *pgxpool.Pool
+	RU             *httpx.ResponseUtil
+	Currency       string
+	Tokens         TokenResolver
+	Business       BusinessInfo
+	Principal      PrincipalFunc
+	Auth           gin.HandlerFunc
+	RequireEdit    gin.HandlerFunc // edit-menus
 	RequireSoldOut gin.HandlerFunc // sold-out
-	GuestLimiter  gin.HandlerFunc // per-IP rate limit for the public guest read
+	GuestLimiter   gin.HandlerFunc // per-IP rate limit for the public guest read
+	// PreviewSecret signs menu-preview tokens (the server passes its JWT secret; the module derives a
+	// purpose-separated key). Empty ⇒ preview links are disabled.
+	PreviewSecret string
 }
 
 // Module is the assembled menu feature. Its Service is the pricing seam the order module uses.
@@ -41,6 +44,7 @@ type Module struct {
 func New(d Deps) *Module {
 	repo := NewRepo(d.Pool)
 	svc := NewService(repo, d.Tokens, d.Business, d.Currency)
+	svc.previewSecret = d.PreviewSecret
 	return &Module{
 		Service:        svc,
 		controller:     newController(svc, d.RU, d.Principal),
@@ -76,6 +80,17 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		guest.Use(m.guestLimiter)
 	}
 	guest.GET("/:tableToken", m.controller.guestMenu)
+
+	// owner preview: the PUBLIC read (the signed token is the credential; read-only) …
+	preview := r.Group("/menu-preview")
+	if m.guestLimiter != nil {
+		preview.Use(m.guestLimiter)
+	}
+	preview.GET("/:token", m.controller.guestPreview)
+	// … and the AUTHED mint (owner + edit-menus), on its own path so it can't collide with /:id routes.
+	previewLinks := r.Group("/owner/menu-preview-links")
+	previewLinks.Use(m.auth, m.requireEdit)
+	previewLinks.POST("", m.controller.createPreviewLink)
 
 	// owner authoring — auth + edit-menus
 	owner := r.Group("/owner/menu-groups")

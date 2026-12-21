@@ -12,13 +12,13 @@ import (
 
 // --- row aliases ---
 type (
-	MenuGroupRow = db.MenuGroup
-	CategoryRow  = db.Category
-	ItemRow      = db.Item
-	VariationRow = db.Variation
-	SideRow      = db.Side
+	MenuGroupRow    = db.MenuGroup
+	CategoryRow     = db.Category
+	ItemRow         = db.Item
+	VariationRow    = db.Variation
+	SideRow         = db.Side
 	AvailabilityRow = db.AvailabilityState
-	TableRow     = db.Table
+	TableRow        = db.Table
 )
 
 // ============================ GUEST READ (RFC §3c, §10) ============================
@@ -31,6 +31,8 @@ type GuestMenuView struct {
 	Categories []GuestCategory `json:"categories"`
 	Currency   string          `json:"currency"`
 	Settings   GuestSettings   `json:"settings"` // #30 preference-driven guest flags
+	// RequireGuestName: this table asks guests for their name before an order (note-2 #42).
+	RequireGuestName bool `json:"requireGuestName"`
 }
 
 // GuestSettings are the owner preferences (#30) the guest storefront + checkout must read instead of
@@ -52,8 +54,8 @@ type GuestBusiness struct {
 }
 
 type GuestGroup struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
+	ID    string  `json:"id"`
+	Name  string  `json:"name"`
 	Color *string `json:"color"`
 }
 
@@ -64,24 +66,24 @@ type GuestCategory struct {
 }
 
 type GuestItem struct {
-	ID          string          `json:"id"`
-	Name        string          `json:"name"`
-	Tag         *string         `json:"tag"`
-	Description *string         `json:"description"`
-	PhotoURL    *string         `json:"photoUrl"`
-	PrepMinutes *int32          `json:"prepMinutes"`
-	Popular     bool            `json:"popular"`
-	SoldOut     bool            `json:"soldOut"`      // from the availability overlay
-	BasePrice   *money.Money    `json:"basePrice"`    // nil when the item uses variations
-	FromPrice   *money.Money    `json:"fromPrice"`    // "from {min}" when variations exist
+	ID          string           `json:"id"`
+	Name        string           `json:"name"`
+	Tag         *string          `json:"tag"`
+	Description *string          `json:"description"`
+	PhotoURL    *string          `json:"photoUrl"`
+	PrepMinutes *int32           `json:"prepMinutes"`
+	Popular     bool             `json:"popular"`
+	SoldOut     bool             `json:"soldOut"`   // from the availability overlay
+	BasePrice   *money.Money     `json:"basePrice"` // nil when the item uses variations
+	FromPrice   *money.Money     `json:"fromPrice"` // "from {min}" when variations exist
 	Variations  []GuestVariation `json:"variations"`
-	Sides       []GuestSide     `json:"sides"`
+	Sides       []GuestSide      `json:"sides"`
 }
 
 type GuestVariation struct {
 	ID      string       `json:"id"`
 	Label   string       `json:"label"`
-	Price   *money.Money `json:"price"`   // nil = not offered in this variation
+	Price   *money.Money `json:"price"` // nil = not offered in this variation
 	SoldOut bool         `json:"soldOut"`
 }
 
@@ -220,10 +222,10 @@ type ItemView struct {
 
 // KitchenBoardItem is one row on the 86-board (RFC §2.3): an item + its current availability.
 type KitchenBoardItem struct {
-	ItemID  string `json:"itemId"`
-	Name    string `json:"name"`
-	State   string `json:"state"` // available | sold_out | unavailable
-	Until   *time.Time `json:"until"`
+	ItemID string     `json:"itemId"`
+	Name   string     `json:"name"`
+	State  string     `json:"state"` // available | sold_out | unavailable
+	Until  *time.Time `json:"until"`
 }
 
 // --- GAP 2: the kitchen items list ---
@@ -233,14 +235,14 @@ type KitchenBoardItem struct {
 // current availability state, and its sizes (variations) and add-ons (sides) each with their own id
 // and state — so the kitchen can see named dishes and 86 an individual size or add-on by real id.
 type KitchenItemView struct {
-	ItemID     string               `json:"itemId"`
-	Name       string               `json:"name"`
-	GroupID    string               `json:"groupId"`
-	GroupName  string               `json:"groupName"`
-	State      string               `json:"state"` // available | sold_out | unavailable
-	Until      *time.Time           `json:"until"`
-	Variations []KitchenOptionView  `json:"variations"` // sizes; [] when none
-	Sides      []KitchenOptionView  `json:"sides"`       // add-ons; [] when none
+	ItemID     string              `json:"itemId"`
+	Name       string              `json:"name"`
+	GroupID    string              `json:"groupId"`
+	GroupName  string              `json:"groupName"`
+	State      string              `json:"state"` // available | sold_out | unavailable
+	Until      *time.Time          `json:"until"`
+	Variations []KitchenOptionView `json:"variations"` // sizes; [] when none
+	Sides      []KitchenOptionView `json:"sides"`      // add-ons; [] when none
 }
 
 // KitchenOptionView is a size (variation) or add-on (side) with its own availability toggle.
@@ -254,9 +256,9 @@ type KitchenOptionView struct {
 type AvailabilityInput struct {
 	TargetKind string     `json:"targetKind"` // item | variation | side
 	TargetID   string     `json:"targetId"`
-	State      string     `json:"state"`      // available | sold_out | unavailable
-	Until      *time.Time `json:"until"`      // nil = indefinite
-	BranchID   *string    `json:"branchId"`   // nil = all branches
+	State      string     `json:"state"`    // available | sold_out | unavailable
+	Until      *time.Time `json:"until"`    // nil = indefinite
+	BranchID   *string    `json:"branchId"` // nil = all branches
 }
 
 // --- mappers ---

@@ -14,16 +14,16 @@ import (
 // Deps are injected by the composition root. Owner table management needs auth + manage-tables; the
 // scan hit is PUBLIC (a guest opening a QR), rate-limited by the caller's middleware.
 type Deps struct {
-	Pool               *pgxpool.Pool
-	RU                 *httpx.ResponseUtil
-	Log                *slog.Logger
-	GuestBaseURL       string
-	Principal          PrincipalFunc
-	Auth               gin.HandlerFunc
+	Pool                *pgxpool.Pool
+	RU                  *httpx.ResponseUtil
+	Log                 *slog.Logger
+	GuestBaseURL        string
+	Principal           PrincipalFunc
+	Auth                gin.HandlerFunc
 	RequireManageTables gin.HandlerFunc
-	RequireTakeOrders  gin.HandlerFunc // GAP 3: staff floor read of table labels
-	ScanLimiter        gin.HandlerFunc // optional public-hit limiter
-	Occupancy          OccupancyLookup // optional: live occupancy overlay on the owner list (order module)
+	RequireTakeOrders   gin.HandlerFunc // GAP 3: staff floor read of table labels
+	ScanLimiter         gin.HandlerFunc // optional public-hit limiter
+	Occupancy           OccupancyLookup // optional: live occupancy overlay on the owner list (order module)
 }
 
 type Module struct {
@@ -69,6 +69,12 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		owner.GET("/:id/qr", m.controller.qr)
 		owner.GET("/:id/scans", m.controller.scans)
 	}
+
+	// note-2 #42: live availability of a candidate table link. Its own prefix (not /owner/tables/…) so
+	// "slug-check" never collides with the /:id wildcard (gin forbids a static + param child there).
+	check := r.Group("/owner/table-slug-check")
+	check.Use(m.auth, m.requireManageTables)
+	check.GET("", m.controller.slugCheck)
 
 	// GAP 3: staff-reachable table labels for a branch — the kitchen/waiter floor needs real names,
 	// and the owner-only list above (manage-tables) didn't give floor staff access. take-orders gates

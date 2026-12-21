@@ -1,6 +1,7 @@
 package table
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -27,6 +28,70 @@ type TableListFilter struct {
 	AreaID *uuid.UUID // nil ⇒ any area
 }
 
+// QRStyle is how a table's QR is rendered for guests (note-2 #42): the colour of the code, whether the
+// Servd logo sits in the centre, the printed frame, the label printed under the code and the
+// call-to-action printed above it. Stored as JSON on the table; DefaultQRStyle fills anything unset.
+type QRStyle struct {
+	Colour string `json:"colour"` // #RRGGBB
+	Logo   bool   `json:"logo"`
+	Frame  string `json:"frame"` // none | card | tent | sticker
+	Label  string `json:"label"` // printed under the code; "" ⇒ the table's own name
+	CTA    string `json:"cta"`   // printed above the code
+}
+
+// QR frame options.
+const (
+	FrameNone    = "none"
+	FrameCard    = "card"
+	FrameTent    = "tent"
+	FrameSticker = "sticker"
+)
+
+const (
+	defaultQRColour = "#1E3A8A"
+	defaultQRCTA    = "Scan to order & pay"
+)
+
+// DefaultQRStyle is what a table looks like until the owner styles it.
+func DefaultQRStyle() QRStyle {
+	return QRStyle{Colour: defaultQRColour, Logo: true, Frame: FrameCard, Label: "", CTA: defaultQRCTA}
+}
+
+// parseQRStyle reads the stored JSON over the defaults, so a '{}' (or older, partial) value still
+// yields a complete style. A corrupt value falls back to the defaults rather than failing the read.
+func parseQRStyle(raw string) QRStyle {
+	st := DefaultQRStyle()
+	if strings.TrimSpace(raw) == "" || raw == "{}" {
+		return st
+	}
+	var stored struct {
+		Colour *string `json:"colour"`
+		Logo   *bool   `json:"logo"`
+		Frame  *string `json:"frame"`
+		Label  *string `json:"label"`
+		CTA    *string `json:"cta"`
+	}
+	if json.Unmarshal([]byte(raw), &stored) != nil {
+		return st
+	}
+	if stored.Colour != nil {
+		st.Colour = *stored.Colour
+	}
+	if stored.Logo != nil {
+		st.Logo = *stored.Logo
+	}
+	if stored.Frame != nil {
+		st.Frame = *stored.Frame
+	}
+	if stored.Label != nil {
+		st.Label = *stored.Label
+	}
+	if stored.CTA != nil && *stored.CTA != "" {
+		st.CTA = *stored.CTA
+	}
+	return st
+}
+
 // --- wire requests ---
 
 // CreateTableReq creates a table in a branch (optionally an area), minting its QR token.
@@ -37,6 +102,10 @@ type CreateTableReq struct {
 	Seats    int32   `json:"seats"`
 	Tag      *string `json:"tag"`  // FLAG-12: optional short code, e.g. "T1"
 	Note     *string `json:"note"` // FLAG-12: optional free-text, e.g. "Window seat"
+	// note-2 #42 (all optional): the readable table link, the QR styling and the guest-name gate.
+	Slug             *string  `json:"slug"`
+	QRStyle          *QRStyle `json:"qrStyle"`
+	RequireGuestName *bool    `json:"requireGuestName"`
 }
 
 // UpdateTableReq edits a table's label/seats/area. tag/note (FLAG-12): nil = leave unchanged,
@@ -47,6 +116,11 @@ type UpdateTableReq struct {
 	AreaID *string `json:"areaId"`
 	Tag    *string `json:"tag"`
 	Note   *string `json:"note"`
+	// note-2 #42. nil ⇒ unchanged. Slug "" ⇒ clear it (the table falls back to its random QR code).
+	// QRStyle replaces the whole style when present.
+	Slug             *string  `json:"slug"`
+	QRStyle          *QRStyle `json:"qrStyle"`
+	RequireGuestName *bool    `json:"requireGuestName"`
 }
 
 // SetMenuGroupsReq replaces the set of menu groups a table shows.
@@ -66,6 +140,10 @@ type TableView struct {
 	Seats     int32   `json:"seats"`
 	Status    string  `json:"status"`
 	CreatedAt string  `json:"createdAt"`
+	// note-2 #42.
+	Slug             *string `json:"slug"`
+	QRStyle          QRStyle `json:"qrStyle"`
+	RequireGuestName bool    `json:"requireGuestName"`
 	// MenuGroupIDs is populated only on the single-table GET (FLAG-13), so the owner's "change menu
 	// groups" editor can pre-fill the current selection. Omitted (nil) on the list view to avoid an
 	// N+1; present and possibly empty ([]) on GET /owner/tables/:id.
@@ -89,7 +167,17 @@ type QRView struct {
 	TableID string `json:"tableId"`
 	Label   string `json:"label"`
 	Token   string `json:"token"`
-	URL     string `json:"url"` // <guestBase>/m/<code>
+	// Slug is the table's custom short-link code when it has one; URL then uses it instead of Token.
+	Slug *string `json:"slug"`
+	URL  string  `json:"url"` // <guestBase>/m/<slug-or-code>
+}
+
+// SlugCheckView is the availability answer for a candidate table link.
+type SlugCheckView struct {
+	Slug      string `json:"slug"` // the normalised candidate
+	Available bool   `json:"available"`
+	// Reason is "" when available; otherwise "invalid" (bad shape), "reserved" or "taken".
+	Reason string `json:"reason,omitempty"`
 }
 
 // ScanCountView is "scans today" for a table (or the whole business).
@@ -107,6 +195,7 @@ func toTableView(t db.Table) TableView {
 	v := TableView{
 		ID: t.ID.String(), BranchID: t.BranchID.String(), Label: t.Label, Tag: t.Tag, Note: t.Note,
 		Seats: t.Seats, Status: t.Status, CreatedAt: iso(t.CreatedAt),
+		Slug: t.Slug, QRStyle: parseQRStyle(t.QrStyle), RequireGuestName: t.RequireGuestName,
 	}
 	if t.AreaID.Valid {
 		s := uuid.UUID(t.AreaID.Bytes).String()

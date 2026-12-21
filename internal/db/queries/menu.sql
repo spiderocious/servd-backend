@@ -178,9 +178,10 @@ SELECT * FROM tables WHERE branch_id = $1 ORDER BY label;
 SELECT * FROM tables WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
 
 -- name: CreateTable :one
-INSERT INTO tables (business_id, branch_id, area_id, label, seats, tag, note)
+INSERT INTO tables (business_id, branch_id, area_id, label, seats, tag, note, slug, qr_style, require_guest_name)
 VALUES (sqlc.arg(business_id), sqlc.arg(branch_id), sqlc.narg(area_id), sqlc.arg(label),
-        sqlc.arg(seats), sqlc.narg(tag), sqlc.narg(note))
+        sqlc.arg(seats), sqlc.narg(tag), sqlc.narg(note), sqlc.narg(slug), sqlc.arg(qr_style)::jsonb,
+        sqlc.arg(require_guest_name))
 RETURNING *;
 
 -- name: SetTableStatus :exec

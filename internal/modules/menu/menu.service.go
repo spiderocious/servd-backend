@@ -2,6 +2,7 @@ package menu
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -18,6 +19,9 @@ type GuestScope struct {
 	BusinessID uuid.UUID
 	BranchID   uuid.UUID
 	TableID    uuid.UUID
+	// RequireGuestName is the table's "ask for the guest's name before ordering" gate (note-2 #42),
+	// filled by the token resolver adapter and surfaced on GuestMenuView so the guest app can honour it.
+	RequireGuestName bool
 }
 
 // TokenResolver resolves a guest's table token to its scope. ok=false means a bad/inactive token.
@@ -42,6 +46,9 @@ type service struct {
 	tokens   TokenResolver
 	biz      BusinessInfo
 	currency money.Currency
+	// previewSecret signs/verifies menu-preview tokens (see menu.preview.go). Empty ⇒ previews are off.
+	previewSecret string
+	now           func() time.Time // test clock; nil ⇒ time.Now
 }
 
 func NewService(repo Repository, tokens TokenResolver, biz BusinessInfo, currency string) *service {
@@ -111,24 +118,42 @@ func (s *service) GuestMenuByToken(ctx context.Context, token string) httpx.Serv
 		return persist[GuestMenuView]("availability", err)
 	}
 
+	view := GuestMenuView{
+		Business:  GuestBusiness{ID: scope.BusinessID.String(), Name: bizName},
+		MenuGroup: GuestGroup{ID: group.ID.String(), Name: group.Name, Color: group.Color},
+		Currency:  string(cur),
+		Settings:  settings,
+
+		RequireGuestName: scope.RequireGuestName,
+	}
+	cats, err := s.guestCategories(ctx, group, cur, overlay, settings)
+	if err != nil {
+		return persist[GuestMenuView]("guest categories", err)
+	}
+	view.Categories = cats
+	return httpx.Ok(view, CodeGuestMenu)
+}
+
+// guestCategories builds a group's guest-facing category list (visible categories → their guest items
+// with variations/sides, availability overlaid, preference-driven hiding applied). Shared by the real
+// guest menu and the owner preview so both render identically.
+func (s *service) guestCategories(ctx context.Context, group MenuGroupRow, cur money.Currency, overlay map[availKey]string, settings GuestSettings) ([]GuestCategory, error) {
 	cats, err := s.repo.ListVisibleCategories(ctx, group.ID)
 	if err != nil {
-		return persist[GuestMenuView]("categories", err)
+		return nil, fmt.Errorf("categories: %w", err)
 	}
 	items, err := s.repo.ListItemsForGuest(ctx, group.ID)
 	if err != nil {
-		return persist[GuestMenuView]("items", err)
+		return nil, fmt.Errorf("items: %w", err)
 	}
 	variations, err := s.repo.ListVariationsForGroup(ctx, group.ID)
 	if err != nil {
-		return persist[GuestMenuView]("variations", err)
+		return nil, fmt.Errorf("variations: %w", err)
 	}
 	sides, err := s.repo.ListSidesForGroup(ctx, group.ID)
 	if err != nil {
-		return persist[GuestMenuView]("sides", err)
+		return nil, fmt.Errorf("sides: %w", err)
 	}
-
-	// index variations by set, sides by set
 	varsBySet := map[uuid.UUID][]VariationRow{}
 	for _, v := range variations {
 		varsBySet[v.VariationSetID] = append(varsBySet[v.VariationSetID], v)
@@ -141,13 +166,7 @@ func (s *service) GuestMenuByToken(ctx context.Context, token string) httpx.Serv
 	for _, it := range items {
 		itemsByCat[it.CategoryID] = append(itemsByCat[it.CategoryID], it)
 	}
-
-	view := GuestMenuView{
-		Business:  GuestBusiness{ID: scope.BusinessID.String(), Name: bizName},
-		MenuGroup: GuestGroup{ID: group.ID.String(), Name: group.Name, Color: group.Color},
-		Currency:  string(cur),
-		Settings:  settings,
-	}
+	var out []GuestCategory
 	for _, c := range cats {
 		gc := GuestCategory{ID: c.ID.String(), Name: c.Name}
 		for _, it := range itemsByCat[c.ID] {
@@ -165,10 +184,10 @@ func (s *service) GuestMenuByToken(ctx context.Context, token string) httpx.Serv
 		}
 		// show a category even if empty? No — guests shouldn't see empty tabs.
 		if len(gc.Items) > 0 {
-			view.Categories = append(view.Categories, gc)
+			out = append(out, gc)
 		}
 	}
-	return httpx.Ok(view, CodeGuestMenu)
+	return out, nil
 }
 
 // pickLiveGroup chooses the guest's active menu group: if the table has assigned groups, the first

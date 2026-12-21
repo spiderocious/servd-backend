@@ -7,7 +7,13 @@
 -- name: UpdateTable :one
 UPDATE tables
 SET label = sqlc.arg(label), seats = sqlc.arg(seats), area_id = sqlc.narg(area_id),
-    tag = sqlc.narg(tag), note = sqlc.narg(note), updated_at = now()
+    tag = sqlc.narg(tag), note = sqlc.narg(note),
+    -- slug / qr_style / require_guest_name: a NULL arg leaves the column unchanged (set_* flags let the
+    -- caller also CLEAR the slug, which a bare COALESCE can't express).
+    slug = CASE WHEN sqlc.arg(set_slug)::boolean THEN sqlc.narg(slug) ELSE slug END,
+    qr_style = COALESCE(sqlc.narg(qr_style)::jsonb, qr_style),
+    require_guest_name = COALESCE(sqlc.narg(require_guest_name)::boolean, require_guest_name),
+    updated_at = now()
 WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
 RETURNING *;
 
@@ -31,6 +37,25 @@ ORDER BY label;
 SELECT * FROM tables
 WHERE business_id = sqlc.arg(business_id) AND branch_id = sqlc.arg(branch_id)
 ORDER BY label;
+
+-- ===== custom slug (the readable short-link code) =====
+
+-- name: TableSlugTaken :one
+-- True when ANOTHER table (any business — the slug is the path of a shared public URL) already uses
+-- this slug, case-insensitively. exclude_id lets a table keep its own slug.
+SELECT EXISTS (
+  SELECT 1 FROM tables
+  WHERE lower(slug) = lower(sqlc.arg(slug)) AND id <> sqlc.arg(exclude_id)
+) AS taken;
+
+-- name: TokenCodeTaken :one
+-- True when the string is already a QR token, so a slug can never shadow a printed code.
+SELECT EXISTS (SELECT 1 FROM table_tokens WHERE token = sqlc.arg(token)) AS taken;
+
+-- name: ResolveTableSlug :one
+-- The guest-side fallback of identity.ResolveTableToken: a slug identifies its table exactly like a
+-- token does (business + branch + table).
+SELECT id, business_id, branch_id FROM tables WHERE lower(slug) = lower(sqlc.arg(slug));
 
 -- ===== QR tokens (one active token per table, baked into the QR) =====
 

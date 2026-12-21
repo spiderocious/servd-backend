@@ -486,6 +486,9 @@ type Querier interface {
 	// funds are available again; flipping it back to 'approved' lets the worker re-execute it (re-hold
 	// + re-transfer). Only a failed payout is re-queable; the status guard makes it idempotent.
 	RequeueFailedPayout(ctx context.Context, arg RequeueFailedPayoutParams) (Payout, error)
+	// The guest-side fallback of identity.ResolveTableToken: a slug identifies its table exactly like a
+	// token does (business + branch + table).
+	ResolveTableSlug(ctx context.Context, slug string) (ResolveTableSlugRow, error)
 	ResolveTableToken(ctx context.Context, token string) (TableToken, error)
 	ResumeShift(ctx context.Context, arg ResumeShiftParams) (Shift, error)
 	ResumeSubscription(ctx context.Context, arg ResumeSubscriptionParams) (Subscription, error)
@@ -560,6 +563,12 @@ type Querier interface {
 	SumRefundedMinorForPayment(ctx context.Context, paymentID pgtype.UUID) (int64, error)
 	// Admin console suspend (RFC §7d.i). Records who/why/when; businesses.status stays source of truth.
 	SuspendBusiness(ctx context.Context, arg SuspendBusinessParams) error
+	// ===== custom slug (the readable short-link code) =====
+	// True when ANOTHER table (any business — the slug is the path of a shared public URL) already uses
+	// this slug, case-insensitively. exclude_id lets a table keep its own slug.
+	TableSlugTaken(ctx context.Context, arg TableSlugTakenParams) (bool, error)
+	// True when the string is already a QR token, so a slug can never shadow a printed code.
+	TokenCodeTaken(ctx context.Context, token string) (bool, error)
 	TouchAdminSeen(ctx context.Context, id uuid.UUID) error
 	// #8: stamp a user's last activity (set on every token mint — login/refresh). The Staff screen's
 	// "Last active" column reads this; a never-signed-in invited staffer keeps NULL.

@@ -1,0 +1,4 @@
+DROP INDEX IF EXISTS uq_tables_slug;
+ALTER TABLE tables DROP COLUMN IF EXISTS require_guest_name;
+ALTER TABLE tables DROP COLUMN IF EXISTS qr_style;
+ALTER TABLE tables DROP COLUMN IF EXISTS slug;

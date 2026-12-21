@@ -3,6 +3,7 @@ package table
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -60,9 +61,31 @@ func (s *service) Create(ctx context.Context, businessID uuid.UUID, req CreateTa
 		}
 		areaID = &a
 	}
+	// note-2 #42: slug / QR style / guest-name gate.
+	var slug *string
+	if req.Slug != nil {
+		sl, f := s.resolveSlugInput(ctx, *req.Slug, uuid.Nil)
+		if f != nil {
+			return httpx.Err[TableView](*f)
+		}
+		slug = sl
+	}
+	style := DefaultQRStyle()
+	if req.QRStyle != nil {
+		st, fields := validateQRStyle(*req.QRStyle)
+		if fields != nil {
+			return failFields[TableView](CodeValidation, fields)
+		}
+		style = st
+	}
+	styleJSON, err := json.Marshal(style)
+	if err != nil {
+		return persist[TableView]("encode qr style", err)
+	}
 	t, err := s.repo.Create(ctx, db.CreateTableParams{
 		BusinessID: businessID, BranchID: branchID, AreaID: optUUID(areaID), Label: strings.TrimSpace(req.Label), Seats: seats,
 		Tag: trimOptText(req.Tag), Note: trimOptText(req.Note),
+		Slug: slug, QrStyle: string(styleJSON), RequireGuestName: req.RequireGuestName != nil && *req.RequireGuestName,
 	})
 	if err != nil {
 		return persist[TableView]("create table", err)
@@ -170,8 +193,32 @@ func (s *service) Update(ctx context.Context, businessID, id uuid.UUID, req Upda
 	if req.Note != nil {
 		note = trimOptText(req.Note)
 	}
+	// note-2 #42. A nil pointer leaves the stored value unchanged. Slug "" CLEARS it; a non-empty slug is
+	// validated + uniqueness-checked (excluding this table, so re-saving its own slug is fine).
+	var slug *string
+	setSlug := false
+	if req.Slug != nil {
+		sl, f := s.resolveSlugInput(ctx, *req.Slug, id)
+		if f != nil {
+			return httpx.Err[TableView](*f)
+		}
+		slug, setSlug = sl, true
+	}
+	var styleJSON []byte
+	if req.QRStyle != nil {
+		st, fields := validateQRStyle(*req.QRStyle)
+		if fields != nil {
+			return failFields[TableView](CodeValidation, fields)
+		}
+		b, err := json.Marshal(st)
+		if err != nil {
+			return persist[TableView]("encode qr style", err)
+		}
+		styleJSON = b
+	}
 	t, err := s.repo.Update(ctx, db.UpdateTableParams{
 		Label: label, Seats: seats, AreaID: optUUID(areaID), Tag: tag, Note: note, ID: id, BusinessID: businessID,
+		SetSlug: setSlug, Slug: slug, QrStyle: styleJSON, RequireGuestName: req.RequireGuestName,
 	})
 	if err != nil {
 		return persist[TableView]("update table", err)
@@ -285,8 +332,12 @@ func (s *service) QR(ctx context.Context, businessID, id uuid.UUID) httpx.Servic
 			return persist[QRView]("mint token", err)
 		}
 	}
+	code := token
+	if t.Slug != nil && *t.Slug != "" {
+		code = *t.Slug // the readable link, when the owner set one
+	}
 	return httpx.Ok(QRView{
-		TableID: id.String(), Label: t.Label, Token: token, URL: s.guestBase + "/m/" + token,
+		TableID: id.String(), Label: t.Label, Token: token, Slug: t.Slug, URL: s.guestBase + "/m/" + code,
 	}, CodeQR)
 }
 
@@ -315,7 +366,18 @@ func (s *service) RecordScan(ctx context.Context, token, userAgent string) httpx
 		return persist[struct{}]("resolve token", err)
 	}
 	if !found {
-		return httpx.Ok(struct{}{}, CodeScanRecorded) // unknown token — nothing to record, no leak
+		// Not a QR code — it may be a table's custom link (slug), which identifies the table the same way.
+		row, ok, serr := s.repo.ResolveSlug(ctx, strings.TrimSpace(token))
+		if serr != nil {
+			return persist[struct{}]("resolve slug", serr)
+		}
+		if !ok {
+			return httpx.Ok(struct{}{}, CodeScanRecorded) // unknown code — nothing to record, no leak
+		}
+		if err := s.repo.RecordScan(ctx, row.BusinessID, row.BranchID, row.ID, uaClass(userAgent)); err != nil {
+			return persist[struct{}]("record scan", err)
+		}
+		return httpx.Ok(struct{}{}, CodeScanRecorded)
 	}
 	if err := s.repo.RecordScan(ctx, tok.BusinessID, tok.BranchID, tok.TableID, uaClass(userAgent)); err != nil {
 		return persist[struct{}]("record scan", err)

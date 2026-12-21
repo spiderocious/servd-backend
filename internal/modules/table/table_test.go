@@ -330,7 +330,7 @@ func TestUaClass(t *testing.T) {
 	cases := map[string]string{
 		"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)": uaIOS,
 		"Mozilla/5.0 (Linux; Android 14)":          uaAndroid,
-		"curl/8.0":                                  uaOther,
+		"curl/8.0":                                 uaOther,
 	}
 	for ua, want := range cases {
 		if got := uaClass(ua); got != want {
