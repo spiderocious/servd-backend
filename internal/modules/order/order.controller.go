@@ -69,6 +69,15 @@ func (ct *controller) place(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.PlaceOrder(c.Request.Context(), c.Param("tableToken"), req))
 }
 
+// quote prices a basket (no persistence) so the guest can see taxes + total before sending the order.
+func (ct *controller) quote(c *gin.Context) {
+	var req PlaceOrderReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.QuoteOrder(c.Request.Context(), c.Param("tableToken"), req))
+}
+
 func (ct *controller) track(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.TrackOrder(c.Request.Context(), c.Param("ref")))
 }

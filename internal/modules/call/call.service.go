@@ -85,7 +85,7 @@ func (s *service) CreateGuestCall(ctx context.Context, token string, req CreateC
 	if txErr != nil {
 		return persist[CallGuestView]("create guest call", txErr)
 	}
-	return httpx.Ok(toGuestView(out), CodeCallCreated)
+	return httpx.Ok(s.guestView(ctx, out), CodeCallCreated)
 }
 
 // TrackCall is GET /calls/:id — the guest modal, by the id it holds.
@@ -97,7 +97,7 @@ func (s *service) TrackCall(ctx context.Context, id uuid.UUID) httpx.ServiceResu
 	if !found {
 		return fail[CallGuestView](CodeCallNotFound)
 	}
-	return httpx.Ok(toGuestView(c), CodeCallDetail)
+	return httpx.Ok(s.guestView(ctx, c), CodeCallDetail)
 }
 
 // CancelGuestCall is POST /calls/:id/cancel — the guest cancels their own waiting call.
@@ -125,7 +125,7 @@ func (s *service) CancelGuestCall(ctx context.Context, id uuid.UUID) httpx.Servi
 		}
 		return fail[CallGuestView](CodeAlreadyClosed)
 	}
-	return httpx.Ok(toGuestView(out), CodeCallCancelled)
+	return httpx.Ok(s.guestView(ctx, out), CodeCallCancelled)
 }
 
 // ============================ kitchen create ============================
@@ -365,4 +365,16 @@ func (s *service) viewWithReason(ctx context.Context, c db.Call) CallView {
 		}
 	}
 	return toCallView(c, label)
+}
+
+// guestView is toGuestView plus the display strings the guest modal shows (reason, table, waiter).
+func (s *service) guestView(ctx context.Context, c db.Call) CallGuestView {
+	v := toGuestView(c)
+	reason, table, waiter := s.repo.GuestDetails(ctx, c)
+	if reason != "" {
+		v.ReasonLabel = &reason
+	}
+	v.TableLabel = table
+	v.WaiterName = firstName(waiter)
+	return v
 }

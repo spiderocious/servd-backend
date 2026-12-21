@@ -37,6 +37,32 @@ func persist[T any](what string, err error) httpx.ServiceResult[T] {
 	return httpx.Err[T](httpx.NewFailure(CodePersist).WithDiagnostic(what + ": " + err.Error()))
 }
 
+// qrLink is the guest short link for a table: its custom slug when it has one, else its QR code.
+func (s *service) qrLink(slug *string, token string) *string {
+	code := token
+	if slug != nil && *slug != "" {
+		code = *slug
+	}
+	if code == "" {
+		return nil
+	}
+	u := s.guestBase + "/m/" + code
+	return &u
+}
+
+// withQR fills a single table view's QR link from its active token (one indexed read). A lookup failure
+// just leaves the link null — it must never fail the call the view belongs to.
+func (s *service) withQR(ctx context.Context, v TableView) TableView {
+	id, err := uuid.Parse(v.ID)
+	if err != nil {
+		return v
+	}
+	if tok, ok, err := s.repo.GetActiveToken(ctx, id); err == nil && ok {
+		v.QRURL = s.qrLink(v.Slug, tok.Token)
+	}
+	return v
+}
+
 // ============================ create / list / get ============================
 
 // Create makes a table and mints its QR token in a best-effort follow-up (a table with no token is
@@ -91,8 +117,12 @@ func (s *service) Create(ctx context.Context, businessID uuid.UUID, req CreateTa
 		return persist[TableView]("create table", err)
 	}
 	// mint its first QR token (best-effort; QR endpoint re-issues if this ever missed).
-	_ = s.repo.CreateToken(ctx, newToken(), t.ID, branchID, businessID)
-	return httpx.Ok(toTableView(t), CodeTableCreated)
+	token := newToken()
+	v := toTableView(t)
+	if err := s.repo.CreateToken(ctx, token, t.ID, branchID, businessID); err == nil {
+		v.QRURL = s.qrLink(v.Slug, token)
+	}
+	return httpx.Ok(v, CodeTableCreated)
 }
 
 func (s *service) List(ctx context.Context, businessID uuid.UUID, f TableListFilter) httpx.ServiceResult[[]TableView] {
@@ -109,9 +139,12 @@ func (s *service) List(ctx context.Context, businessID uuid.UUID, f TableListFil
 			occ = m
 		}
 	}
+	// Every row's QR link from ONE token read (best-effort: a failure leaves the links null).
+	tokens, _ := s.repo.ActiveTokensForBusiness(ctx, businessID)
 	out := make([]TableView, 0, len(rows))
 	for _, t := range rows {
 		v := toTableView(t)
+		v.QRURL = s.qrLink(t.Slug, tokens[t.ID])
 		if o, ok := occ[t.ID]; ok {
 			v.Occupancy = &TableOccupancyView{
 				SessionID: o.SessionID.String(), SeatedCount: o.SeatedCount, OpenedAt: iso(o.OpenedAt),
@@ -145,7 +178,7 @@ func (s *service) Get(ctx context.Context, businessID, id uuid.UUID) httpx.Servi
 	if !found {
 		return fail[TableView](CodeTableNotFound)
 	}
-	v := toTableView(t)
+	v := s.withQR(ctx, toTableView(t))
 	// FLAG-13: include the table's current menu-group selection so the owner's editor can pre-fill.
 	// A read failure here must not sink the whole detail call, so fall back to an empty (non-nil)
 	// list rather than erroring.
@@ -223,7 +256,7 @@ func (s *service) Update(ctx context.Context, businessID, id uuid.UUID, req Upda
 	if err != nil {
 		return persist[TableView]("update table", err)
 	}
-	return httpx.Ok(toTableView(t), CodeTableUpdated)
+	return httpx.Ok(s.withQR(ctx, toTableView(t)), CodeTableUpdated)
 }
 
 func (s *service) Delete(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[struct{}] {
@@ -258,7 +291,7 @@ func (s *service) Pause(ctx context.Context, businessID, id uuid.UUID) httpx.Ser
 		return persist[TableView]("pause table", err)
 	}
 	t.Status = StatusPaused
-	return httpx.Ok(toTableView(t), CodeTablePaused)
+	return httpx.Ok(s.withQR(ctx, toTableView(t)), CodeTablePaused)
 }
 
 func (s *service) Resume(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[TableView] {
@@ -276,7 +309,7 @@ func (s *service) Resume(ctx context.Context, businessID, id uuid.UUID) httpx.Se
 		return persist[TableView]("resume table", err)
 	}
 	t.Status = StatusActive
-	return httpx.Ok(toTableView(t), CodeTableResumed)
+	return httpx.Ok(s.withQR(ctx, toTableView(t)), CodeTableResumed)
 }
 
 // ============================ menu-group assignment ============================

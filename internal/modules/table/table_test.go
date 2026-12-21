@@ -34,7 +34,8 @@ func newFakeRepo() *fakeRepo {
 
 func (f *fakeRepo) Create(ctx context.Context, p db.CreateTableParams) (db.Table, error) {
 	t := db.Table{ID: uuid.New(), BusinessID: p.BusinessID, BranchID: p.BranchID, AreaID: p.AreaID,
-		Label: p.Label, Seats: p.Seats, Tag: p.Tag, Note: p.Note, Status: StatusActive, CreatedAt: time.Now()}
+		Label: p.Label, Seats: p.Seats, Tag: p.Tag, Note: p.Note, Status: StatusActive, CreatedAt: time.Now(),
+		Slug: p.Slug, QrStyle: p.QrStyle, RequireGuestName: p.RequireGuestName}
 	f.tables[t.ID] = t
 	return t, nil
 }
@@ -73,8 +74,37 @@ func (f *fakeRepo) ListForBranch(ctx context.Context, businessID, branchID uuid.
 func (f *fakeRepo) Update(ctx context.Context, p db.UpdateTableParams) (db.Table, error) {
 	t := f.tables[p.ID]
 	t.Label, t.Seats, t.AreaID, t.Tag, t.Note = p.Label, p.Seats, p.AreaID, p.Tag, p.Note
+	if p.SetSlug {
+		t.Slug = p.Slug
+	}
+	if p.QrStyle != nil {
+		t.QrStyle = string(p.QrStyle)
+	}
+	if p.RequireGuestName != nil {
+		t.RequireGuestName = *p.RequireGuestName
+	}
 	f.tables[p.ID] = t
 	return t, nil
+}
+func (f *fakeRepo) SlugTaken(ctx context.Context, slug string, excludeID uuid.UUID) (bool, error) {
+	for id, t := range f.tables {
+		if id != excludeID && t.Slug != nil && strings.EqualFold(*t.Slug, slug) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+func (f *fakeRepo) TokenCodeTaken(ctx context.Context, token string) (bool, error) {
+	_, ok := f.byToken[token]
+	return ok, nil
+}
+func (f *fakeRepo) ResolveSlug(ctx context.Context, slug string) (db.ResolveTableSlugRow, bool, error) {
+	for id, t := range f.tables {
+		if t.Slug != nil && strings.EqualFold(*t.Slug, slug) {
+			return db.ResolveTableSlugRow{ID: id, BusinessID: t.BusinessID, BranchID: t.BranchID}, true, nil
+		}
+	}
+	return db.ResolveTableSlugRow{}, false, nil
 }
 func (f *fakeRepo) SetStatus(ctx context.Context, businessID, id uuid.UUID, status string) error {
 	t := f.tables[id]
@@ -99,6 +129,15 @@ func (f *fakeRepo) GetActiveToken(ctx context.Context, tableID uuid.UUID) (db.Ta
 func (f *fakeRepo) DeactivateTokens(ctx context.Context, tableID uuid.UUID) error {
 	delete(f.tokens, tableID)
 	return nil
+}
+func (f *fakeRepo) ActiveTokensForBusiness(ctx context.Context, businessID uuid.UUID) (map[uuid.UUID]string, error) {
+	out := map[uuid.UUID]string{}
+	for tid, tok := range f.tokens {
+		if tok.BusinessID == businessID {
+			out[tid] = tok.Token
+		}
+	}
+	return out, nil
 }
 func (f *fakeRepo) ResolveToken(ctx context.Context, token string) (db.TableToken, bool, error) {
 	tok, ok := f.byToken[token]
@@ -484,10 +523,225 @@ func TestCodesDistinct(t *testing.T) {
 		CodeTableCreated, CodeTableList, CodeTableDetail, CodeTableUpdated, CodeTableDeleted,
 		CodeTablePaused, CodeTableResumed, CodeMenuGroupsSet, CodeQR, CodeScanRecorded, CodeScanCount,
 		CodeValidation, CodeTableNotFound, CodeAlreadyPaused, CodeAlreadyActive, CodePersist,
+		CodeSlugChecked, CodeSlugTaken,
 	} {
 		if seen[c.Identity] {
 			t.Fatalf("duplicate code identity %s", c.Identity)
 		}
 		seen[c.Identity] = true
+	}
+}
+
+// ============================ note-2 #42: table link (slug), QR style, guest-name gate ============================
+
+func sp(s string) *string { return &s }
+
+func TestCreate_DefaultsQRStyleAndGuestName(t *testing.T) {
+	f := newFakeRepo()
+	res := newSvc(f).Create(context.Background(), uuid.New(), CreateTableReq{BranchID: uuid.NewString(), Label: "T1"})
+	assertOk(t, res, CodeTableCreated)
+	v := res.Value()
+	if v.Slug != nil || v.RequireGuestName {
+		t.Fatalf("a fresh table has no slug and no guest-name gate: %+v", v)
+	}
+	if v.QRStyle != DefaultQRStyle() {
+		t.Fatalf("expected the default QR style, got %+v", v.QRStyle)
+	}
+}
+
+func TestCreate_StoresSlugStyleAndGuestName(t *testing.T) {
+	f := newFakeRepo()
+	yes := true
+	style := QRStyle{Colour: "#c0261c", Logo: false, Frame: FrameTent, Label: "Corner 4", CTA: "Scan to pay"}
+	res := newSvc(f).Create(context.Background(), uuid.New(), CreateTableReq{
+		BranchID: uuid.NewString(), Label: "T4", Slug: sp("  Pepper-Soup-T04 "), QRStyle: &style, RequireGuestName: &yes,
+	})
+	assertOk(t, res, CodeTableCreated)
+	v := res.Value()
+	if v.Slug == nil || *v.Slug != "pepper-soup-t04" {
+		t.Fatalf("slug should be normalised to lowercase: %v", v.Slug)
+	}
+	if v.QRStyle.Colour != "#C0261C" || v.QRStyle.Frame != FrameTent || v.QRStyle.Logo || v.QRStyle.Label != "Corner 4" || v.QRStyle.CTA != "Scan to pay" {
+		t.Fatalf("style not stored/normalised: %+v", v.QRStyle)
+	}
+	if !v.RequireGuestName {
+		t.Fatal("the guest-name gate should be stored")
+	}
+}
+
+func TestSlug_Validation(t *testing.T) {
+	svc := newSvc(newFakeRepo())
+	ctx := context.Background()
+	for name, slug := range map[string]string{
+		"too short": "ab", "uppercase symbols": "no spaces here", "leading hyphen": "-abc", "trailing hyphen": "abc-",
+		"double hyphen": "ab--cd", "unicode": "café-bar", "too long": strings.Repeat("a", 41),
+	} {
+		r := svc.CheckSlug(ctx, slug, nil)
+		assertOk(t, r, CodeSlugChecked)
+		if r.Value().Available || r.Value().Reason != "invalid" {
+			t.Errorf("%s (%q) should be invalid, got %+v", name, slug, r.Value())
+		}
+	}
+	r := svc.CheckSlug(ctx, "Owner", nil)
+	if r.Value().Available || r.Value().Reason != "reserved" {
+		t.Errorf("reserved word must be rejected: %+v", r.Value())
+	}
+	ok := svc.CheckSlug(ctx, "peppersoup-t04", nil)
+	if !ok.Value().Available || ok.Value().Reason != "" {
+		t.Errorf("a clean slug should be available: %+v", ok.Value())
+	}
+	assertFail(t, svc.CheckSlug(ctx, "  ", nil), CodeValidation)
+}
+
+func TestSlug_TakenByAnotherTableButNotByItself(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f)
+	ctx := context.Background()
+	biz, branch := uuid.New(), uuid.NewString()
+	a := svc.Create(ctx, biz, CreateTableReq{BranchID: branch, Label: "A", Slug: sp("corner-table")}).Value()
+	// another table (even another business — the slug is a shared public path) cannot take it
+	assertFail(t, svc.Create(ctx, uuid.New(), CreateTableReq{BranchID: branch, Label: "B", Slug: sp("Corner-Table")}), CodeSlugTaken)
+	chk := svc.CheckSlug(ctx, "corner-table", nil)
+	if chk.Value().Available || chk.Value().Reason != "taken" {
+		t.Fatalf("should report taken: %+v", chk.Value())
+	}
+	// ...but the owning table keeps it (exclude) and can re-save it
+	id := uuid.MustParse(a.ID)
+	if own := svc.CheckSlug(ctx, "corner-table", &id); !own.Value().Available {
+		t.Fatalf("a table must be able to keep its own slug: %+v", own.Value())
+	}
+	assertOk(t, svc.Update(ctx, biz, id, UpdateTableReq{Slug: sp("corner-table")}), CodeTableUpdated)
+}
+
+func TestSlug_CannotShadowARealQRCode(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f)
+	ctx := context.Background()
+	biz := uuid.New()
+	tb := svc.Create(ctx, biz, CreateTableReq{BranchID: uuid.NewString(), Label: "T1"}).Value()
+	qr := svc.QR(ctx, biz, uuid.MustParse(tb.ID)).Value()
+	// QR codes are mixed-case; a slug is lowercase, so shadow only matters for an all-lowercase code.
+	f.byToken["lowercasecode"] = db.TableToken{Token: "lowercasecode", Active: true}
+	r := svc.CheckSlug(ctx, "lowercasecode", nil)
+	if r.Value().Available || r.Value().Reason != "taken" {
+		t.Fatalf("a slug equal to a real QR code must be rejected: %+v (token %s)", r.Value(), qr.Token)
+	}
+}
+
+func TestUpdate_SetClearAndKeepSlug(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f)
+	ctx := context.Background()
+	biz := uuid.New()
+	id := uuid.MustParse(svc.Create(ctx, biz, CreateTableReq{BranchID: uuid.NewString(), Label: "T1", Slug: sp("first-link")}).Value().ID)
+
+	// nil slug leaves it alone
+	if v := svc.Update(ctx, biz, id, UpdateTableReq{Label: "T1b"}).Value(); v.Slug == nil || *v.Slug != "first-link" {
+		t.Fatalf("an update that omits slug must keep it: %v", v.Slug)
+	}
+	// a new slug replaces it
+	if v := svc.Update(ctx, biz, id, UpdateTableReq{Slug: sp("second-link")}).Value(); v.Slug == nil || *v.Slug != "second-link" {
+		t.Fatalf("slug not replaced: %v", v.Slug)
+	}
+	// "" clears it
+	if v := svc.Update(ctx, biz, id, UpdateTableReq{Slug: sp("")}).Value(); v.Slug != nil {
+		t.Fatalf("an empty slug must clear it: %v", *v.Slug)
+	}
+	// invalid is rejected and nothing changes
+	assertFail(t, svc.Update(ctx, biz, id, UpdateTableReq{Slug: sp("x")}), CodeValidation)
+}
+
+func TestUpdate_QRStyleAndGuestName(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f)
+	ctx := context.Background()
+	biz := uuid.New()
+	id := uuid.MustParse(svc.Create(ctx, biz, CreateTableReq{BranchID: uuid.NewString(), Label: "T1"}).Value().ID)
+	yes := true
+	v := svc.Update(ctx, biz, id, UpdateTableReq{QRStyle: &QRStyle{Colour: "#157F3D", Logo: true, Frame: FrameSticker, CTA: ""}, RequireGuestName: &yes}).Value()
+	if v.QRStyle.Colour != "#157F3D" || v.QRStyle.Frame != FrameSticker || v.QRStyle.CTA != defaultQRCTA || !v.RequireGuestName {
+		t.Fatalf("style/guest-name not applied (empty CTA falls back to the default): %+v", v)
+	}
+	// an update with neither leaves both alone
+	v = svc.Update(ctx, biz, id, UpdateTableReq{Label: "renamed"}).Value()
+	if v.QRStyle.Colour != "#157F3D" || !v.RequireGuestName {
+		t.Fatalf("omitted style/guest-name must be preserved: %+v", v)
+	}
+	for name, bad := range map[string]QRStyle{
+		"bad colour": {Colour: "blue", Frame: FrameCard},
+		"bad frame":  {Colour: "#112233", Frame: "poster"},
+		"long label": {Colour: "#112233", Frame: FrameCard, Label: strings.Repeat("x", 41)},
+		"long cta":   {Colour: "#112233", Frame: FrameCard, CTA: strings.Repeat("x", 41)},
+	} {
+		bad := bad
+		if r := svc.Update(ctx, biz, id, UpdateTableReq{QRStyle: &bad}); r.IsOk() || r.Failure().Code.Identity != CodeValidation.Identity {
+			t.Errorf("%s should fail validation", name)
+		}
+	}
+}
+
+func TestQR_UsesSlugWhenSet(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f)
+	ctx := context.Background()
+	biz := uuid.New()
+	tb := svc.Create(ctx, biz, CreateTableReq{BranchID: uuid.NewString(), Label: "T1", Slug: sp("peppersoup-t01")}).Value()
+	qr := svc.QR(ctx, biz, uuid.MustParse(tb.ID)).Value()
+	if qr.URL != "https://getservd.io/m/peppersoup-t01" {
+		t.Fatalf("the printed link should use the slug, got %s", qr.URL)
+	}
+	if qr.Token == "" || qr.Slug == nil {
+		t.Fatalf("the random QR code stays available alongside the slug: %+v", qr)
+	}
+	svc.Update(ctx, biz, uuid.MustParse(tb.ID), UpdateTableReq{Slug: sp("")})
+	if got := svc.QR(ctx, biz, uuid.MustParse(tb.ID)).Value().URL; got != "https://getservd.io/m/"+qr.Token {
+		t.Fatalf("clearing the slug returns the link to the random code, got %s", got)
+	}
+}
+
+func TestRecordScan_ResolvesASlug(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f)
+	ctx := context.Background()
+	biz := uuid.New()
+	tb := svc.Create(ctx, biz, CreateTableReq{BranchID: uuid.NewString(), Label: "T1", Slug: sp("scan-me-now")}).Value()
+	assertOk(t, svc.RecordScan(ctx, "Scan-Me-Now", "Mozilla"), CodeScanRecorded)
+	if f.scans[uuid.MustParse(tb.ID)] != 1 {
+		t.Fatalf("a scan by slug should count against its table, got %d", f.scans[uuid.MustParse(tb.ID)])
+	}
+	assertOk(t, svc.RecordScan(ctx, "unknown-link", "Mozilla"), CodeScanRecorded) // unknown: ack, record nothing
+}
+
+func TestTableViews_CarryTheQRLink(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f)
+	ctx := context.Background()
+	biz := uuid.New()
+	a := svc.Create(ctx, biz, CreateTableReq{BranchID: uuid.NewString(), Label: "A"}).Value()
+	b := svc.Create(ctx, biz, CreateTableReq{BranchID: uuid.NewString(), Label: "B", Slug: sp("b-link")}).Value()
+	if a.QRURL == nil || !strings.HasPrefix(*a.QRURL, "https://getservd.io/m/") || strings.HasSuffix(*a.QRURL, "/m/") {
+		t.Fatalf("create should return the QR link built from the minted code: %v", a.QRURL)
+	}
+	if b.QRURL == nil || *b.QRURL != "https://getservd.io/m/b-link" {
+		t.Fatalf("a table with a slug links by slug: %v", b.QRURL)
+	}
+	// the owner list carries every row's link, from one batch read
+	byLabel := map[string]*string{}
+	for _, v := range svc.List(ctx, biz, TableListFilter{}).Value() {
+		byLabel[v.Label] = v.QRURL
+	}
+	if byLabel["A"] == nil || *byLabel["A"] != *a.QRURL || byLabel["B"] == nil || *byLabel["B"] != "https://getservd.io/m/b-link" {
+		t.Fatalf("list rows must carry their QR links: %v", byLabel)
+	}
+	// get / update / pause keep it too
+	id := uuid.MustParse(a.ID)
+	if v := svc.Get(ctx, biz, id).Value(); v.QRURL == nil || *v.QRURL != *a.QRURL {
+		t.Fatalf("get: %v", v.QRURL)
+	}
+	if v := svc.Update(ctx, biz, id, UpdateTableReq{Label: "A2"}).Value(); v.QRURL == nil {
+		t.Fatal("update must keep the link")
+	}
+	if v := svc.Pause(ctx, biz, id).Value(); v.QRURL == nil {
+		t.Fatal("pause must keep the link")
 	}
 }

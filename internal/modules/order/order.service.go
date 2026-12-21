@@ -108,6 +108,134 @@ func (s *service) PlaceOrder(ctx context.Context, token string, req PlaceOrderRe
 	return s.placeInScope(ctx, scope, req)
 }
 
+// pendingLine is one priced, snapshotted order line waiting to be inserted.
+type pendingLine struct {
+	params db.CreateOrderLineParams
+}
+
+// priceLines validates and prices every requested line server-side against the live menu (the guest
+// never sends a price), returning the rows to insert and the subtotal in minor units. It is the single
+// pricing pipeline shared by PlaceOrder/PlaceStaffOrder (which then insert) and QuoteOrder (which does
+// not), so a quote can never disagree with what placing the same lines would charge. A failure is
+// returned as a typed *httpx.Failure the caller wraps in its own ServiceResult.
+func (s *service) priceLines(ctx context.Context, scope GuestScope, lines []PlaceLineReq) ([]pendingLine, int64, *httpx.Failure) {
+	branch := scope.BranchID
+	pending := make([]pendingLine, 0, len(lines))
+	var subtotal int64
+
+	for i, l := range lines {
+		if l.Qty < 1 {
+			f := httpx.NewFailure(CodeBadQty).WithFields(map[string]string{fmt.Sprintf("lines.%d.qty", i): "must be at least 1"})
+			return nil, 0, &f
+		}
+		// Sane per-line quantity ceiling (N-02): a real kitchen never makes thousands of one line, and
+		// a ceiling also keeps the int64 line-total math far from any overflow edge. A guest can't
+		// place a multi-billion-naira order any more.
+		if l.Qty > maxLineQty {
+			f := httpx.NewFailure(CodeBadQty).WithFields(map[string]string{fmt.Sprintf("lines.%d.qty", i): fmt.Sprintf("must be at most %d", maxLineQty)})
+			return nil, 0, &f
+		}
+		if hasControlChars(l.Note) {
+			f := httpx.NewFailure(CodeValidation).WithFields(map[string]string{fmt.Sprintf("lines.%d.note", i): "must not contain control characters"})
+			return nil, 0, &f
+		}
+		itemID, err := uuid.Parse(strings.TrimSpace(l.ItemID))
+		if err != nil {
+			f := httpx.NewFailure(CodeValidation).WithFields(map[string]string{fmt.Sprintf("lines.%d.itemId", i): "invalid"})
+			return nil, 0, &f
+		}
+		var variationID *uuid.UUID
+		if l.VariationID != nil && strings.TrimSpace(*l.VariationID) != "" {
+			v, err := uuid.Parse(strings.TrimSpace(*l.VariationID))
+			if err != nil {
+				f := httpx.NewFailure(CodeValidation).WithFields(map[string]string{fmt.Sprintf("lines.%d.variationId", i): "invalid"})
+				return nil, 0, &f
+			}
+			variationID = &v
+		}
+		sideIDs := make([]uuid.UUID, 0, len(l.SideIDs))
+		sideIDStrs := make([]string, 0, len(l.SideIDs))
+		for j, sid := range l.SideIDs {
+			sv, err := uuid.Parse(strings.TrimSpace(sid))
+			if err != nil {
+				f := httpx.NewFailure(CodeValidation).WithFields(map[string]string{fmt.Sprintf("lines.%d.sideIds.%d", i, j): "invalid"})
+				return nil, 0, &f
+			}
+			sideIDs = append(sideIDs, sv)
+			sideIDStrs = append(sideIDStrs, sv.String())
+		}
+
+		priced, err := s.pricer.Price(ctx, scope.BusinessID, &branch, itemID, variationID, sideIDs)
+		if err != nil {
+			f := httpx.NewFailure(CodePersist).WithDiagnostic("price line: " + err.Error())
+			return nil, 0, &f
+		}
+		if !priced.Available {
+			switch priced.Reason {
+			case "variation":
+				f := httpx.NewFailure(CodeVariationBad)
+				return nil, 0, &f
+			case "side":
+				f := httpx.NewFailure(CodeSideBad)
+				return nil, 0, &f
+			case "item":
+				// distinguish "not on this menu" from "sold out": empty name ⇒ unknown item.
+				if priced.ItemName == "" {
+					f := httpx.NewFailure(CodeItemNotOnMenu)
+					return nil, 0, &f
+				}
+				f := httpx.NewFailure(CodeItemUnavailable)
+				return nil, 0, &f
+			default:
+				f := httpx.NewFailure(CodeItemUnavailable)
+				return nil, 0, &f
+			}
+		}
+
+		lineTotal := priced.UnitPriceMinor * int64(l.Qty)
+		subtotal += lineTotal
+		pending = append(pending, pendingLine{params: db.CreateOrderLineParams{
+			ItemID:                 itemID,
+			ItemNameSnapshot:       priced.ItemName,
+			VariationID:            optUUID(variationID),
+			VariationLabelSnapshot: priced.VariationLabel,
+			SideIds:                sideIDStrs,
+			SideLabelsSnapshot:     nonNilStrings(priced.SideLabels),
+			Qty:                    l.Qty,
+			UnitPriceMinor:         priced.UnitPriceMinor,
+			LineTotalMinor:         lineTotal,
+			Note:                   l.Note,
+		}})
+	}
+	return pending, subtotal, nil
+}
+
+// QuoteOrder prices a basket exactly as PlaceOrder would (same pipeline, same tax) without persisting
+// anything, so the guest basket/checkout can show Subtotal / Taxes / Total before the order is sent.
+func (s *service) QuoteOrder(ctx context.Context, token string, req PlaceOrderReq) httpx.ServiceResult[QuoteView] {
+	scope, ok := s.tokens.Resolve(ctx, strings.TrimSpace(token))
+	if !ok {
+		return fail[QuoteView](CodeBadToken)
+	}
+	if len(req.Lines) == 0 {
+		return fail[QuoteView](CodeEmptyOrder)
+	}
+	_, subtotal, pf := s.priceLines(ctx, scope, req.Lines)
+	if pf != nil {
+		return httpx.Err[QuoteView](*pf)
+	}
+	branch := scope.BranchID
+	taxRes, err := s.taxer.Compute(ctx, scope.BusinessID, &branch, subtotal, string(s.currency), "dine_in")
+	if err != nil {
+		return persist[QuoteView]("compute tax", err)
+	}
+	return httpx.Ok(QuoteView{
+		Subtotal: money.New(subtotal, s.currency),
+		TaxTotal: money.New(taxRes.TaxTotalMinor, s.currency),
+		Total:    money.New(subtotal+taxRes.TaxTotalMinor, s.currency),
+	}, CodeOrderQuote)
+}
+
 // placeInScope is the shared placement pipeline for BOTH the guest path (PlaceOrder, scope from a
 // table token) and the staff path (PlaceStaffOrder, scope from an authenticated waiter + table id).
 // Given a resolved {business, branch, table}, it prices every line server-side against the live menu,
@@ -143,84 +271,9 @@ func (s *service) placeInScope(ctx context.Context, scope GuestScope, req PlaceO
 	}
 
 	branch := scope.BranchID
-	// Price + snapshot every line. We accumulate the rows to insert so the whole order is one tx.
-	type pendingLine struct {
-		params db.CreateOrderLineParams
-	}
-	pending := make([]pendingLine, 0, len(req.Lines))
-	var subtotal int64
-
-	for i, l := range req.Lines {
-		if l.Qty < 1 {
-			return failFields[OrderView](CodeBadQty, map[string]string{fmt.Sprintf("lines.%d.qty", i): "must be at least 1"})
-		}
-		// Sane per-line quantity ceiling (N-02): a real kitchen never makes thousands of one line, and
-		// a ceiling also keeps the int64 line-total math far from any overflow edge. A guest can't
-		// place a multi-billion-naira order any more.
-		if l.Qty > maxLineQty {
-			return failFields[OrderView](CodeBadQty, map[string]string{fmt.Sprintf("lines.%d.qty", i): fmt.Sprintf("must be at most %d", maxLineQty)})
-		}
-		if hasControlChars(l.Note) {
-			return failFields[OrderView](CodeValidation, map[string]string{fmt.Sprintf("lines.%d.note", i): "must not contain control characters"})
-		}
-		itemID, err := uuid.Parse(strings.TrimSpace(l.ItemID))
-		if err != nil {
-			return failFields[OrderView](CodeValidation, map[string]string{fmt.Sprintf("lines.%d.itemId", i): "invalid"})
-		}
-		var variationID *uuid.UUID
-		if l.VariationID != nil && strings.TrimSpace(*l.VariationID) != "" {
-			v, err := uuid.Parse(strings.TrimSpace(*l.VariationID))
-			if err != nil {
-				return failFields[OrderView](CodeValidation, map[string]string{fmt.Sprintf("lines.%d.variationId", i): "invalid"})
-			}
-			variationID = &v
-		}
-		sideIDs := make([]uuid.UUID, 0, len(l.SideIDs))
-		sideIDStrs := make([]string, 0, len(l.SideIDs))
-		for j, sid := range l.SideIDs {
-			sv, err := uuid.Parse(strings.TrimSpace(sid))
-			if err != nil {
-				return failFields[OrderView](CodeValidation, map[string]string{fmt.Sprintf("lines.%d.sideIds.%d", i, j): "invalid"})
-			}
-			sideIDs = append(sideIDs, sv)
-			sideIDStrs = append(sideIDStrs, sv.String())
-		}
-
-		priced, err := s.pricer.Price(ctx, scope.BusinessID, &branch, itemID, variationID, sideIDs)
-		if err != nil {
-			return persist[OrderView]("price line", err)
-		}
-		if !priced.Available {
-			switch priced.Reason {
-			case "variation":
-				return fail[OrderView](CodeVariationBad)
-			case "side":
-				return fail[OrderView](CodeSideBad)
-			case "item":
-				// distinguish "not on this menu" from "sold out": empty name ⇒ unknown item.
-				if priced.ItemName == "" {
-					return fail[OrderView](CodeItemNotOnMenu)
-				}
-				return fail[OrderView](CodeItemUnavailable)
-			default:
-				return fail[OrderView](CodeItemUnavailable)
-			}
-		}
-
-		lineTotal := priced.UnitPriceMinor * int64(l.Qty)
-		subtotal += lineTotal
-		pending = append(pending, pendingLine{params: db.CreateOrderLineParams{
-			ItemID:                 itemID,
-			ItemNameSnapshot:       priced.ItemName,
-			VariationID:            optUUID(variationID),
-			VariationLabelSnapshot: priced.VariationLabel,
-			SideIds:                sideIDStrs,
-			SideLabelsSnapshot:     nonNilStrings(priced.SideLabels),
-			Qty:                    l.Qty,
-			UnitPriceMinor:         priced.UnitPriceMinor,
-			LineTotalMinor:         lineTotal,
-			Note:                   l.Note,
-		}})
+	pending, subtotal, pf := s.priceLines(ctx, scope, req.Lines)
+	if pf != nil {
+		return httpx.Err[OrderView](*pf)
 	}
 
 	// Freeze tax for the subtotal. A dine-in table session is the default context.

@@ -1340,3 +1340,34 @@ func assertFail[T any](t *testing.T, r httpx.ServiceResult[T], want codes.Code) 
 
 // money import kept meaningful (used indirectly via views); silence unused if the compiler flags it.
 var _ = money.NGN
+
+// QuoteOrder prices a basket through the same pipeline as placing it — so the quoted subtotal/tax/total
+// equal what PlaceOrder then charges for the same lines — and persists nothing.
+func TestQuoteOrder_MatchesPlaceAndPersistsNothing(t *testing.T) {
+	svc, repo, _, itemID := build(t)
+	req := PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 3}}}
+
+	q := svc.QuoteOrder(context.Background(), "QR", req)
+	if !q.IsOk() {
+		t.Fatalf("quote failed: %s", q.Failure().Code.Identity)
+	}
+	if len(repo.orders) != 0 || len(repo.tickets) != 0 {
+		t.Fatalf("a quote must not persist anything (orders=%d tickets=%d)", len(repo.orders), len(repo.tickets))
+	}
+
+	p := svc.PlaceOrder(context.Background(), "QR", req)
+	if !p.IsOk() {
+		t.Fatalf("place failed: %s", p.Failure().Code.Identity)
+	}
+	if q.Value().Subtotal != p.Value().Subtotal || q.Value().TaxTotal != p.Value().TaxTotal || q.Value().Total != p.Value().Total {
+		t.Fatalf("quote %+v != placed %+v", q.Value(), p.Value())
+	}
+}
+
+func TestQuoteOrder_RejectsEmptyAndBadToken(t *testing.T) {
+	svc, _, _, _ := build(t)
+	assertFail(t, svc.QuoteOrder(context.Background(), "QR", PlaceOrderReq{}), CodeEmptyOrder)
+
+	bad := NewService(newFakeRepo(), fakePricer{}, fakeTaxer{}, fakeTokens{ok: false}, "NGN", nil)
+	assertFail(t, bad.QuoteOrder(context.Background(), "nope", PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: uuid.NewString(), Qty: 1}}}), CodeBadToken)
+}

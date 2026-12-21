@@ -22,6 +22,10 @@ type GuestScope struct {
 	// RequireGuestName is the table's "ask for the guest's name before ordering" gate (note-2 #42),
 	// filled by the token resolver adapter and surfaced on GuestMenuView so the guest app can honour it.
 	RequireGuestName bool
+	// TableLabel and BranchLocation are best-effort display data for the storefront header (the table
+	// chip and the "Bodija, Ibadan" line), filled by the token resolver adapter. Empty when unknown.
+	TableLabel     string
+	BranchLocation string
 }
 
 // TokenResolver resolves a guest's table token to its scope. ok=false means a bad/inactive token.
@@ -126,12 +130,28 @@ func (s *service) GuestMenuByToken(ctx context.Context, token string) httpx.Serv
 
 		RequireGuestName: scope.RequireGuestName,
 	}
+	view.Business.Location = scope.BranchLocation
+	view.Business.LogoURL = s.businessLogo(ctx, scope.BusinessID)
+	if scope.TableLabel != "" {
+		view.Table = &GuestTable{Label: scope.TableLabel}
+	}
 	cats, err := s.guestCategories(ctx, group, cur, overlay, settings)
 	if err != nil {
 		return persist[GuestMenuView]("guest categories", err)
 	}
 	view.Categories = cats
 	return httpx.Ok(view, CodeGuestMenu)
+}
+
+// businessLogo returns the business's logo URL when the BusinessInfo seam can supply one (optional,
+// asserted so test fakes and older adapters keep working). Nil ⇒ the guest app shows initials.
+func (s *service) businessLogo(ctx context.Context, businessID uuid.UUID) *string {
+	if lp, ok := s.biz.(interface {
+		LogoURL(ctx context.Context, businessID uuid.UUID) *string
+	}); ok {
+		return lp.LogoURL(ctx, businessID)
+	}
+	return nil
 }
 
 // guestCategories builds a group's guest-facing category list (visible categories → their guest items

@@ -73,6 +73,12 @@ type CallGuestView struct {
 	EstimateSeconds int32  `json:"estimateSeconds"`
 	TakingLonger    bool   `json:"takingLonger"`
 	CreatedAt       string `json:"createdAt"`
+	// Display data for the guest modal (all best-effort; empty/nil when unknown).
+	ReasonLabel *string `json:"reasonLabel"` // "Get the bill"
+	TableLabel  string  `json:"tableLabel"`  // "2" — the guest app renders "Table 2"
+	WaiterName  string  `json:"waiterName"`  // first name of the accepting waiter, "" until accepted
+	AcceptedAt  *string `json:"acceptedAt"`
+	DoneAt      *string `json:"doneAt"`
 }
 
 // --- mappers ---
@@ -145,5 +151,17 @@ func toGuestView(c db.Call) CallGuestView {
 		EstimateSeconds: c.EstimateSeconds,
 		TakingLonger:    takingLonger(c),
 		CreatedAt:       iso(c.CreatedAt),
+		AcceptedAt:      isoPtr(c.AcceptedAt),
+		DoneAt:          isoPtr(c.DoneAt),
 	}
+}
+
+// firstName is the waiter's first name — the modal says "Tunde is on the way", never a full name.
+func firstName(full string) string {
+	for i, r := range full {
+		if r == ' ' {
+			return full[:i]
+		}
+	}
+	return full
 }

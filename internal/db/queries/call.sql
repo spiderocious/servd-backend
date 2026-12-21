@@ -74,3 +74,11 @@ SELECT * FROM call_passes WHERE call_id = $1 ORDER BY passed_at;
 
 -- name: CallReasonLabel :one
 SELECT label FROM call_reasons WHERE id = $1;
+
+-- name: CallTableLabel :one
+-- The scanned table's label, for the guest call modal's "Table 2 · Get the bill" chip.
+SELECT label FROM tables WHERE id = $1;
+
+-- name: CallStaffName :one
+-- The accepting waiter's name, for the guest modal ("Tunde is on the way").
+SELECT name FROM users WHERE id = $1;

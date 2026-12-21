@@ -68,6 +68,17 @@ func (r *pgRepo) GetActiveToken(ctx context.Context, tableID uuid.UUID) (db.Tabl
 func (r *pgRepo) DeactivateTokens(ctx context.Context, tableID uuid.UUID) error {
 	return r.q.DeactivateTokensForTable(ctx, tableID)
 }
+func (r *pgRepo) ActiveTokensForBusiness(ctx context.Context, businessID uuid.UUID) (map[uuid.UUID]string, error) {
+	rows, err := r.q.ListActiveTokensForBusiness(ctx, businessID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]string, len(rows))
+	for _, row := range rows {
+		out[row.TableID] = row.Token
+	}
+	return out, nil
+}
 func (r *pgRepo) ResolveToken(ctx context.Context, token string) (db.TableToken, bool, error) {
 	tok, err := r.q.ResolveTableToken(ctx, token)
 	if noRows(err) {

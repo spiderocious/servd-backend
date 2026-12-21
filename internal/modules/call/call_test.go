@@ -139,6 +139,9 @@ func (f *fakeRepo) RecordPass(ctx context.Context, callID, staffID uuid.UUID, re
 	f.passes[callID]++
 	return nil
 }
+func (f *fakeRepo) GuestDetails(ctx context.Context, c db.Call) (string, string, string) {
+	return "", "", ""
+}
 func (f *fakeRepo) ReasonLabel(ctx context.Context, reasonID uuid.UUID) (string, bool, error) {
 	l, ok := f.reasons[reasonID]
 	return l, ok, nil
@@ -325,5 +328,13 @@ func TestTakingLonger_DerivedFromEstimate(t *testing.T) {
 	c.Status = StatusAccepted
 	if takingLonger(c) {
 		t.Fatalf("accepted calls are never takingLonger")
+	}
+}
+
+func TestFirstName(t *testing.T) {
+	for in, want := range map[string]string{"Tunde Bakare": "Tunde", "Tunde": "Tunde", "": "", "Ada Obi Nwosu": "Ada"} {
+		if got := firstName(in); got != want {
+			t.Errorf("firstName(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

@@ -129,3 +129,25 @@ func (r *pgRepo) ReasonLabel(ctx context.Context, reasonID uuid.UUID) (string, b
 	}
 	return l, err == nil, err
 }
+
+// GuestDetails resolves the guest-facing display strings for a call. Failures leave a field empty: the
+// guest modal degrades to generic copy rather than failing the request.
+func (r *pgRepo) GuestDetails(ctx context.Context, c db.Call) (string, string, string) {
+	var reason, table, waiter string
+	if c.ReasonID.Valid {
+		if l, err := r.q.CallReasonLabel(ctx, uuid.UUID(c.ReasonID.Bytes)); err == nil {
+			reason = l
+		}
+	}
+	if c.TableID.Valid {
+		if l, err := r.q.CallTableLabel(ctx, uuid.UUID(c.TableID.Bytes)); err == nil {
+			table = l
+		}
+	}
+	if c.AcceptedBy.Valid {
+		if n, err := r.q.CallStaffName(ctx, uuid.UUID(c.AcceptedBy.Bytes)); err == nil {
+			waiter = n
+		}
+	}
+	return reason, table, waiter
+}

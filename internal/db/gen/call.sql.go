@@ -62,6 +62,30 @@ func (q *Queries) CallReasonLabel(ctx context.Context, id uuid.UUID) (string, er
 	return label, err
 }
 
+const callStaffName = `-- name: CallStaffName :one
+SELECT name FROM users WHERE id = $1
+`
+
+// The accepting waiter's name, for the guest modal ("Tunde is on the way").
+func (q *Queries) CallStaffName(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, callStaffName, id)
+	var name string
+	err := row.Scan(&name)
+	return name, err
+}
+
+const callTableLabel = `-- name: CallTableLabel :one
+SELECT label FROM tables WHERE id = $1
+`
+
+// The scanned table's label, for the guest call modal's "Table 2 · Get the bill" chip.
+func (q *Queries) CallTableLabel(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, callTableLabel, id)
+	var label string
+	err := row.Scan(&label)
+	return label, err
+}
+
 const cancelCall = `-- name: CancelCall :one
 UPDATE calls
 SET status = 'cancelled', cancelled_at = now()

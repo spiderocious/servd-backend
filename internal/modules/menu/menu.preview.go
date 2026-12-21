@@ -150,7 +150,7 @@ func (s *service) GuestPreview(ctx context.Context, token string) httpx.ServiceR
 
 	view := PreviewView{
 		Preview:  true,
-		Business: GuestBusiness{ID: biz.String(), Name: bizName},
+		Business: GuestBusiness{ID: biz.String(), Name: bizName, LogoURL: s.businessLogo(ctx, biz)},
 		Currency: string(cur),
 		Settings: settings,
 		Single:   claims.GroupID != nil,

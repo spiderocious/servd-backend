@@ -190,6 +190,18 @@ type OrderTrackView struct {
 	Lines          []OrderLineView `json:"lines"`
 	PlacedAt       string          `json:"placedAt"`
 	ReadyAt        *string         `json:"readyAt"`
+	// PaymentState (unpaid | paid) lets the guest app show "Pay now" vs "Paid" on a tracked order.
+	PaymentState string `json:"paymentState"`
+	// Preparing since (when the kitchen started it), for the guest's "time spent" timer; nil while incoming.
+	StartedAt *string `json:"startedAt"`
+}
+
+// QuoteView is a read-only price preview for a basket: what placing these lines right now would charge.
+// Nothing is persisted. The guest basket/checkout screens show Subtotal, Taxes and Total from it.
+type QuoteView struct {
+	Subtotal money.Money `json:"subtotal"`
+	TaxTotal money.Money `json:"taxTotal"`
+	Total    money.Money `json:"total"`
 }
 
 // TicketView is the kitchen display (GET kitchen tickets, RFC §3d.v). MONEY-FREE by design — the
@@ -344,6 +356,8 @@ func toTrackView(o db.Order, lines []db.OrderLine) OrderTrackView {
 		Lines:          make([]OrderLineView, 0, len(lines)),
 		PlacedAt:       iso(o.PlacedAt),
 		ReadyAt:        isoPtr(o.ReadyAt),
+		PaymentState:   o.PaymentState,
+		StartedAt:      isoPtr(o.StartedAt),
 	}
 	for _, l := range lines {
 		v.Lines = append(v.Lines, toLineView(l, cur))

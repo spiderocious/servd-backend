@@ -189,6 +189,7 @@ type controllerService interface {
 	Service
 
 	PlaceOrder(ctx context.Context, token string, req PlaceOrderReq) httpx.ServiceResult[OrderView]
+	QuoteOrder(ctx context.Context, token string, req PlaceOrderReq) httpx.ServiceResult[QuoteView]
 	PlaceStaffOrder(ctx context.Context, businessID, branchID, tableID uuid.UUID, req PlaceOrderReq) httpx.ServiceResult[OrderView]
 	TrackOrder(ctx context.Context, ref string) httpx.ServiceResult[OrderTrackView]
 	GetOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]

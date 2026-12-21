@@ -33,6 +33,8 @@ type GuestMenuView struct {
 	Settings   GuestSettings   `json:"settings"` // #30 preference-driven guest flags
 	// RequireGuestName: this table asks guests for their name before an order (note-2 #42).
 	RequireGuestName bool `json:"requireGuestName"`
+	// Table is the scanned table (label for the header chip). Nil only on previews (no table).
+	Table *GuestTable `json:"table,omitempty"`
 }
 
 // GuestSettings are the owner preferences (#30) the guest storefront + checkout must read instead of
@@ -51,6 +53,15 @@ type GuestSettings struct {
 type GuestBusiness struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// LogoURL is the restaurant's brand mark (the storefront header shows it; absent ⇒ name initials).
+	LogoURL *string `json:"logoUrl,omitempty"`
+	// Location is the branch's human area, e.g. "Bodija, Ibadan" (LGA + state). Empty when unset.
+	Location string `json:"location,omitempty"`
+}
+
+// GuestTable is the table the guest scanned: its label, shown as the "Table 2" chip in the header.
+type GuestTable struct {
+	Label string `json:"label"`
 }
 
 type GuestGroup struct {

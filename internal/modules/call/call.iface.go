@@ -42,6 +42,9 @@ type Repository interface {
 	RecordPass(ctx context.Context, callID, staffID uuid.UUID, reason *string) error
 
 	ReasonLabel(ctx context.Context, reasonID uuid.UUID) (string, bool, error)
+	// GuestDetails resolves the display strings the guest modal shows for a call: the reason's label, the
+	// table's label and the accepting waiter's name. Each is best-effort ("" when unknown).
+	GuestDetails(ctx context.Context, c db.Call) (reasonLabel, tableLabel, waiter string)
 }
 
 // controllerService is the full in-process surface the controllers call.

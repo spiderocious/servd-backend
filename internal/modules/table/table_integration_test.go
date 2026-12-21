@@ -8,8 +8,10 @@ package table
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/testinfra"
 
 	"github.com/google/uuid"
@@ -153,4 +155,71 @@ func TestIntegration_Delete_CascadesTokenAndScans(t *testing.T) {
 	if tables != 0 || tokens != 0 || scans != 0 {
 		t.Fatalf("after delete tables=%d tokens=%d scans=%d, want 0/0/0", tables, tokens, scans)
 	}
+}
+
+// note-2 #42: the table link (slug), QR style and guest-name gate against a real Postgres — migration
+// 000030 applies, the unique index is case-insensitive and global, and a slug identifies its table.
+func TestIntegration_Slug_QRStyle_GuestName(t *testing.T) {
+	h := testinfra.New(t)
+	ctx := context.Background()
+	s := seed(t, h)
+	svc := liveService(h)
+
+	slug := "it-slug-" + uuid.NewString()[:8]
+	yes := true
+	created := svc.Create(ctx, s.biz, CreateTableReq{
+		BranchID: s.branch.String(), Label: "T1", Slug: &slug,
+		QRStyle: &QRStyle{Colour: "#157f3d", Logo: false, Frame: FrameSticker, Label: "Hi", CTA: "Scan to pay"}, RequireGuestName: &yes,
+	})
+	if !created.IsOk() {
+		t.Fatalf("create: %s / %s", created.Failure().Code.Identity, created.Failure().Diagnostic)
+	}
+	id := uuid.MustParse(created.Value().ID)
+
+	// round-trips through the real jsonb column
+	got := svc.Get(ctx, s.biz, id).Value()
+	if got.Slug == nil || *got.Slug != slug || got.QRStyle.Colour != "#157F3D" || got.QRStyle.Frame != FrameSticker || got.QRStyle.Logo || !got.RequireGuestName {
+		t.Fatalf("stored table wrong: %+v", got)
+	}
+
+	// a slug is unique case-insensitively across ALL businesses
+	other := seed2(t, h)
+	upper := strings.ToUpper(slug)
+	if r := svc.Create(ctx, other.biz, CreateTableReq{BranchID: other.branch.String(), Label: "X", Slug: &upper}); r.IsOk() || r.Failure().Code.Identity != CodeSlugTaken.Identity {
+		t.Fatalf("a duplicate slug (other case, other business) must be rejected as taken, got ok=%v", r.IsOk())
+	}
+	// the slug resolves its table; a real scan by slug is recorded
+	row, err := db.New(h.Pool).ResolveTableSlug(ctx, strings.ToUpper(slug))
+	if err != nil || row.ID != id || row.BusinessID != s.biz {
+		t.Fatalf("slug should resolve its table (case-insensitively): %+v err=%v", row, err)
+	}
+	if r := svc.RecordScan(ctx, slug, "Mozilla"); !r.IsOk() {
+		t.Fatalf("scan by slug: %s", r.Failure().Code.Identity)
+	}
+	if n := svc.ScansToday(ctx, s.biz, id).Value().Count; n != 1 {
+		t.Fatalf("expected 1 scan via the slug, got %d", n)
+	}
+
+	// clearing it frees the slug for someone else
+	empty := ""
+	if r := svc.Update(ctx, s.biz, id, UpdateTableReq{Slug: &empty}); !r.IsOk() {
+		t.Fatalf("clear slug: %s", r.Failure().Code.Identity)
+	}
+	if r := svc.Create(ctx, other.biz, CreateTableReq{BranchID: other.branch.String(), Label: "X", Slug: &slug}); !r.IsOk() {
+		t.Fatalf("a cleared slug must be reusable: %s", r.Failure().Code.Identity)
+	}
+}
+
+func seed2(t *testing.T, h *testinfra.Harness) seeded {
+	t.Helper()
+	ctx := context.Background()
+	var s seeded
+	name := "Other " + uuid.NewString()[:8]
+	if err := h.Pool.QueryRow(ctx, `INSERT INTO businesses (name, slug) VALUES ($1,$2) RETURNING id`, name, strings.ToLower(strings.ReplaceAll(name, " ", "-"))).Scan(&s.biz); err != nil {
+		t.Fatalf("seed2 business: %v", err)
+	}
+	if err := h.Pool.QueryRow(ctx, `INSERT INTO branches (business_id, name, is_default) VALUES ($1,'Main',true) RETURNING id`, s.biz).Scan(&s.branch); err != nil {
+		t.Fatalf("seed2 branch: %v", err)
+	}
+	return s
 }

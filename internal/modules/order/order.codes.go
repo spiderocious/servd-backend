@@ -17,6 +17,7 @@ var (
 	// ---- success: ordering ----
 	CodeOrderPlaced   = codes.New("SV-ORD-OK-0001", "order.placed", codes.SevOK, http.StatusCreated)
 	CodeOrderTrack    = codes.New("SV-ORD-OK-0002", "order.track", codes.SevOK, http.StatusOK)
+	CodeOrderQuote    = codes.New("SV-ORD-OK-0056", "order.quote", codes.SevOK, http.StatusOK)
 	CodeOrderDetail   = codes.New("SV-ORD-OK-0003", "order.detail", codes.SevOK, http.StatusOK)
 	CodeOrderList     = codes.New("SV-ORD-OK-0004", "order.list", codes.SevOK, http.StatusOK)
 	CodeOrderAdvanced = codes.New("SV-ORD-OK-0005", "order.advanced", codes.SevOK, http.StatusOK)
@@ -29,7 +30,7 @@ var (
 	CodeSessionDetail = codes.New("SV-ORD-OK-0021", "order.session_detail", codes.SevOK, http.StatusOK)
 	CodeSessionClosed = codes.New("SV-ORD-OK-0022", "order.session_closed", codes.SevOK, http.StatusOK)
 	// GAP 9: the waiter floor plan + seating updates.
-	CodeFloor         = codes.New("SV-ORD-OK-0023", "order.floor", codes.SevOK, http.StatusOK)
+	CodeFloor          = codes.New("SV-ORD-OK-0023", "order.floor", codes.SevOK, http.StatusOK)
 	CodeSessionUpdated = codes.New("SV-ORD-OK-0024", "order.session_updated", codes.SevOK, http.StatusOK)
 
 	// ---- success: stations (GAP 7) ----
@@ -87,52 +88,53 @@ var (
 
 func init() {
 	for k, v := range map[string]string{
-		"order.placed":                 "Order placed.",
-		"order.track":                  "OK",
-		"order.detail":                 "OK",
-		"order.list":                   "OK",
-		"order.advanced":               "Order advanced.",
-		"order.served":                 "Order served.",
-		"order.voided":                 "Order voided.",
-		"order.prep_bumped":            "Prep time extended.",
-		"order.session_opened":         "Table session opened.",
-		"order.session_detail":         "OK",
-		"order.session_closed":         "Table session closed.",
-		"order.floor":                  "OK",
-		"order.session_updated":        "Table updated.",
-		"order.station_list":           "OK",
-		"order.station_saved":          "Station saved.",
-		"order.station_updated":        "Station updated.",
-		"order.station_removed":        "Station removed.",
-		"order.ticket_routed":          "Ticket routed.",
-		"order.staff_placed":           "Order added.",
-		"order.station_not_found":      "We couldn't find that station.",
-		"order.table_not_found":        "We couldn't find that table.",
+		"order.placed":                  "Order placed.",
+		"order.track":                   "OK",
+		"order.quote":                   "OK",
+		"order.detail":                  "OK",
+		"order.list":                    "OK",
+		"order.advanced":                "Order advanced.",
+		"order.served":                  "Order served.",
+		"order.voided":                  "Order voided.",
+		"order.prep_bumped":             "Prep time extended.",
+		"order.session_opened":          "Table session opened.",
+		"order.session_detail":          "OK",
+		"order.session_closed":          "Table session closed.",
+		"order.floor":                   "OK",
+		"order.session_updated":         "Table updated.",
+		"order.station_list":            "OK",
+		"order.station_saved":           "Station saved.",
+		"order.station_updated":         "Station updated.",
+		"order.station_removed":         "Station removed.",
+		"order.ticket_routed":           "Ticket routed.",
+		"order.staff_placed":            "Order added.",
+		"order.station_not_found":       "We couldn't find that station.",
+		"order.table_not_found":         "We couldn't find that table.",
 		"order.staff_order_unavailable": "Taking orders on behalf of a table isn't available right now.",
-		"order.ticket_list":            "OK",
-		"order.ticket_detail":          "OK",
-		"order.ticket_started":         "Ticket started.",
-		"order.ticket_ready":           "Ticket ready.",
-		"order.line_done":              "Line marked done.",
-		"order.validation":             "Some fields need attention.",
-		"order.empty":                  "An order needs at least one item.",
-		"order.bad_qty":                "Quantity must be at least 1.",
-		"order.not_found":              "We couldn't find that order.",
-		"order.ticket_not_found":       "We couldn't find that ticket.",
-		"order.session_not_found":      "We couldn't find that table session.",
-		"order.line_not_found":         "We couldn't find that order line.",
-		"order.item_unavailable":       "An item on your order just sold out.",
-		"order.item_not_on_menu":       "An item on your order isn't on the live menu.",
-		"order.variation_bad":          "A chosen option isn't valid for that item.",
-		"order.side_bad":               "A chosen add-on isn't valid for that item.",
-		"order.bad_token":              "That table code isn't valid.",
-		"order.no_live_menu":           "This restaurant has no live menu right now.",
-		"order.bad_transition":         "That order can't change to that state.",
-		"order.already_served":         "That order was already served.",
-		"order.already_voided":         "That order was voided.",
-		"order.serve_not_ready":        "That order isn't ready to serve yet.",
-		"order.session_already_closed": "That table session is already closed.",
-		"order.persist":                "Something went wrong saving the order.",
+		"order.ticket_list":             "OK",
+		"order.ticket_detail":           "OK",
+		"order.ticket_started":          "Ticket started.",
+		"order.ticket_ready":            "Ticket ready.",
+		"order.line_done":               "Line marked done.",
+		"order.validation":              "Some fields need attention.",
+		"order.empty":                   "An order needs at least one item.",
+		"order.bad_qty":                 "Quantity must be at least 1.",
+		"order.not_found":               "We couldn't find that order.",
+		"order.ticket_not_found":        "We couldn't find that ticket.",
+		"order.session_not_found":       "We couldn't find that table session.",
+		"order.line_not_found":          "We couldn't find that order line.",
+		"order.item_unavailable":        "An item on your order just sold out.",
+		"order.item_not_on_menu":        "An item on your order isn't on the live menu.",
+		"order.variation_bad":           "A chosen option isn't valid for that item.",
+		"order.side_bad":                "A chosen add-on isn't valid for that item.",
+		"order.bad_token":               "That table code isn't valid.",
+		"order.no_live_menu":            "This restaurant has no live menu right now.",
+		"order.bad_transition":          "That order can't change to that state.",
+		"order.already_served":          "That order was already served.",
+		"order.already_voided":          "That order was voided.",
+		"order.serve_not_ready":         "That order isn't ready to serve yet.",
+		"order.session_already_closed":  "That table session is already closed.",
+		"order.persist":                 "Something went wrong saving the order.",
 	} {
 		messages.Register(messages.DefaultLocale, k, v)
 	}
@@ -142,7 +144,7 @@ func init() {
 // registry is complete at boot rather than failing at response time.
 func requiredMessageKeys() []string {
 	return []string{
-		"order.placed", "order.track", "order.detail", "order.list", "order.advanced",
+		"order.placed", "order.track", "order.quote", "order.detail", "order.list", "order.advanced",
 		"order.served", "order.voided", "order.prep_bumped",
 		"order.session_opened", "order.session_detail", "order.session_closed",
 		"order.floor", "order.session_updated",

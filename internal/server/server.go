@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	db "servd/backend/internal/db/gen"
@@ -868,7 +869,27 @@ func (t tokenResolver) Resolve(ctx context.Context, token string) (menu.GuestSco
 	if err := t.pool.QueryRow(ctx, `SELECT require_guest_name FROM tables WHERE id = $1`, v.TableID).Scan(&requireName); err == nil {
 		scope.RequireGuestName = requireName
 	}
+	// best-effort display data for the guest header: the table's label and the branch's area.
+	var label string
+	if err := t.pool.QueryRow(ctx, `SELECT label FROM tables WHERE id = $1`, v.TableID).Scan(&label); err == nil {
+		scope.TableLabel = label
+	}
+	var lga, state *string
+	if err := t.pool.QueryRow(ctx, `SELECT lga, state FROM branches WHERE id = $1`, v.BranchID).Scan(&lga, &state); err == nil {
+		scope.BranchLocation = joinLocation(lga, state)
+	}
 	return scope, true
+}
+
+// joinLocation renders a branch's "area, state" line ("Bodija, Ibadan"), skipping blanks.
+func joinLocation(parts ...*string) string {
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p != nil && strings.TrimSpace(*p) != "" {
+			out = append(out, strings.TrimSpace(*p))
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 // businessInfo adapts business.Service.GetBusiness to menu.BusinessInfo.
@@ -881,6 +902,15 @@ func (b businessInfo) NameAndCurrency(ctx context.Context, businessID uuid.UUID)
 	}
 	v := res.Value()
 	return v.Name, v.Currency, true
+}
+
+// LogoURL adapts business.Service.GetBusiness to the menu module's optional logo seam (guest header).
+func (b businessInfo) LogoURL(ctx context.Context, businessID uuid.UUID) *string {
+	res := b.svc.GetBusiness(ctx, businessID)
+	if !res.IsOk() {
+		return nil
+	}
+	return res.Value().LogoURL
 }
 
 // Timezone adapts business.Service.GetBusiness to the menu module's optional timezone seam, so a

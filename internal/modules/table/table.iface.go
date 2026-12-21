@@ -25,6 +25,8 @@ type Repository interface {
 	CreateToken(ctx context.Context, token string, tableID, branchID, businessID uuid.UUID) error
 	GetActiveToken(ctx context.Context, tableID uuid.UUID) (db.TableToken, bool, error)
 	DeactivateTokens(ctx context.Context, tableID uuid.UUID) error
+	// ActiveTokensForBusiness maps table id → its active QR code, for building the list's links in one read.
+	ActiveTokensForBusiness(ctx context.Context, businessID uuid.UUID) (map[uuid.UUID]string, error)
 	ResolveToken(ctx context.Context, token string) (db.TableToken, bool, error)
 
 	// note-2 #42: the readable table link (slug).

@@ -117,6 +117,36 @@ func (q *Queries) GetActiveTokenForTable(ctx context.Context, tableID uuid.UUID)
 	return i, err
 }
 
+const listActiveTokensForBusiness = `-- name: ListActiveTokensForBusiness :many
+SELECT table_id, token FROM table_tokens WHERE business_id = $1 AND active = true
+`
+
+type ListActiveTokensForBusinessRow struct {
+	TableID uuid.UUID
+	Token   string
+}
+
+// One active token per table: the owner list builds every row's QR link from this in ONE query (no N+1).
+func (q *Queries) ListActiveTokensForBusiness(ctx context.Context, businessID uuid.UUID) ([]ListActiveTokensForBusinessRow, error) {
+	rows, err := q.db.Query(ctx, listActiveTokensForBusiness, businessID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListActiveTokensForBusinessRow{}
+	for rows.Next() {
+		var i ListActiveTokensForBusinessRow
+		if err := rows.Scan(&i.TableID, &i.Token); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTableMenuGroups = `-- name: ListTableMenuGroups :many
 SELECT mgt.menu_group_id
 FROM menu_group_tables mgt

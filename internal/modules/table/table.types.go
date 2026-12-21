@@ -140,6 +140,9 @@ type TableView struct {
 	Seats     int32   `json:"seats"`
 	Status    string  `json:"status"`
 	CreatedAt string  `json:"createdAt"`
+	// QRURL is the guest short link printed on the table's QR (`<guestBase>/m/<slug-or-code>`); null only if
+	// the table has no active QR code yet. The owner list shows it in its "QR code" column.
+	QRURL *string `json:"qrUrl"`
 	// note-2 #42.
 	Slug             *string `json:"slug"`
 	QRStyle          QRStyle `json:"qrStyle"`

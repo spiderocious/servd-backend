@@ -43,6 +43,10 @@ type Querier interface {
 	// All of a business's account balances in one read (the Finance/Payouts views).
 	BusinessBalancesByKind(ctx context.Context, businessID uuid.UUID) ([]BusinessBalancesByKindRow, error)
 	CallReasonLabel(ctx context.Context, id uuid.UUID) (string, error)
+	// The accepting waiter's name, for the guest modal ("Tunde is on the way").
+	CallStaffName(ctx context.Context, id uuid.UUID) (string, error)
+	// The scanned table's label, for the guest call modal's "Table 2 · Get the bill" chip.
+	CallTableLabel(ctx context.Context, id uuid.UUID) (string, error)
 	CancelCall(ctx context.Context, arg CancelCallParams) (Call, error)
 	// Guest cancels their own waiting call by id (no tenant key; id is the handle).
 	CancelCallPublic(ctx context.Context, id uuid.UUID) (Call, error)
@@ -265,6 +269,8 @@ type Querier interface {
 	ListActiveShiftsForBranch(ctx context.Context, arg ListActiveShiftsForBranchParams) ([]ListActiveShiftsForBranchRow, error)
 	// Active rules for a branch scope: rules scoped to this branch OR to all branches (branch_id NULL).
 	ListActiveTaxRules(ctx context.Context, arg ListActiveTaxRulesParams) ([]TaxRule, error)
+	// One active token per table: the owner list builds every row's QR link from this in ONE query (no N+1).
+	ListActiveTokensForBusiness(ctx context.Context, businessID uuid.UUID) ([]ListActiveTokensForBusinessRow, error)
 	ListAdminUsers(ctx context.Context) ([]AdminUser, error)
 	// The payout worker's selector: approved payouts awaiting execution.
 	ListApprovedPayouts(ctx context.Context, lim int32) ([]Payout, error)

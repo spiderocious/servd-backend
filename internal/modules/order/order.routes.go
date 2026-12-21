@@ -105,8 +105,9 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	if m.guestLimiter != nil {
 		guest.Use(m.guestLimiter)
 	}
-	guest.POST("/:tableToken", m.controller.place)   // place an order for a table token
-	guest.GET("/ref/:ref/track", m.controller.track) // guest tracker by order ref
+	guest.POST("/:tableToken", m.controller.place)       // place an order for a table token
+	guest.POST("/:tableToken/quote", m.controller.quote) // price a basket (taxes + total) without placing it
+	guest.GET("/ref/:ref/track", m.controller.track)     // guest tracker by order ref
 
 	// ---- staff: orders ----
 	staff := r.Group("/staff/orders")
@@ -122,7 +123,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	branch := r.Group("/staff/branches/:branchId")
 	branch.Use(m.auth)
 	{
-		branch.GET("/orders", m.requireTakeOrders, m.controller.listOrders)   // register board
+		branch.GET("/orders", m.requireTakeOrders, m.controller.listOrders) // register board
 		// "Add to order": a waiter places an order on behalf of a table. take-orders (waiters/managers).
 		branch.POST("/orders", m.requireTakeOrders, m.controller.placeStaffOrder)
 		branch.GET("/tickets", m.requireTakeOrders, m.controller.listTickets) // kitchen display

@@ -62,6 +62,10 @@ SELECT id, business_id, branch_id FROM tables WHERE lower(slug) = lower(sqlc.arg
 -- name: GetActiveTokenForTable :one
 SELECT * FROM table_tokens WHERE table_id = sqlc.arg(table_id) AND active = true LIMIT 1;
 
+-- name: ListActiveTokensForBusiness :many
+-- One active token per table: the owner list builds every row's QR link from this in ONE query (no N+1).
+SELECT table_id, token FROM table_tokens WHERE business_id = sqlc.arg(business_id) AND active = true;
+
 -- name: DeactivateTokensForTable :exec
 UPDATE table_tokens SET active = false WHERE table_id = sqlc.arg(table_id);
 
