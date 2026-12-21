@@ -61,18 +61,18 @@ func NormalizeRangeCode(code string) string {
 // SummaryView rolls up orders + money for the window (RFC §4.6 Summary). Money as Money objects so
 // the frontend formats per currency.
 type SummaryView struct {
-	Orders       int64       `json:"orders"`
-	PaidOrders   int64       `json:"paidOrders"`
-	VoidedOrders int64       `json:"voidedOrders"`
-	Gross        money.Money `json:"gross"`
-	Tax          money.Money `json:"tax"`
+	Orders        int64       `json:"orders"`
+	PaidOrders    int64       `json:"paidOrders"`
+	VoidedOrders  int64       `json:"voidedOrders"`
+	Gross         money.Money `json:"gross"`
+	Tax           money.Money `json:"tax"`
 	ServiceCharge money.Money `json:"serviceCharge"`
-	Discount     money.Money `json:"discount"`
-	Refunds      money.Money `json:"refunds"` // #19: total refunded in the window (attributed refund lines)
-	PaidGross    money.Money `json:"paidGross"`
-	Net          money.Money `json:"net"` // #19: paidGross − refunds (money actually kept)
-	From         string      `json:"from"`
-	To           string      `json:"to"`
+	Discount      money.Money `json:"discount"`
+	Refunds       money.Money `json:"refunds"` // #19: total refunded in the window (attributed refund lines)
+	PaidGross     money.Money `json:"paidGross"`
+	Net           money.Money `json:"net"` // #19: paidGross − refunds (money actually kept)
+	From          string      `json:"from"`
+	To            string      `json:"to"`
 }
 
 // SalesPoint is one day of the sales chart.
@@ -115,14 +115,14 @@ type PaymentItemView struct {
 
 // WaiterCallsView is the call-service report (RFC §10i).
 type WaiterCallsView struct {
-	Calls            int64   `json:"calls"`
-	Completed        int64   `json:"completed"`
-	Cancelled        int64   `json:"cancelled"`
-	AvgResponseSecs  float64 `json:"avgResponseSeconds"`
-	WithinTwoMin     int64   `json:"withinTwoMin"`
-	WithinTwoMinPct  float64 `json:"withinTwoMinPct"`
-	From             string  `json:"from"`
-	To               string  `json:"to"`
+	Calls           int64   `json:"calls"`
+	Completed       int64   `json:"completed"`
+	Cancelled       int64   `json:"cancelled"`
+	AvgResponseSecs float64 `json:"avgResponseSeconds"`
+	WithinTwoMin    int64   `json:"withinTwoMin"`
+	WithinTwoMinPct float64 `json:"withinTwoMinPct"`
+	From            string  `json:"from"`
+	To              string  `json:"to"`
 }
 
 // PrepTimeView is the honest kitchen prep-time report: the average seconds a ticket took from
@@ -144,9 +144,9 @@ type ItemSales struct {
 	Qty          int64       `json:"qty"`
 	Orders       int64       `json:"orders"`
 	Gross        money.Money `json:"gross"`
-	Refund       money.Money `json:"refund"`     // #19: amount refunded against this item in the window
+	Refund       money.Money `json:"refund"`      // #19: amount refunded against this item in the window
 	RefundedQty  int64       `json:"refundedQty"` // #19: qty attributed to full-line refunds
-	Net          money.Money `json:"net"`        // #19: gross − refund
+	Net          money.Money `json:"net"`         // #19: gross − refund
 }
 
 // ItemSalesView is the per-item report: the full list (best-selling first) plus convenience
@@ -161,14 +161,14 @@ type ItemSalesView struct {
 
 // WaiterCallStat is one waiter's handled-call stats (FLAG-21 per-waiter breakdown).
 type WaiterCallStat struct {
-	WaiterID            string   `json:"waiterId"`
-	Name                string   `json:"name"`
-	Calls               int64    `json:"calls"`
-	Completed           int64    `json:"completed"`
-	AvgResponseSecs     float64  `json:"avgResponseSeconds"`
-	FastestResponseSecs float64  `json:"fastestResponseSeconds"` // #21: the waiter's single quickest accept
-	TopAreaName         *string  `json:"topAreaName"`            // #21: area they handled the most calls from; null if none carried an area
-	TopTable            *string  `json:"topTable"`               // #21: "most calls from" table label; null if none carried a table
+	WaiterID            string  `json:"waiterId"`
+	Name                string  `json:"name"`
+	Calls               int64   `json:"calls"`
+	Completed           int64   `json:"completed"`
+	AvgResponseSecs     float64 `json:"avgResponseSeconds"`
+	FastestResponseSecs float64 `json:"fastestResponseSeconds"` // #21: the waiter's single quickest accept
+	TopAreaName         *string `json:"topAreaName"`            // #21: area they handled the most calls from; null if none carried an area
+	TopTable            *string `json:"topTable"`               // #21: "most calls from" table label; null if none carried a table
 }
 
 // ReasonStat is one call-reason's volume (FLAG-21 per-reason breakdown).
@@ -215,9 +215,9 @@ func toSummary(r db.ReportOrderSummaryRow, refundedMinor int64, cur money.Curren
 		Tax:           money.New(r.TaxMinor, cur),
 		ServiceCharge: money.New(r.ServiceMinor, cur),
 		Discount:      money.New(r.DiscountMinor, cur),
-		Refunds:       money.New(refundedMinor, cur),                       // #19
+		Refunds:       money.New(refundedMinor, cur), // #19
 		PaidGross:     money.New(r.PaidGrossMinor, cur),
-		Net:           money.New(r.PaidGrossMinor-refundedMinor, cur),      // #19: money actually kept
+		Net:           money.New(r.PaidGrossMinor-refundedMinor, cur), // #19: money actually kept
 		From:          iso(rng.From), To: iso(rng.To),
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"servd/backend/internal/platform/httpx"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // ============================ in-memory fake repo ============================
@@ -44,12 +45,19 @@ func (f *fakeRepo) Get(ctx context.Context, businessID, id uuid.UUID) (db.Table,
 	}
 	return t, true, nil
 }
-func (f *fakeRepo) ListForBusiness(ctx context.Context, businessID uuid.UUID) ([]db.Table, error) {
+func (f *fakeRepo) ListForBusiness(ctx context.Context, businessID uuid.UUID, flt TableListFilter) ([]db.Table, error) {
 	var out []db.Table
 	for _, t := range f.tables {
-		if t.BusinessID == businessID {
-			out = append(out, t)
+		if t.BusinessID != businessID {
+			continue
 		}
+		if flt.Status != nil && t.Status != *flt.Status {
+			continue
+		}
+		if flt.AreaID != nil && !(t.AreaID.Valid && t.AreaID.Bytes == *flt.AreaID) {
+			continue
+		}
+		out = append(out, t)
 	}
 	return out, nil
 }
@@ -381,7 +389,7 @@ func TestList_OverlaysOccupancyWhenWired(t *testing.T) {
 		occupied.ID: {SessionID: sessionID, SeatedCount: &seated, OpenedAt: time.Now().UTC()},
 	}})
 
-	res := svc.List(ctx, biz)
+	res := svc.List(ctx, biz, TableListFilter{})
 	assertOk(t, res, CodeTableList)
 	var sawOccupied, sawFree bool
 	for _, v := range res.Value() {
@@ -409,12 +417,64 @@ func TestList_WithoutOccupancyLookup_OmitsOverlay(t *testing.T) {
 	f := newFakeRepo()
 	f.seedTable(biz, branch, StatusActive)
 	// no WithOccupancy — the list still works, occupancy simply null everywhere.
-	res := newSvc(f).List(ctx, biz)
+	res := newSvc(f).List(ctx, biz, TableListFilter{})
 	assertOk(t, res, CodeTableList)
 	for _, v := range res.Value() {
 		if v.Occupancy != nil {
 			t.Fatalf("without a lookup, occupancy must be null, got %+v", v.Occupancy)
 		}
+	}
+}
+
+// note-2 #30: the owner tables list filters by status and area (backend-supported). An empty filter
+// returns all; a status/area filter narrows; both together intersect.
+func TestList_FiltersByStatusAndArea(t *testing.T) {
+	ctx := context.Background()
+	biz, branch := uuid.New(), uuid.New()
+	areaA, areaB := uuid.New(), uuid.New()
+	f := newFakeRepo()
+	pgArea := func(id uuid.UUID) pgtype.UUID { return pgtype.UUID{Bytes: id, Valid: true} }
+	add := func(status string, area uuid.UUID) uuid.UUID {
+		tbl := db.Table{ID: uuid.New(), BusinessID: biz, BranchID: branch, Label: "T", Seats: 2,
+			Status: status, AreaID: pgArea(area), CreatedAt: time.Now()}
+		f.tables[tbl.ID] = tbl
+		return tbl.ID
+	}
+	activeA := add(StatusActive, areaA)
+	pausedA := add(StatusPaused, areaA)
+	activeB := add(StatusActive, areaB)
+
+	ids := func(res httpx.ServiceResult[[]TableView]) map[string]bool {
+		m := map[string]bool{}
+		for _, v := range res.Value() {
+			m[v.ID] = true
+		}
+		return m
+	}
+
+	// No filter → all three.
+	all := ids(newSvc(f).List(ctx, biz, TableListFilter{}))
+	if len(all) != 3 {
+		t.Fatalf("empty filter should return all 3 tables, got %d", len(all))
+	}
+
+	// Status only → just the two active.
+	active := StatusActive
+	gotActive := ids(newSvc(f).List(ctx, biz, TableListFilter{Status: &active}))
+	if !gotActive[activeA.String()] || !gotActive[activeB.String()] || gotActive[pausedA.String()] || len(gotActive) != 2 {
+		t.Fatalf("status=active should return the 2 active tables only, got %v", gotActive)
+	}
+
+	// Area only → the two in area A.
+	gotAreaA := ids(newSvc(f).List(ctx, biz, TableListFilter{AreaID: &areaA}))
+	if !gotAreaA[activeA.String()] || !gotAreaA[pausedA.String()] || gotAreaA[activeB.String()] || len(gotAreaA) != 2 {
+		t.Fatalf("area=A should return the 2 area-A tables only, got %v", gotAreaA)
+	}
+
+	// Both → the intersection: active AND area A.
+	gotBoth := ids(newSvc(f).List(ctx, biz, TableListFilter{Status: &active, AreaID: &areaA}))
+	if !gotBoth[activeA.String()] || len(gotBoth) != 1 {
+		t.Fatalf("status=active & area=A should return exactly activeA, got %v", gotBoth)
 	}
 }
 

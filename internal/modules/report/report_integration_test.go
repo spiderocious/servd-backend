@@ -140,7 +140,7 @@ func TestIntegration_PaymentsByMethod_ExcludesNonSuccessful(t *testing.T) {
 	seedPayment(t, h, biz, "P-1", "card", "successful", 60000, 900, now)
 	seedPayment(t, h, biz, "P-2", "card", "successful", 40000, 600, now)
 	seedPayment(t, h, biz, "P-3", "cash", "successful", 30000, 0, now)
-	seedPayment(t, h, biz, "P-4", "card", "failed", 99999, 0, now)   // excluded
+	seedPayment(t, h, biz, "P-4", "card", "failed", 99999, 0, now)      // excluded
 	seedPayment(t, h, biz, "P-5", "transfer", "pending", 88888, 0, now) // excluded
 
 	r := liveService(h).Payments(ctx, biz, window())
@@ -169,9 +169,9 @@ func TestIntegration_PaymentItems_AllStatusesOrderedAndFiltered(t *testing.T) {
 	biz, _ := seedBusinessBranch(t, h)
 	base := time.Now().Add(-3 * time.Hour)
 	// Distinct created_at so ordering (newest first) is deterministic.
-	seedPayment(t, h, biz, "PI-1", "card", "successful", 60000, 900, base)                 // oldest
+	seedPayment(t, h, biz, "PI-1", "card", "successful", 60000, 900, base)                  // oldest
 	seedPayment(t, h, biz, "PI-2", "transfer", "refunded", 40000, 0, base.Add(1*time.Hour)) // middle
-	seedPayment(t, h, biz, "PI-3", "cash", "failed", 30000, 0, base.Add(2*time.Hour))        // newest
+	seedPayment(t, h, biz, "PI-3", "cash", "failed", 30000, 0, base.Add(2*time.Hour))       // newest
 
 	svc := liveService(h)
 
@@ -359,8 +359,8 @@ func TestIntegration_WaiterCallsBreakdown_ByWaiterAndReason(t *testing.T) {
 	// two calls accepted by Ada (one done), one accepted call with no reason, one unaccepted call
 	seedCallFull(t, h, biz, branch, "done", now, &acc, &ada, &cutlery)
 	seedCallFull(t, h, biz, branch, "accepted", now, &acc, &ada, &cutlery)
-	seedCallFull(t, h, biz, branch, "done", now, &acc, &ada, nil)   // no reason → Unspecified bucket
-	seedCallFull(t, h, biz, branch, "waiting", now, nil, nil, nil)  // unaccepted → no waiter row
+	seedCallFull(t, h, biz, branch, "done", now, &acc, &ada, nil)  // no reason → Unspecified bucket
+	seedCallFull(t, h, biz, branch, "waiting", now, nil, nil, nil) // unaccepted → no waiter row
 
 	r := liveService(h).WaiterCallsBreakdown(ctx, biz, nil, window())
 	if !r.IsOk() {

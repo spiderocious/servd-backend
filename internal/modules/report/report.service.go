@@ -13,11 +13,6 @@ import (
 type service struct {
 	repo     Repository
 	currency money.Currency
-
-	// export feature seams (attached by the module via WithExport when the platform provides them).
-	exportRepo ExportRepository
-	export     exportDeps
-	nameOf     func(ctx context.Context, businessID uuid.UUID) (string, bool)
 }
 
 func NewService(repo Repository, currency string) *service {
@@ -26,24 +21,6 @@ func NewService(repo Repository, currency string) *service {
 		cur = money.NGN
 	}
 	return &service{repo: repo, currency: cur}
-}
-
-// WithExport attaches the async PDF-export seams (job repo, queue, storage, mailer, requester lookup,
-// business-name lookup). Request-time needs the repo + queue; the worker also needs storage + mailer.
-// Any nil seam degrades gracefully: no queue → RequestExport returns "unavailable".
-func (s *service) WithExport(repo ExportRepository, deps exportDeps, nameOf func(context.Context, uuid.UUID) (string, bool)) *service {
-	s.exportRepo = repo
-	s.export = deps
-	s.nameOf = nameOf
-	return s
-}
-
-// businessName resolves a business's display name for the PDF header (best-effort; honest fallback).
-func (s *service) businessName(ctx context.Context, businessID uuid.UUID) (string, bool) {
-	if s.nameOf == nil {
-		return "", false
-	}
-	return s.nameOf(ctx, businessID)
 }
 
 func persist[T any](what string, err error) httpx.ServiceResult[T] {

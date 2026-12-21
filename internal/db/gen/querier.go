@@ -46,6 +46,9 @@ type Querier interface {
 	CancelCall(ctx context.Context, arg CancelCallParams) (Call, error)
 	// Guest cancels their own waiting call by id (no tenant key; id is the handle).
 	CancelCallPublic(ctx context.Context, id uuid.UUID) (Call, error)
+	// Owner cancel (tenant-scoped). Only a queued/processing job can be cancelled; a finished one yields no
+	// row (the service then returns the job as-is).
+	CancelExportJob(ctx context.Context, arg CancelExportJobParams) (ExportJob, error)
 	CancelSubscriptionNow(ctx context.Context, id uuid.UUID) (Subscription, error)
 	ClearDefaultPayoutAccounts(ctx context.Context, businessID uuid.UUID) error
 	// Worker auto-return: any state whose `until` has passed flips back to available (returns ids).
@@ -83,6 +86,11 @@ type Querier interface {
 	CreateCallReason(ctx context.Context, arg CreateCallReasonParams) (CallReason, error)
 	CreateCategory(ctx context.Context, arg CreateCategoryParams) (Category, error)
 	CreateDevice(ctx context.Context, arg CreateDeviceParams) (Device, error)
+	// Generic async export-job engine (internal/platform/exportjob, note-01 #11). Producer-agnostic: the
+	// engine never knows what a job renders — `producer` names a registered Renderer, `kind`/`params` are
+	// opaque. Tenant-scoped by business_id (cross-tenant reads yield no row → 403 in the service).
+	// Enqueue an export (status 'queued'); the worker picks it up off the Redis queue.
+	CreateExportJob(ctx context.Context, arg CreateExportJobParams) (ExportJob, error)
 	// ===== invoices =====
 	CreateInvoice(ctx context.Context, arg CreateInvoiceParams) (Invoice, error)
 	CreateItem(ctx context.Context, arg CreateItemParams) (Item, error)
@@ -102,9 +110,6 @@ type Querier interface {
 	// post happens in the same tx that flips the payout to processing.
 	// ===== payout accounts =====
 	CreatePayoutAccount(ctx context.Context, arg CreatePayoutAccountParams) (PayoutAccount, error)
-	// ── Report export jobs (sprint-013, note-01 #11) ──────────────────────────────────────────────
-	// Enqueue a PDF export (status 'queued'); the worker picks it up off the Redis queue.
-	CreateReportExportJob(ctx context.Context, arg CreateReportExportJobParams) (ReportExportJob, error)
 	// Identity queries: users, roles, credentials, sessions, devices, table tokens.
 	CreateRole(ctx context.Context, arg CreateRoleParams) (Role, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
@@ -188,6 +193,15 @@ type Querier interface {
 	GetDefaultBranch(ctx context.Context, businessID uuid.UUID) (Branch, error)
 	GetDefaultPayoutAccount(ctx context.Context, businessID uuid.UUID) (PayoutAccount, error)
 	GetDevice(ctx context.Context, arg GetDeviceParams) (Device, error)
+	// The business display name, for a producer that wants it in the artifact (passed to Render via Job).
+	GetExportBusinessName(ctx context.Context, id uuid.UUID) (string, error)
+	// Tenant-scoped fetch for the poll endpoint (cross-tenant yields no row).
+	GetExportJob(ctx context.Context, arg GetExportJobParams) (ExportJob, error)
+	// Worker fetch by id alone (the queue payload is trusted; it carries the business_id for rendering).
+	GetExportJobForWorker(ctx context.Context, id uuid.UUID) (ExportJob, error)
+	// Resolve a requester's email for the "ready" notification (the engine emails the download link). No
+	// business scope — the user id comes from the trusted job row.
+	GetExportRequesterEmail(ctx context.Context, id uuid.UUID) (*string, error)
 	GetGlobalConfig(ctx context.Context, key string) (ConfigEntry, error)
 	GetIdempotency(ctx context.Context, arg GetIdempotencyParams) (IdempotencyKey, error)
 	GetInvoice(ctx context.Context, arg GetInvoiceParams) (Invoice, error)
@@ -219,10 +233,6 @@ type Querier interface {
 	GetPayoutByKey(ctx context.Context, arg GetPayoutByKeyParams) (Payout, error)
 	GetPlan(ctx context.Context, id uuid.UUID) (Plan, error)
 	GetPlanByCode(ctx context.Context, code string) (Plan, error)
-	// Tenant-scoped fetch for the poll endpoint (cross-tenant yields no row → 403 in the service).
-	GetReportExportJob(ctx context.Context, arg GetReportExportJobParams) (ReportExportJob, error)
-	// Worker fetch by id alone (the queue payload is trusted; it carries the business_id for rendering).
-	GetReportExportJobForWorker(ctx context.Context, id uuid.UUID) (ReportExportJob, error)
 	GetRole(ctx context.Context, arg GetRoleParams) (Role, error)
 	GetSessionByRefresh(ctx context.Context, refreshHash string) (Session, error)
 	GetShift(ctx context.Context, arg GetShiftParams) (Shift, error)
@@ -275,6 +285,8 @@ type Querier interface {
 	// The renewal scheduler's selector: trialing/active/past_due whose period/trial has elapsed.
 	ListDueSubscriptions(ctx context.Context, arg ListDueSubscriptionsParams) ([]Subscription, error)
 	ListExchangeRates(ctx context.Context) ([]ExchangeRate, error)
+	// A business's recent exports, newest first. producer = '' lists all; otherwise narrows to one.
+	ListExportJobs(ctx context.Context, arg ListExportJobsParams) ([]ExportJob, error)
 	ListGeoStates(ctx context.Context) ([]GeoState, error)
 	ListInvoicesForBusiness(ctx context.Context, arg ListInvoicesForBusinessParams) ([]Invoice, error)
 	ListInvoicesForSubscription(ctx context.Context, arg ListInvoicesForSubscriptionParams) ([]Invoice, error)
@@ -331,8 +343,6 @@ type Querier interface {
 	ListProcessingPayouts(ctx context.Context, lim int32) ([]Payout, error)
 	// Tenant-scoped on business_id + branch_id (rule §6), matching ListTicketsForBranch (BUG-02).
 	ListReadyTicketsForBranch(ctx context.Context, arg ListReadyTicketsForBranchParams) ([]Ticket, error)
-	// A business's recent exports, newest first (export history).
-	ListReportExportJobs(ctx context.Context, arg ListReportExportJobsParams) ([]ReportExportJob, error)
 	ListRestaurantTypes(ctx context.Context) ([]RestaurantType, error)
 	ListRoles(ctx context.Context, businessID uuid.UUID) ([]Role, error)
 	// Owner schedule view: shifts whose scheduled window overlaps [from,to] in a branch.
@@ -354,7 +364,10 @@ type Querier interface {
 	// owner-only ListTablesForBusiness didn't give them. Branch-scoped so a staff token sees only its
 	// own branch's tables.
 	ListTablesForBranch(ctx context.Context, arg ListTablesForBranchParams) ([]Table, error)
-	ListTablesForBusiness(ctx context.Context, businessID uuid.UUID) ([]Table, error)
+	// Owner tables list, tenant-scoped on business_id (rule §6). Optional owner-facing filters (note-2
+	// #30): NULL status ⇒ any status, NULL area_id ⇒ any area, so the unfiltered list and a
+	// status/area-filtered list both run through this one query.
+	ListTablesForBusiness(ctx context.Context, arg ListTablesForBusinessParams) ([]Table, error)
 	// Tax rule queries (RFC §3f.vi). Active rules are read at order time and frozen onto the order.
 	ListTaxRules(ctx context.Context, businessID uuid.UUID) ([]TaxRule, error)
 	ListTicketLineStates(ctx context.Context, ticketID uuid.UUID) ([]TicketLineState, error)
@@ -377,6 +390,10 @@ type Querier interface {
 	// then reads the post-debit available balance — closing the TOCTOU that let two approved payouts
 	// each pass a stale solvency check and overdraw `available` negative (BUG-06). Released at tx end.
 	LockBusinessLedger(ctx context.Context, businessID string) error
+	MarkExportJobFailed(ctx context.Context, arg MarkExportJobFailedParams) error
+	MarkExportJobProcessing(ctx context.Context, id uuid.UUID) error
+	// Guarded: a job cancelled mid-render must not be flipped back to ready.
+	MarkExportJobReady(ctx context.Context, arg MarkExportJobReadyParams) error
 	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error
 	MarkOutboxPublished(ctx context.Context, id int64) error
 	MarkPaymentFailed(ctx context.Context, id uuid.UUID) (Payment, error)
@@ -387,9 +404,6 @@ type Querier interface {
 	MarkPayoutCompleted(ctx context.Context, arg MarkPayoutCompletedParams) (Payout, error)
 	MarkPayoutFailed(ctx context.Context, arg MarkPayoutFailedParams) (Payout, error)
 	MarkPayoutProcessing(ctx context.Context, arg MarkPayoutProcessingParams) (Payout, error)
-	MarkReportExportFailed(ctx context.Context, arg MarkReportExportFailedParams) error
-	MarkReportExportProcessing(ctx context.Context, id uuid.UUID) error
-	MarkReportExportReady(ctx context.Context, arg MarkReportExportReadyParams) error
 	// Called on a failed renewal charge: increment dunning counter, flip to past_due.
 	MarkSubscriptionPastDue(ctx context.Context, id uuid.UUID) (Subscription, error)
 	MoveSessionOrders(ctx context.Context, arg MoveSessionOrdersParams) error
@@ -493,6 +507,9 @@ type Querier interface {
 	SetBackupCodes(ctx context.Context, arg SetBackupCodesParams) error
 	SetBranchStatus(ctx context.Context, arg SetBranchStatusParams) error
 	SetDeviceLocked(ctx context.Context, arg SetDeviceLockedParams) error
+	// Advance a live job's stage/progress. Rows-affected = 0 means the job is no longer queued/processing
+	// (cancelled or finished) — the worker uses that to abandon work.
+	SetExportJobStage(ctx context.Context, arg SetExportJobStageParams) (int64, error)
 	SetInvoiceStatus(ctx context.Context, arg SetInvoiceStatusParams) (Invoice, error)
 	SetItemStatus(ctx context.Context, arg SetItemStatusParams) error
 	SetOrderPaymentState(ctx context.Context, arg SetOrderPaymentStateParams) error

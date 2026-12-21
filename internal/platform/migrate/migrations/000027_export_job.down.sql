@@ -1,1 +1,1 @@
-DROP TABLE IF EXISTS report_export_jobs;
+DROP TABLE IF EXISTS export_jobs;

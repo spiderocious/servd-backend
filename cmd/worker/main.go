@@ -15,12 +15,13 @@ import (
 	"syscall"
 	"time"
 
+	"servd/backend/internal/modules/aisnap"
 	"servd/backend/internal/modules/order"
 	"servd/backend/internal/modules/payment"
 	"servd/backend/internal/modules/payout"
 	"servd/backend/internal/modules/subscription"
-	"servd/backend/internal/modules/aisnap"
 	"servd/backend/internal/platform/config"
+	"servd/backend/internal/platform/exportjob"
 	"servd/backend/internal/platform/ledger"
 	"servd/backend/internal/platform/logging"
 	"servd/backend/internal/platform/metrics"
@@ -136,6 +137,15 @@ func run() error {
 	aiSnapQueue := server.AiSnapQueue(rc.Raw())
 	go runAiSnap(ctx, aiSnapQueue, aiSnapSvc, log)
 	go reportAiSnapDepth(ctx, aiSnapQueue, log)
+
+	// Export engine (internal/platform/exportjob, note-01 #11): the ASYNC consumer, shared by every
+	// export producer (reports today, more later). RequestExport (api) enqueues a job; this loop pops
+	// each, the engine renders the artifact (e.g. a report PDF via maroto), stores it to the active
+	// object store, presigns a 7-day download URL, and emails the requester. A stopped worker ⇒ export
+	// jobs sit in `queued` forever, so the same silence-is-the-symptom caveat applies.
+	exportEngine := server.BuildWorkerExport(pg.Pool(), mc, registry, cfg, log)
+	exportQueue := server.ExportQueue(rc.Raw())
+	go runExport(ctx, exportQueue, exportEngine, log)
 
 	// Drain loop — blocks until the signal cancels ctx.
 	worker.Run(ctx)
@@ -301,6 +311,46 @@ func runAiSnap(ctx context.Context, q *queue.Queue, svc aisnap.WorkerService, lo
 			log.Warn("aisnap extraction run failed", "job", job.JobID, "err", err.Error())
 		} else {
 			log.Info("aisnap extraction complete", "job", job.JobID)
+		}
+	}
+}
+
+// runExport pops export jobs and drives each through the shared engine (render → store → presign →
+// email). Mirrors runAiSnap: a Redis blip backs off briefly rather than spinning the loop hot; a bad
+// payload is logged and skipped; a failed render is logged (the job row is marked failed inside Run,
+// so the poll surfaces the error) and the loop continues.
+func runExport(ctx context.Context, q *queue.Queue, engine *exportjob.Service, log *slog.Logger) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		raw, ok, err := q.Pop(ctx, 2*time.Second)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Warn("export queue pop failed", "err", err.Error())
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+			continue
+		}
+		if !ok {
+			continue // idle timeout — re-check ctx and block again
+		}
+		var payload exportjob.EnqueuePayload
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			log.Warn("export queue: bad payload, skipping", "err", err.Error())
+			continue
+		}
+		if err := engine.Run(ctx, payload); err != nil {
+			log.Warn("export run failed", "job", payload.JobID, "err", err.Error())
+		} else {
+			log.Info("export complete", "job", payload.JobID)
 		}
 	}
 }

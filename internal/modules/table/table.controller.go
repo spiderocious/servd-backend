@@ -1,6 +1,8 @@
 package table
 
 import (
+	"strings"
+
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
 
@@ -69,7 +71,26 @@ func (ct *controller) list(c *gin.Context) {
 	if !ok {
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.List(c.Request.Context(), biz))
+	// Optional owner filters (note-2 #30): ?status=active|paused|inactive, ?area=<uuid>. An absent or
+	// unrecognised value is treated as "no filter on that dimension" — lenient, never an error, mirroring
+	// the order board's ?from/?to handling.
+	httpx.Result(ct.ru, c, ct.svc.List(c.Request.Context(), biz, tableFilter(c)))
+}
+
+// tableFilter reads the optional ?status / ?area query params into a TableListFilter. Only the known
+// status values pass; any other status or an unparseable area UUID yields no filter on that side.
+func tableFilter(c *gin.Context) TableListFilter {
+	var f TableListFilter
+	switch s := strings.TrimSpace(c.Query("status")); s {
+	case StatusActive, StatusPaused, StatusInactive:
+		f.Status = &s
+	}
+	if a := strings.TrimSpace(c.Query("area")); a != "" {
+		if id, err := uuid.Parse(a); err == nil {
+			f.AreaID = &id
+		}
+	}
+	return f
 }
 
 func (ct *controller) listForBranch(c *gin.Context) {

@@ -72,8 +72,8 @@ func (s *service) Create(ctx context.Context, businessID uuid.UUID, req CreateTa
 	return httpx.Ok(toTableView(t), CodeTableCreated)
 }
 
-func (s *service) List(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]TableView] {
-	rows, err := s.repo.ListForBusiness(ctx, businessID)
+func (s *service) List(ctx context.Context, businessID uuid.UUID, f TableListFilter) httpx.ServiceResult[[]TableView] {
+	rows, err := s.repo.ListForBusiness(ctx, businessID, f)
 	if err != nil {
 		return persist[[]TableView]("list tables", err)
 	}

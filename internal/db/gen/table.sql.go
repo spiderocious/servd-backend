@@ -194,11 +194,24 @@ func (q *Queries) ListTablesForBranch(ctx context.Context, arg ListTablesForBran
 }
 
 const listTablesForBusiness = `-- name: ListTablesForBusiness :many
-SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note FROM tables WHERE business_id = $1 ORDER BY label
+SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note FROM tables
+WHERE business_id = $1
+  AND ($2::text IS NULL OR status = $2)
+  AND ($3::uuid IS NULL OR area_id = $3)
+ORDER BY label
 `
 
-func (q *Queries) ListTablesForBusiness(ctx context.Context, businessID uuid.UUID) ([]Table, error) {
-	rows, err := q.db.Query(ctx, listTablesForBusiness, businessID)
+type ListTablesForBusinessParams struct {
+	BusinessID uuid.UUID
+	Status     *string
+	AreaID     pgtype.UUID
+}
+
+// Owner tables list, tenant-scoped on business_id (rule §6). Optional owner-facing filters (note-2
+// #30): NULL status ⇒ any status, NULL area_id ⇒ any area, so the unfiltered list and a
+// status/area-filtered list both run through this one query.
+func (q *Queries) ListTablesForBusiness(ctx context.Context, arg ListTablesForBusinessParams) ([]Table, error) {
+	rows, err := q.db.Query(ctx, listTablesForBusiness, arg.BusinessID, arg.Status, arg.AreaID)
 	if err != nil {
 		return nil, err
 	}

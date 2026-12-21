@@ -13,21 +13,21 @@ import (
 
 // fakeRepo is an in-memory Repository for service unit tests.
 type fakeRepo struct {
-	biz      map[uuid.UUID]BusinessRow
-	branches map[uuid.UUID]BranchRow
-	areas    map[uuid.UUID]AreaRow
-	devices  map[uuid.UUID]DeviceRow
-	settings map[uuid.UUID]SettingsRow
-	onboarding map[uuid.UUID]OnboardingRow
-	counts   map[uuid.UUID][3]int64 // [menuGroups, tables, staff]
-	sessionsRevoked map[uuid.UUID]bool // gap c: records RevokeBusinessSessions was called
+	biz             map[uuid.UUID]BusinessRow
+	branches        map[uuid.UUID]BranchRow
+	areas           map[uuid.UUID]AreaRow
+	devices         map[uuid.UUID]DeviceRow
+	settings        map[uuid.UUID]SettingsRow
+	onboarding      map[uuid.UUID]OnboardingRow
+	counts          map[uuid.UUID][3]int64 // [menuGroups, tables, staff]
+	sessionsRevoked map[uuid.UUID]bool     // gap c: records RevokeBusinessSessions was called
 }
 
 func newFakeRepo() *fakeRepo {
 	return &fakeRepo{
 		biz: map[uuid.UUID]BusinessRow{}, branches: map[uuid.UUID]BranchRow{},
 		areas: map[uuid.UUID]AreaRow{}, devices: map[uuid.UUID]DeviceRow{},
-		settings: map[uuid.UUID]SettingsRow{},
+		settings:   map[uuid.UUID]SettingsRow{},
 		onboarding: map[uuid.UUID]OnboardingRow{}, counts: map[uuid.UUID][3]int64{},
 		sessionsRevoked: map[uuid.UUID]bool{},
 	}

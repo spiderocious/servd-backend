@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"servd/backend/internal/platform/codes"
+	"servd/backend/internal/platform/exportjob"
 	"servd/backend/internal/platform/httpx"
 
 	"github.com/gin-gonic/gin"
@@ -15,6 +16,7 @@ import (
 
 type controller struct {
 	svc       controllerService
+	export    *exportjob.Service // shared async-export engine; report is the "report" producer
 	ru        *httpx.ResponseUtil
 	principal PrincipalFunc
 }
@@ -22,8 +24,8 @@ type controller struct {
 // PrincipalFunc pulls (businessID, branchScope, userID) off the gin context.
 type PrincipalFunc func(c *gin.Context) (businessID, branchScope, userID string, ok bool)
 
-func newController(svc controllerService, ru *httpx.ResponseUtil, pf PrincipalFunc) *controller {
-	return &controller{svc: svc, ru: ru, principal: pf}
+func newController(svc controllerService, export *exportjob.Service, ru *httpx.ResponseUtil, pf PrincipalFunc) *controller {
+	return &controller{svc: svc, export: export, ru: ru, principal: pf}
 }
 
 func (ct *controller) biz(c *gin.Context) (uuid.UUID, bool) {
@@ -284,33 +286,60 @@ func (ct *controller) bizUser(c *gin.Context) (biz, user uuid.UUID, ok bool) {
 	return b, u, true
 }
 
-// requestExport enqueues a PDF export for a report+range. kind is a path segment; the range uses the
-// shared range params. Returns 202 with the job (poll …/exports/:id for the download URL).
+// requestExport enqueues a PDF export for a report+range via the shared export engine (report is the
+// "report" producer; the range is carried as the producer's params JSON). kind is a path segment.
+// Returns 202 with the job (poll …/exports/:id for the download URL).
 func (ct *controller) requestExport(kind string) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if ct.export == nil {
+			ct.ru.FailCode(c, exportjob.CodeUnavailable)
+			return
+		}
 		biz, user, ok := ct.bizUser(c)
 		if !ok {
 			return
 		}
-		httpx.Result(ct.ru, c, ct.svc.RequestExport(c.Request.Context(), biz, user, kind, rangeCodeFrom(c)))
+		params := EncodeParams(rangeCodeFrom(c))
+		httpx.Result(ct.ru, c, ct.export.RequestExport(c.Request.Context(), biz, user, ProducerKey, kind, params))
 	}
 }
 
 // getExport polls one export job (tenant-scoped).
 func (ct *controller) getExport(c *gin.Context) {
+	if ct.export == nil {
+		ct.ru.FailCode(c, exportjob.CodeUnavailable)
+		return
+	}
 	biz, ok := ct.biz(c)
 	if !ok {
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.GetExport(c.Request.Context(), biz, c.Param("id")))
+	httpx.Result(ct.ru, c, ct.export.GetExport(c.Request.Context(), biz, c.Param("id")))
 }
 
-// listExports returns the business's recent exports (?limit=1–50, default 20).
+// cancelExport aborts a queued/processing export (tenant-scoped, idempotent).
+func (ct *controller) cancelExport(c *gin.Context) {
+	if ct.export == nil {
+		ct.ru.FailCode(c, exportjob.CodeUnavailable)
+		return
+	}
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.export.CancelExport(c.Request.Context(), biz, c.Param("id")))
+}
+
+// listExports returns the business's recent report exports (?limit=1–50, default 20).
 func (ct *controller) listExports(c *gin.Context) {
+	if ct.export == nil {
+		ct.ru.FailCode(c, exportjob.CodeUnavailable)
+		return
+	}
 	biz, ok := ct.biz(c)
 	if !ok {
 		return
 	}
 	limit, _ := strconv.Atoi(strings.TrimSpace(c.Query("limit")))
-	httpx.Result(ct.ru, c, ct.svc.ListExports(c.Request.Context(), biz, limit))
+	httpx.Result(ct.ru, c, ct.export.ListExports(c.Request.Context(), biz, ProducerKey, limit))
 }

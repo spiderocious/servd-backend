@@ -15,7 +15,14 @@ RETURNING *;
 DELETE FROM tables WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
 
 -- name: ListTablesForBusiness :many
-SELECT * FROM tables WHERE business_id = sqlc.arg(business_id) ORDER BY label;
+-- Owner tables list, tenant-scoped on business_id (rule §6). Optional owner-facing filters (note-2
+-- #30): NULL status ⇒ any status, NULL area_id ⇒ any area, so the unfiltered list and a
+-- status/area-filtered list both run through this one query.
+SELECT * FROM tables
+WHERE business_id = sqlc.arg(business_id)
+  AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status))
+  AND (sqlc.narg(area_id)::uuid IS NULL OR area_id = sqlc.narg(area_id))
+ORDER BY label;
 
 -- name: ListTablesForBranch :many
 -- GAP 3: the floor staff (kitchen/waiter) need table labels/areas/seats for their branch, which the

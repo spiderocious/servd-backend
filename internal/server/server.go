@@ -36,6 +36,7 @@ import (
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/config"
 	"servd/backend/internal/platform/configstore"
+	"servd/backend/internal/platform/exportjob"
 	"servd/backend/internal/platform/geoip"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/ledger"
@@ -86,6 +87,14 @@ const queueKeyAiSnap = "queue:aisnap"
 
 // AiSnapQueueKey exposes the queue key to cmd/worker so the consumer binds the same list.
 func AiSnapQueueKey() string { return queueKeyAiSnap }
+
+// queueKeyExport is the Redis list the generic async export engine uses (internal/platform/exportjob,
+// note-01 #11). Producer-agnostic — reports today, other producers later all share this one queue. The
+// api process (RequestExport pushes) and cmd/worker (the consumer pops) bind the same list.
+const queueKeyExport = "queue:export"
+
+// ExportQueueKey exposes the export queue key to cmd/worker so the consumer binds the same list.
+func ExportQueueKey() string { return queueKeyExport }
 
 // New builds the server: connects nothing itself except wiring (Postgres + Mongo + Redis are
 // passed in, already connected), registers middleware + routes, and runs each module's one-time
@@ -187,6 +196,21 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		return nil, err
 	}
 
+	// The generic async export engine (internal/platform/exportjob, note-01 #11): "render a file off
+	// the request path, store it, hand back a link, email it". ONE table, queue, status machine and
+	// worker shared by every producer — the business audit log and the owner reports register on it
+	// below; new producers add one Register call. The api enqueues (RequestExport pushes onto
+	// queueKeyExport); cmd/worker pops and drives each job. Storage + mailer are the global registry
+	// selection (mock in dev, R2/SMTP in prod).
+	exportEngine := exportjob.New(exportjob.Deps{
+		Repo:    exportjob.NewRepo(pg.Pool()),
+		Queue:   queue.New(rc.Raw(), queueKeyExport),
+		Storage: registry,
+		Mailer:  registry,
+		BaseURL: cfg.Mail.SiteURL,
+		Log:     log,
+	})
+
 	businessMod := business.New(business.Deps{
 		Pool:               pg.Pool(),
 		RU:                 ru,
@@ -195,6 +219,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		RequireOwner:       identityMod.RequireOwner(),
 		RequireViewReports: identityMod.RequirePerm(auth.PermViewReports),
 		Audit:              auditLog,
+		Export:             exportEngine, // business is the "audit" producer
 		Principal: func(c *gin.Context) (string, string, bool) {
 			p, ok := identity.CurrentPrincipal(c)
 			if !ok {
@@ -206,6 +231,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	if err := businessMod.Init(ctx); err != nil {
 		return nil, err
 	}
+	exportEngine.Register(business.ProducerKey, businessMod.Renderer())
 	businessMod.Register(v1)
 
 	// Shared principal accessors (bridge identity → other modules without an import cycle).
@@ -545,7 +571,11 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Principal:          menuPrincipal,
 		Auth:               identityMod.Authenticator(),
 		RequireViewReports: identityMod.RequirePerm(auth.PermViewReports),
+		Export:             exportEngine, // report is the "report" producer; the controller drives the engine
 	})
+	// Register report as the "report" producer on the shared engine (api doesn't render, but the engine
+	// needs the renderer registered to validate kinds + title jobs at request time).
+	exportEngine.Register(report.ProducerKey, reportMod.Renderer())
 	if err := reportMod.Init(ctx); err != nil {
 		return nil, err
 	}
@@ -631,6 +661,33 @@ func BuildWorkerAiSnap(pool *pgxpool.Pool, mc *mongo.Client, reg *providers.Regi
 
 // AiSnapQueue binds the worker's consumer to the same Redis list the api pushes to.
 func AiSnapQueue(rdb *goredis.Client) *queue.Queue { return queue.New(rdb, queueKeyAiSnap) }
+
+// BuildWorkerExport assembles the worker-side export engine (internal/platform/exportjob, note-01 #11)
+// and registers every producer's renderer on it. The worker pops a job, the engine resolves the
+// producer's Renderer, renders the artifact, stores it to the active object store, presigns a download
+// URL, and (best-effort) emails the requester. The Queue seam is nil — Run is pop-driven and never
+// enqueues. New producers register one more line here.
+func BuildWorkerExport(pool *pgxpool.Pool, mc *mongo.Client, reg *providers.Registry, cfg config.Config, log *slog.Logger) *exportjob.Service {
+	engine := exportjob.New(exportjob.Deps{
+		Repo:    exportjob.NewRepo(pool),
+		Storage: reg,
+		Mailer:  reg,
+		BaseURL: cfg.Mail.SiteURL,
+		Log:     log,
+	})
+	// Producers — one Register per export-producing feature. The worker renders, so each producer is
+	// built with just the seams its Renderer needs (no HTTP/auth/queue).
+	reportMod := report.New(report.Deps{Pool: pool, Log: log, Currency: cfg.Currency})
+	engine.Register(report.ProducerKey, reportMod.Renderer())
+
+	businessMod := business.New(business.Deps{Pool: pool, Audit: audit.New(mc.Collection(audit.Collection()))})
+	engine.Register(business.ProducerKey, businessMod.Renderer())
+
+	return engine
+}
+
+// ExportQueue binds the worker's consumer to the same Redis list the api pushes to.
+func ExportQueue(rdb *goredis.Client) *queue.Queue { return queue.New(rdb, queueKeyExport) }
 
 // buildProviders assembles the global provider registry: every capability gets its scriptable
 // mock registered under "mock", plus the real impls that exist today (Resend email). Which impl

@@ -21,7 +21,7 @@ type Repository interface {
 	SalesByItem(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportSalesByItemRow, error)
 	WaiterCallsByWaiter(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportWaiterCallsByWaiterRow, error)
 	WaiterCallsByReason(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportWaiterCallsByReasonRow, error)
-	RefundsTotal(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) (int64, error)                      // #19
+	RefundsTotal(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) (int64, error)                        // #19
 	RefundsByItem(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) ([]db.ReportRefundsByItemRow, error) // #19
 }
 
@@ -36,8 +36,6 @@ type controllerService interface {
 	SalesByItem(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range, topN int) httpx.ServiceResult[ItemSalesView]
 	WaiterCallsBreakdown(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[WaiterCallsBreakdown]
 	SummaryCompare(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[SummaryComparison]
-	// PDF export (sprint-013, note-01 #11).
-	RequestExport(ctx context.Context, businessID, requestedBy uuid.UUID, kind, rangeCode string) httpx.ServiceResult[ExportJobView]
-	GetExport(ctx context.Context, businessID uuid.UUID, id string) httpx.ServiceResult[ExportJobView]
-	ListExports(ctx context.Context, businessID uuid.UUID, limit int) httpx.ServiceResult[[]ExportJobView]
+	// PDF export (sprint-013, note-01 #11) is handled by the shared exportjob engine, not this
+	// service — the controller holds the engine directly and the report service is only its Renderer.
 }

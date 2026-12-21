@@ -179,6 +179,25 @@ type ExchangeRate struct {
 	AsOf      time.Time
 }
 
+type ExportJob struct {
+	ID          uuid.UUID
+	BusinessID  uuid.UUID
+	RequestedBy uuid.UUID
+	Producer    string
+	Kind        string
+	Params      string
+	Status      string
+	ContentType *string
+	Filename    *string
+	BlobRef     *string
+	DownloadUrl *string
+	ErrorCode   *string
+	RequestedAt time.Time
+	CompletedAt *time.Time
+	Stage       string
+	Progress    int16
+}
+
 type GeoState struct {
 	Code      string
 	Name      string
@@ -422,20 +441,6 @@ type RefundLine struct {
 	Qty              int32
 	AmountMinor      int64
 	CreatedAt        time.Time
-}
-
-type ReportExportJob struct {
-	ID          uuid.UUID
-	BusinessID  uuid.UUID
-	RequestedBy uuid.UUID
-	ReportKind  string
-	RangeCode   string
-	Status      string
-	BlobRef     *string
-	DownloadUrl *string
-	ErrorCode   *string
-	RequestedAt time.Time
-	CompletedAt *time.Time
 }
 
 type RestaurantType struct {

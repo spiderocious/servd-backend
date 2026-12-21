@@ -30,8 +30,8 @@ type fakeRepo struct {
 	items       []db.ReportSalesByItemRow
 	byWaiter    []db.ReportWaiterCallsByWaiterRow
 	byReason    []db.ReportWaiterCallsByReasonRow
-	refundTotal int64                          // #19
-	refundItems []db.ReportRefundsByItemRow    // #19
+	refundTotal int64                       // #19
+	refundItems []db.ReportRefundsByItemRow // #19
 	err         error
 	gotBranch   *uuid.UUID
 }

@@ -15,7 +15,7 @@ import (
 type Repository interface {
 	Create(ctx context.Context, p db.CreateTableParams) (db.Table, error)
 	Get(ctx context.Context, businessID, id uuid.UUID) (db.Table, bool, error)
-	ListForBusiness(ctx context.Context, businessID uuid.UUID) ([]db.Table, error)
+	ListForBusiness(ctx context.Context, businessID uuid.UUID, f TableListFilter) ([]db.Table, error)
 	ListForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.Table, error)
 	Update(ctx context.Context, p db.UpdateTableParams) (db.Table, error)
 	SetStatus(ctx context.Context, businessID, id uuid.UUID, status string) error
@@ -64,7 +64,7 @@ type Resolver interface {
 // controllerService is the surface the controllers call.
 type controllerService interface {
 	Create(ctx context.Context, businessID uuid.UUID, req CreateTableReq) httpx.ServiceResult[TableView]
-	List(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]TableView]
+	List(ctx context.Context, businessID uuid.UUID, f TableListFilter) httpx.ServiceResult[[]TableView]
 	ListForBranch(ctx context.Context, businessID, branchID uuid.UUID) httpx.ServiceResult[[]TableView]
 	Get(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[TableView]
 	Update(ctx context.Context, businessID, id uuid.UUID, req UpdateTableReq) httpx.ServiceResult[TableView]

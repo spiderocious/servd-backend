@@ -2,253 +2,111 @@ package report
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
-	db "servd/backend/internal/db/gen"
-	"servd/backend/internal/platform/httpx"
+	"servd/backend/internal/platform/exportjob"
 	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/pdf"
-	"servd/backend/internal/platform/providers"
 
 	"github.com/google/uuid"
 )
 
-// --- seams the export flow depends on (all behind interfaces, mocks in platform/providers) --------
-
-// ExportEnqueuer pushes an export job onto the work queue (the worker pops it). *queue.Queue satisfies
-// it (same seam shape as aisnap.Enqueuer).
-type ExportEnqueuer interface {
-	Push(ctx context.Context, payload any) error
+// reportRenderer is the report module's exportjob.Renderer: the "report" producer. It owns ONLY the
+// report-specific render logic — turning a report read into a pdf.ReportData and rendering the PDF.
+// The async machinery (job row, status, queue, store, presign, email, poll) lives once in
+// internal/platform/exportjob; this type plugs into it. Registered at the composition root:
+//
+//	engine.Register(report.ProducerKey, report.NewRenderer(reportSvc))
+type reportRenderer struct {
+	svc *service
+	now func() time.Time
 }
 
-// ExportMailer sends the "your report is ready" email. providers.Emailer satisfies it.
-type ExportMailer interface {
-	SendEmail(ctx context.Context, msg providers.Email) error
+// ProducerKey is the registry key the report renderer registers under.
+const ProducerKey = "report"
+
+// NewRenderer builds the report producer over the report read service.
+func NewRenderer(svc *service) exportjob.Renderer {
+	return &reportRenderer{svc: svc, now: time.Now}
 }
 
-// userLookup resolves a requester's email for the ready-notification. Optional — nil skips the email.
-type userLookup func(ctx context.Context, userID uuid.UUID) (email string, ok bool)
-
-// exportDeps are the request-and-worker-time seams for the export feature, attached to the service by
-// the module when the platform provides them (storage + queue). Request-time only needs the queue +
-// repo; the worker needs storage + mailer too.
-type exportDeps struct {
-	queue   ExportEnqueuer
-	storage providers.BlobStorage
-	mailer  ExportMailer
-	lookup  userLookup
-	baseURL string // owner app base, for a human link in the email (download_url is the real file)
-	now     func() time.Time
+// reportParams is the report producer's render inputs (the opaque `params` JSON on the job row).
+type reportParams struct {
+	Range string `json:"range"` // report window code: today|7d|30d|90d|mtd
 }
 
-// ExportJob is the queue payload CreateJob pushes and the worker pops.
-type ExportJob struct {
-	JobID      string `json:"jobId"`
-	BusinessID string `json:"businessId"`
-	RequestedBy string `json:"requestedBy"`
-	ReportKind string `json:"reportKind"`
-	RangeCode  string `json:"rangeCode"`
-}
+// ValidKind reports whether k is a report kind this producer can render.
+func (r *reportRenderer) ValidKind(k string) bool { return pdf.ReportKind(k).Valid() }
 
-// ExportJobView is the poll/list wire shape.
-type ExportJobView struct {
-	ID          string  `json:"id"`
-	ReportKind  string  `json:"reportKind"`
-	ReportTitle string  `json:"reportTitle"`
-	RangeCode   string  `json:"rangeCode"`
-	Status      string  `json:"status"` // queued | processing | ready | failed
-	DownloadURL *string `json:"downloadUrl"`
-	ErrorCode   *string `json:"errorCode"`
-	RequestedAt string  `json:"requestedAt"`
-	CompletedAt *string `json:"completedAt"`
-}
+// Title is the human report name (shown in the ready email + job view).
+func (r *reportRenderer) Title(k string) string { return pdf.ReportKind(k).Title() }
 
-func toExportJobView(j db.ReportExportJob) ExportJobView {
-	v := ExportJobView{
-		ID:          j.ID.String(),
-		ReportKind:  j.ReportKind,
-		ReportTitle: pdf.ReportKind(j.ReportKind).Title(),
-		RangeCode:   j.RangeCode,
-		Status:      j.Status,
-		RequestedAt: j.RequestedAt.UTC().Format(time.RFC3339),
+// Render turns the job into a report PDF. The engine has already resolved the business name onto the
+// Job; the range comes from the job's params.
+func (r *reportRenderer) Render(ctx context.Context, job exportjob.Job) (exportjob.Artifact, error) {
+	var p reportParams
+	if job.Params != "" {
+		_ = json.Unmarshal([]byte(job.Params), &p) // empty/default range is fine (NormalizeRangeCode handles it)
 	}
-	if j.DownloadUrl != nil {
-		v.DownloadURL = j.DownloadUrl
-	}
-	if j.ErrorCode != nil {
-		v.ErrorCode = j.ErrorCode
-	}
-	if j.CompletedAt != nil {
-		s := j.CompletedAt.UTC().Format(time.RFC3339)
-		v.CompletedAt = &s
-	}
-	return v
-}
-
-// --- request-time: enqueue --------------------------------------------------------------------
-
-// RequestExport records an export job (status 'queued'), pushes it onto the work queue, and returns the
-// job view (202). The worker renders + stores + emails. Validates the report kind + normalises the
-// range code so a stored row is always one of the fixed set.
-func (s *service) RequestExport(ctx context.Context, businessID, requestedBy uuid.UUID, kind, rangeCode string) httpx.ServiceResult[ExportJobView] {
-	if s.export.queue == nil {
-		return httpx.Err[ExportJobView](httpx.NewFailure(CodeExportUnavailable))
-	}
-	k := pdf.ReportKind(kind)
-	if !k.Valid() {
-		return httpx.Err[ExportJobView](httpx.NewFailure(CodeExportBadKind).WithDiagnostic("kind=" + kind))
-	}
-	code := NormalizeRangeCode(strings.ToLower(rangeCode))
-
-	row, err := s.exportRepo.Create(ctx, businessID, requestedBy, string(k), code)
+	kind := pdf.ReportKind(job.Kind)
+	data, err := r.buildReportData(ctx, job.BusinessID, job.BusinessName, kind, p.Range)
 	if err != nil {
-		return persist[ExportJobView]("create export job", err)
+		return exportjob.Artifact{}, err
 	}
-
-	job := ExportJob{
-		JobID:       row.ID.String(),
-		BusinessID:  businessID.String(),
-		RequestedBy: requestedBy.String(),
-		ReportKind:  string(k),
-		RangeCode:   code,
+	if err := report(ctx, job, exportjob.StageProcessing); err != nil { // data retrieved
+		return exportjob.Artifact{}, err
 	}
-	if err := s.export.queue.Push(ctx, job); err != nil {
-		// The row stays 'queued'; a requeue/retry can pick it up, but surface the failure now.
-		return httpx.Err[ExportJobView](httpx.NewFailure(CodeExportEnqueue).WithDiagnostic(err.Error()))
+	if err := report(ctx, job, exportjob.StageGenerating); err != nil {
+		return exportjob.Artifact{}, err
 	}
-	return httpx.Ok(toExportJobView(row), CodeExportQueued)
+	doc, err := pdf.Build(kind, data)
+	if err != nil {
+		return exportjob.Artifact{}, fmt.Errorf("render %s: %w", kind, err)
+	}
+	return exportjob.Artifact{
+		Bytes:       doc,
+		ContentType: "application/pdf",
+		Filename:    exportFilename(kind, NormalizeRangeCode(strings.ToLower(p.Range))),
+	}, nil
 }
 
-// GetExport returns one export job (tenant-scoped; a cross-tenant id yields no row → not found).
-func (s *service) GetExport(ctx context.Context, businessID uuid.UUID, id string) httpx.ServiceResult[ExportJobView] {
-	jobID, err := uuid.Parse(id)
-	if err != nil {
-		return httpx.Err[ExportJobView](httpx.NewFailure(CodeExportNotFound))
-	}
-	row, err := s.exportRepo.Get(ctx, jobID, businessID)
-	if err != nil {
-		return httpx.Err[ExportJobView](httpx.NewFailure(CodeExportNotFound))
-	}
-	return httpx.Ok(toExportJobView(row), CodeExportDetail)
+// EncodeParams builds the params JSON for a report export request (used by the controller).
+func EncodeParams(rangeCode string) string {
+	b, _ := json.Marshal(reportParams{Range: NormalizeRangeCode(strings.ToLower(rangeCode))})
+	return string(b)
 }
 
-// ListExports returns a business's recent export jobs, newest first.
-func (s *service) ListExports(ctx context.Context, businessID uuid.UUID, limit int) httpx.ServiceResult[[]ExportJobView] {
-	if limit <= 0 || limit > 50 {
-		limit = 20
+func exportFilename(kind pdf.ReportKind, rangeCode string) string {
+	name := strings.ReplaceAll(strings.ToLower(kind.Title()), " ", "-")
+	if rangeCode == "" {
+		return name + ".pdf"
 	}
-	rows, err := s.exportRepo.List(ctx, businessID, int32(limit))
-	if err != nil {
-		return persist[[]ExportJobView]("list export jobs", err)
-	}
-	out := make([]ExportJobView, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, toExportJobView(r))
-	}
-	return httpx.Ok(out, CodeExportList)
+	return name + "-" + rangeCode + ".pdf"
 }
 
-// --- worker-time: render ----------------------------------------------------------------------
+// --- report-specific data assembly ------------------------------------------------------------
 
-// RunExport is the worker consumer: it renders the report PDF, stores it in R2, flips the row to
-// 'ready' with a download URL, and emails the requester. Any failure flips the row to 'failed'. It
-// returns an error only for retriable infrastructure faults (so the worker can log/retry); a data
-// problem is recorded on the row and returns nil.
-func (s *service) RunExport(ctx context.Context, job ExportJob) error {
-	jobID, err := uuid.Parse(job.JobID)
-	if err != nil {
-		return fmt.Errorf("export: bad job id %q: %w", job.JobID, err)
-	}
-	businessID, err := uuid.Parse(job.BusinessID)
-	if err != nil {
-		return fmt.Errorf("export: bad business id: %w", err)
-	}
-	if s.export.storage == nil {
-		return fmt.Errorf("export: storage not configured")
-	}
-
-	_ = s.exportRepo.MarkProcessing(ctx, jobID)
-
-	kind := pdf.ReportKind(job.ReportKind)
-	data, derr := s.buildReportData(ctx, businessID, kind, job.RangeCode)
-	if derr != nil {
-		s.failExport(ctx, jobID, CodePersist.Identity)
-		return fmt.Errorf("export: build data: %w", derr)
-	}
-
-	bytes, perr := pdf.Build(kind, data)
-	if perr != nil {
-		s.failExport(ctx, jobID, CodeExportRender.Identity)
-		return fmt.Errorf("export: render: %w", perr)
-	}
-
-	ref := fmt.Sprintf("exports/%s/%s.pdf", businessID.String(), jobID.String())
-	if err := s.export.storage.PutObject(ctx, ref, "application/pdf", bytes); err != nil {
-		s.failExport(ctx, jobID, CodeExportStore.Identity)
-		return fmt.Errorf("export: store: %w", err)
-	}
-	url, err := s.export.storage.PresignDownload(ctx, ref, 7*24*time.Hour)
-	if err != nil {
-		s.failExport(ctx, jobID, CodeExportStore.Identity)
-		return fmt.Errorf("export: presign: %w", err)
-	}
-
-	if err := s.exportRepo.MarkReady(ctx, jobID, ref, url); err != nil {
-		return fmt.Errorf("export: mark ready: %w", err)
-	}
-
-	s.emailReady(ctx, job, kind, url)
-	return nil
-}
-
-func (s *service) failExport(ctx context.Context, jobID uuid.UUID, code string) {
-	_ = s.exportRepo.MarkFailed(ctx, jobID, code)
-}
-
-// emailReady sends the owner a "your report is ready" email with the download link. Best-effort — a
-// send failure does not fail the job (the row is already 'ready'; the owner also sees it on poll).
-func (s *service) emailReady(ctx context.Context, job ExportJob, kind pdf.ReportKind, url string) {
-	if s.export.mailer == nil || s.export.lookup == nil {
-		return
-	}
-	userID, err := uuid.Parse(job.RequestedBy)
-	if err != nil {
-		return
-	}
-	email, ok := s.export.lookup(ctx, userID)
-	if !ok || email == "" {
-		return
-	}
-	subject := kind.Title() + " report is ready"
-	_ = s.export.mailer.SendEmail(ctx, providers.Email{
-		To:      []string{email},
-		Subject: subject,
-		HTML:    exportReadyHTML(kind.Title(), url),
-		Text:    fmt.Sprintf("Your %s report is ready. Download it here: %s", kind.Title(), url),
-	})
-}
-
-// --- mapping: report views → pdf.ReportData ---------------------------------------------------
-
-func (s *service) buildReportData(ctx context.Context, businessID uuid.UUID, kind pdf.ReportKind, rangeCode string) (pdf.ReportData, error) {
-	now := s.export.now
+func (r *reportRenderer) buildReportData(ctx context.Context, businessID uuid.UUID, businessName string, kind pdf.ReportKind, rangeCode string) (pdf.ReportData, error) {
+	now := r.now
 	if now == nil {
 		now = time.Now
 	}
 	rng := RangeFromCode(rangeCode, now().UTC())
 
 	base := pdf.ReportData{
-		BusinessName: "Servd", // overwritten below if we have a name; kept honest otherwise
+		BusinessName: "Servd", // honest fallback if the name didn't resolve
 		RangeLabel:   RangeLabel(rangeCode, rng),
 		GeneratedAt:  now().UTC(),
 	}
-	if name, ok := s.businessName(ctx, businessID); ok {
-		base.BusinessName = name
+	if businessName != "" {
+		base.BusinessName = businessName
 	}
 
+	s := r.svc
 	switch kind {
 	case pdf.KindSummary:
 		return s.dataSummary(ctx, businessID, rng, base)
@@ -465,7 +323,7 @@ func titleCase(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
-// fmtSecs renders a seconds average as "m:ss" (or "s s" under a minute).
+// fmtSecs renders a seconds average as "m:ss min" (or "s s" under a minute).
 func fmtSecs(secs float64) string {
 	total := int(secs + 0.5)
 	if total < 60 {
@@ -474,24 +332,10 @@ func fmtSecs(secs float64) string {
 	return fmt.Sprintf("%d:%02d min", total/60, total%60)
 }
 
-// exportReadyHTML is the "your report is ready" email body — same clean, dependency-free inline-HTML
-// style as the OTP email template.
-func exportReadyHTML(title, url string) string {
-	return fmt.Sprintf(`<!doctype html>
-<html>
-  <body style="margin:0;padding:0;background:#f6f7f9;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;">
-    <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="background:#f6f7f9;padding:32px 0;">
-      <tr><td align="center">
-        <table role="presentation" width="440" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:12px;padding:32px;max-width:440px;">
-          <tr><td style="font-size:18px;font-weight:600;color:#111827;padding-bottom:8px;">Your %s report is ready</td></tr>
-          <tr><td style="font-size:14px;color:#6b7280;line-height:20px;padding-bottom:24px;">We've generated your report as a PDF. The link stays valid for 7 days.</td></tr>
-          <tr><td align="center" style="padding:8px 0 24px;">
-            <a href="%s" style="display:inline-block;background:#1e3a8a;color:#ffffff;text-decoration:none;font-size:15px;font-weight:600;border-radius:10px;padding:12px 24px;">Download report</a>
-          </td></tr>
-          <tr><td style="font-size:12px;color:#9ca3af;line-height:18px;">If the button doesn't work, copy this link into your browser:<br>%s</td></tr>
-        </table>
-      </td></tr>
-    </table>
-  </body>
-</html>`, title, url, url)
+// report announces a stage if the engine supplied a reporter; ErrCancelled aborts the render.
+func report(ctx context.Context, job exportjob.Job, stage exportjob.Stage) error {
+	if job.Report == nil {
+		return nil
+	}
+	return job.Report(ctx, stage)
 }

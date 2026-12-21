@@ -20,6 +20,13 @@ const (
 	uaOther   = "other"
 )
 
+// TableListFilter is the owner tables-list filter (note-2 #30): optional status + area. A nil field
+// means "no filter on that dimension", so the unfiltered list and a filtered list share one path.
+type TableListFilter struct {
+	Status *string    // nil ⇒ any status; otherwise one of the Status* constants
+	AreaID *uuid.UUID // nil ⇒ any area
+}
+
 // --- wire requests ---
 
 // CreateTableReq creates a table in a branch (optionally an area), minting its QR token.

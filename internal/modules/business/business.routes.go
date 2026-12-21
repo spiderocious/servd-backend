@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"servd/backend/internal/platform/audit"
+	"servd/backend/internal/platform/exportjob"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
 
@@ -30,18 +31,26 @@ type Deps struct {
 	RequireViewReports gin.HandlerFunc
 	// Audit is the owner audit read model (#14). May be nil (then the audit route is omitted).
 	Audit audit.Reader
+	// Export is the shared async-export engine (internal/platform/exportjob). The business module
+	// registers itself as the "audit" producer on it (see Renderer, called by the composition root)
+	// and the controller drives it for the audit-log PDF export (note-01 #11). May be nil (then the
+	// export routes return "unavailable"). The audit-export routes are mounted only when both Export
+	// and the audit read model + view-reports gate are wired.
+	Export *exportjob.Service
 }
 
 // Module is the assembled business feature.
 type Module struct {
-	Service    Service
-	controller *controller
-	repo       Repository
-	auth       gin.HandlerFunc
-	manage     gin.HandlerFunc
-	owner      gin.HandlerFunc
+	Service     Service
+	svc         *service
+	controller  *controller
+	repo        Repository
+	auth        gin.HandlerFunc
+	manage      gin.HandlerFunc
+	owner       gin.HandlerFunc
 	viewReports gin.HandlerFunc
-	audit      audit.Reader
+	audit       audit.Reader
+	export      *exportjob.Service
 }
 
 // New assembles repo → service → controller.
@@ -49,16 +58,22 @@ func New(d Deps) *Module {
 	repo := NewRepo(d.Pool)
 	svc := NewService(repo, d.Audit)
 	return &Module{
-		Service:    svc,
-		controller: newController(svc, d.RU, d.Principal),
-		repo:       repo,
-		auth:       d.Auth,
-		manage:     d.RequireManage,
-		owner:      d.RequireOwner,
+		Service:     svc,
+		svc:         svc,
+		controller:  newController(svc, d.Export, d.RU, d.Principal),
+		repo:        repo,
+		auth:        d.Auth,
+		manage:      d.RequireManage,
+		owner:       d.RequireOwner,
 		viewReports: d.RequireViewReports,
-		audit:      d.Audit,
+		audit:       d.Audit,
+		export:      d.Export,
 	}
 }
+
+// Renderer returns the audit export renderer so the composition root can register it on the shared
+// export engine: engine.Register(business.ProducerKey, businessMod.Renderer()).
+func (m *Module) Renderer() exportjob.Renderer { return NewRenderer(m.svc) }
 
 // Init asserts the module's message keys are registered. Schema is owned by migrations.
 func (m *Module) Init(ctx context.Context) error {
@@ -100,6 +115,15 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	// Business-scoped to the caller's own business in the service. Mounted only when wired.
 	if m.audit != nil && m.viewReports != nil {
 		r.GET("/owner/audit", m.auth, m.viewReports, m.controller.listAudit)
+
+		// Audit-log PDF export (note-01 #11) via the shared export engine: POST enqueues a render, GET
+		// polls/lists. Same auth + view-reports gate as the read. Mounted only when the engine is wired.
+		if m.export != nil {
+			r.POST("/owner/audit/export", m.auth, m.viewReports, m.controller.requestAuditExport)
+			r.GET("/owner/audit/exports", m.auth, m.viewReports, m.controller.listAuditExports)
+			r.GET("/owner/audit/exports/:id", m.auth, m.viewReports, m.controller.getAuditExport)
+			r.POST("/owner/audit/exports/:id/cancel", m.auth, m.viewReports, m.controller.cancelAuditExport)
+		}
 	}
 
 	// Onboarding / setup-progress (#28) — the dashboard setup card. Owner-level (auth only — it's

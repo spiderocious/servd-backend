@@ -159,7 +159,7 @@ type AuditQuery struct {
 // owner only ever sees their own, so it would be noise.
 type AuditView struct {
 	ID        string         `json:"id"`
-	ActorID   string         `json:"actorId"`   // "system" for automated actions
+	ActorID   string         `json:"actorId"` // "system" for automated actions
 	ActorRole string         `json:"actorRole"`
 	Action    string         `json:"action"`
 	Details   map[string]any `json:"details,omitempty"`
@@ -179,7 +179,7 @@ func toAuditView(e audit.Event) AuditView {
 // OnboardingStep is one setup checklist item. `done` is derived live (logo_url set; menu/tables/staff
 // rows exist), never a stored guess — so the card always reflects reality.
 type OnboardingStep struct {
-	ID   string `json:"id"`   // "logo" | "menu" | "tables" | "staff"
+	ID   string `json:"id"` // "logo" | "menu" | "tables" | "staff"
 	Done bool   `json:"done"`
 }
 
