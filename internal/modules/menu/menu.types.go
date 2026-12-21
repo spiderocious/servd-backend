@@ -57,6 +57,9 @@ type GuestBusiness struct {
 	LogoURL *string `json:"logoUrl,omitempty"`
 	// Location is the branch's human area, e.g. "Bodija, Ibadan" (LGA + state). Empty when unset.
 	Location string `json:"location,omitempty"`
+	// Address is the branch's street address ("38 Falomo Road, Apapa, Warri") — the welcome card's
+	// "Your current location". Empty when the owner hasn't set one.
+	Address string `json:"address,omitempty"`
 }
 
 // GuestTable is the table the guest scanned: its label, shown as the "Table 2" chip in the header.

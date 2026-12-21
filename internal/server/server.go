@@ -874,9 +874,12 @@ func (t tokenResolver) Resolve(ctx context.Context, token string) (menu.GuestSco
 	if err := t.pool.QueryRow(ctx, `SELECT label FROM tables WHERE id = $1`, v.TableID).Scan(&label); err == nil {
 		scope.TableLabel = label
 	}
-	var lga, state *string
-	if err := t.pool.QueryRow(ctx, `SELECT lga, state FROM branches WHERE id = $1`, v.BranchID).Scan(&lga, &state); err == nil {
+	var lga, state, address *string
+	if err := t.pool.QueryRow(ctx, `SELECT lga, state, address FROM branches WHERE id = $1`, v.BranchID).Scan(&lga, &state, &address); err == nil {
 		scope.BranchLocation = joinLocation(lga, state)
+		if address != nil {
+			scope.BranchAddress = strings.TrimSpace(*address)
+		}
 	}
 	return scope, true
 }

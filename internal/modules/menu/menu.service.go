@@ -26,6 +26,8 @@ type GuestScope struct {
 	// chip and the "Bodija, Ibadan" line), filled by the token resolver adapter. Empty when unknown.
 	TableLabel     string
 	BranchLocation string
+	// BranchAddress is the branch's street address (welcome card).
+	BranchAddress string
 }
 
 // TokenResolver resolves a guest's table token to its scope. ok=false means a bad/inactive token.
@@ -131,6 +133,7 @@ func (s *service) GuestMenuByToken(ctx context.Context, token string) httpx.Serv
 		RequireGuestName: scope.RequireGuestName,
 	}
 	view.Business.Location = scope.BranchLocation
+	view.Business.Address = scope.BranchAddress
 	view.Business.LogoURL = s.businessLogo(ctx, scope.BusinessID)
 	if scope.TableLabel != "" {
 		view.Table = &GuestTable{Label: scope.TableLabel}
