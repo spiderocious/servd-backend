@@ -7,9 +7,11 @@ import (
 	"testing"
 
 	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/money"
+	"servd/backend/internal/platform/otpdelivery"
 	"servd/backend/internal/platform/providers"
 
 	"github.com/google/uuid"
@@ -36,13 +38,18 @@ func newFakeRepo() *fakeRepo {
 	return &fakeRepo{accounts: map[uuid.UUID]db.PayoutAccount{}, payouts: map[uuid.UUID]db.Payout{}, availInTx: 1 << 62}
 }
 
-func (f *fakeRepo) Tx(ctx context.Context, fn func(TxRepository) error) error { return fn(&fakeTx{f: f}) }
+func (f *fakeRepo) Tx(ctx context.Context, fn func(TxRepository) error) error {
+	return fn(&fakeTx{f: f})
+}
 
 func (f *fakeRepo) CreateAccount(ctx context.Context, p db.CreatePayoutAccountParams) (db.PayoutAccount, error) {
 	a := db.PayoutAccount{ID: uuid.New(), BusinessID: p.BusinessID, BankCode: p.BankCode,
 		AccountNumber: p.AccountNumber, AccountName: p.AccountName, Verified: p.Verified, IsDefault: p.IsDefault}
 	f.accounts[a.ID] = a
 	return a, nil
+}
+func (f *fakeRepo) OwnerEmail(ctx context.Context, businessID, userID uuid.UUID) (string, bool, error) {
+	return "owner@example.com", true, nil
 }
 func (f *fakeRepo) GetAccount(ctx context.Context, businessID, id uuid.UUID) (db.PayoutAccount, bool, error) {
 	a, ok := f.accounts[id]
@@ -131,8 +138,12 @@ func (f *fakeRepo) ListPayouts(ctx context.Context, businessID uuid.UUID, limit 
 	}
 	return out, nil
 }
-func (f *fakeRepo) ListApproved(ctx context.Context, limit int32) ([]db.Payout, error)   { return nil, nil }
-func (f *fakeRepo) ListProcessing(ctx context.Context, limit int32) ([]db.Payout, error) { return nil, nil }
+func (f *fakeRepo) ListApproved(ctx context.Context, limit int32) ([]db.Payout, error) {
+	return nil, nil
+}
+func (f *fakeRepo) ListProcessing(ctx context.Context, limit int32) ([]db.Payout, error) {
+	return nil, nil
+}
 func (f *fakeRepo) SetProviderRef(ctx context.Context, id uuid.UUID, providerRef string) error {
 	return nil
 }
@@ -145,7 +156,7 @@ func (f *fakeRepo) MarkFailed(ctx context.Context, id uuid.UUID, reason string) 
 
 type fakeTx struct{ f *fakeRepo }
 
-func (t *fakeTx) Tx() pgx.Tx { return nil }
+func (t *fakeTx) Tx() pgx.Tx                                                { return nil }
 func (t *fakeTx) LockBusinessLedger(ctx context.Context, _ uuid.UUID) error { return nil }
 func (t *fakeTx) AvailableInTx(ctx context.Context, _ uuid.UUID, cur money.Currency) (money.Money, error) {
 	return money.New(t.f.availInTx, cur), nil
@@ -222,31 +233,167 @@ func (f *fakeRepo) seedAccount(businessID uuid.UUID, verified bool) db.PayoutAcc
 
 // ============================ tests ============================
 
-func TestAddAccount(t *testing.T) {
+// ---- add-account flow fakes ----
+
+type fakeOTP struct {
+	code  string
+	tries int
+	live  map[string]bool
+}
+
+func newFakeOTP() *fakeOTP { return &fakeOTP{code: "123456", live: map[string]bool{}} }
+func (o *fakeOTP) Issue(ctx context.Context, id string) (string, error) {
+	o.live[id] = true
+	return o.code, nil
+}
+func (o *fakeOTP) Verify(ctx context.Context, id, code string) error {
+	if !o.live[id] {
+		return auth.ErrNoChallenge
+	}
+	o.tries++
+	if o.tries > 5 {
+		delete(o.live, id)
+		return auth.ErrTooManyTries
+	}
+	if code != o.code {
+		return auth.ErrWrongCode
+	}
+	delete(o.live, id)
+	return nil
+}
+
+type fakeQueue struct {
+	sent []otpdelivery.Purpose
+	to   []string
+}
+
+func (q *fakeQueue) Enqueue(ctx context.Context, id, to string, p otpdelivery.Purpose) error {
+	q.sent = append(q.sent, p)
+	q.to = append(q.to, to)
+	return nil
+}
+
+type fakePending struct{ m map[string]PendingAccount }
+
+func (p *fakePending) Put(ctx context.Context, id string, a PendingAccount) error {
+	p.m[id] = a
+	return nil
+}
+func (p *fakePending) Get(ctx context.Context, id string) (PendingAccount, bool, error) {
+	a, ok := p.m[id]
+	return a, ok, nil
+}
+func (p *fakePending) Delete(ctx context.Context, id string) error { delete(p.m, id); return nil }
+
+func newFlowSvc(f *fakeRepo, out providers.Outcome) (*service, *fakeQueue, *fakePending) {
+	q, pend := &fakeQueue{}, &fakePending{m: map[string]PendingAccount{}}
+	svc := newSvc(f, out, 0).WithAddFlow(AddFlow{OTP: newFakeOTP(), Queue: q, Pending: pend})
+	return svc, q, pend
+}
+
+func TestAddAccountFlow(t *testing.T) {
 	ctx := context.Background()
-	biz := uuid.New()
+	biz, user := uuid.New(), uuid.New()
+	req := AddAccountReq{BankCode: "058", AccountNumber: "0123456789"}
 
-	t.Run("name-enquiry success stores verified account with masked number", func(t *testing.T) {
+	t.Run("step 1 re-validates, emails a code and saves NOTHING", func(t *testing.T) {
 		f := newFakeRepo()
-		res := newSvc(f, providers.OutcomeSuccess, 0).AddAccount(ctx, biz, AddAccountReq{BankCode: "058", AccountNumber: "0123456789"})
+		svc, q, pend := newFlowSvc(f, providers.OutcomeSuccess)
+		res := svc.StartAddAccount(ctx, biz, user, req)
+		assertOk(t, res, CodeAccountOTPSent)
+		if len(f.accounts) != 0 {
+			t.Fatal("no account may be saved before the code is confirmed")
+		}
+		if len(q.sent) != 1 || q.sent[0] != otpdelivery.PurposePayoutAccount || q.to[0] != "owner@example.com" {
+			t.Fatalf("expected one payout-account email to the owner, got %v to %v", q.sent, q.to)
+		}
+		if len(pend.m) != 1 || res.Value().ChallengeID == "" || res.Value().Email != "o***@example.com" {
+			t.Fatalf("pending/challenge not set up correctly: %+v", res.Value())
+		}
+	})
+
+	t.Run("name-enquiry failure rejected, nothing parked or sent", func(t *testing.T) {
+		f := newFakeRepo()
+		svc, q, pend := newFlowSvc(f, providers.OutcomeFailure)
+		assertFail(t, svc.StartAddAccount(ctx, biz, user, req), CodeNameMismatch)
+		if len(q.sent) != 0 || len(pend.m) != 0 {
+			t.Fatal("a failed re-validation must not email a code or park anything")
+		}
+	})
+
+	t.Run("validation: empty, non-10-digit, unknown bank", func(t *testing.T) {
+		svc, _, _ := newFlowSvc(newFakeRepo(), providers.OutcomeSuccess)
+		assertFail(t, svc.StartAddAccount(ctx, biz, user, AddAccountReq{}), CodeValidation)
+		assertFail(t, svc.StartAddAccount(ctx, biz, user, AddAccountReq{BankCode: "058", AccountNumber: "123"}), CodeValidation)
+		assertFail(t, svc.StartAddAccount(ctx, biz, user, AddAccountReq{BankCode: "000-nope", AccountNumber: "0123456789"}), CodeValidation)
+	})
+
+	t.Run("duplicate rejected at step 1", func(t *testing.T) {
+		f := newFakeRepo()
+		f.accounts[uuid.New()] = db.PayoutAccount{BusinessID: biz, BankCode: "058", AccountNumber: "0123456789"}
+		svc, q, _ := newFlowSvc(f, providers.OutcomeSuccess)
+		assertFail(t, svc.StartAddAccount(ctx, biz, user, req), CodeAccountDuplicate)
+		if len(q.sent) != 0 {
+			t.Fatal("a duplicate must not trigger an email")
+		}
+	})
+
+	t.Run("wrong code saves nothing; right code saves a verified, masked account", func(t *testing.T) {
+		f := newFakeRepo()
+		svc, _, _ := newFlowSvc(f, providers.OutcomeSuccess)
+		ch := svc.StartAddAccount(ctx, biz, user, AddAccountReq{BankCode: "058", AccountNumber: "0123456789", MakeDefault: true}).Value()
+
+		assertFail(t, svc.ConfirmAddAccount(ctx, biz, user, ConfirmAccountReq{ChallengeID: ch.ChallengeID, Code: "000000"}), CodeAccountOTPWrong)
+		if len(f.accounts) != 0 {
+			t.Fatal("a wrong code must not save the account")
+		}
+		res := svc.ConfirmAddAccount(ctx, biz, user, ConfirmAccountReq{ChallengeID: ch.ChallengeID, Code: "123456"})
 		assertOk(t, res, CodeAccountAdded)
-		if !res.Value().Verified {
-			t.Fatal("account should be verified by the name-enquiry")
+		if !res.Value().Verified || !res.Value().IsDefault || res.Value().AccountNumber == "0123456789" {
+			t.Fatalf("expected verified default account with masked number, got %+v", res.Value())
 		}
-		if res.Value().AccountNumber == "0123456789" {
-			t.Fatal("account number must be masked in the view")
+		// the challenge is single-use
+		assertFail(t, svc.ConfirmAddAccount(ctx, biz, user, ConfirmAccountReq{ChallengeID: ch.ChallengeID, Code: "123456"}), CodeAccountChallengeGone)
+	})
+
+	t.Run("another user cannot confirm someone else's challenge", func(t *testing.T) {
+		f := newFakeRepo()
+		svc, _, _ := newFlowSvc(f, providers.OutcomeSuccess)
+		ch := svc.StartAddAccount(ctx, biz, user, req).Value()
+		assertFail(t, svc.ConfirmAddAccount(ctx, biz, uuid.New(), ConfirmAccountReq{ChallengeID: ch.ChallengeID, Code: "123456"}), CodeAccountChallengeGone)
+		assertFail(t, svc.ConfirmAddAccount(ctx, uuid.New(), user, ConfirmAccountReq{ChallengeID: ch.ChallengeID, Code: "123456"}), CodeAccountChallengeGone)
+		if len(f.accounts) != 0 {
+			t.Fatal("nothing may be saved")
 		}
 	})
 
-	t.Run("name-enquiry failure rejected", func(t *testing.T) {
+	t.Run("duplicate added elsewhere before confirm is rejected", func(t *testing.T) {
 		f := newFakeRepo()
-		res := newSvc(f, providers.OutcomeFailure, 0).AddAccount(ctx, biz, AddAccountReq{BankCode: "058", AccountNumber: "0123456789"})
-		assertFail(t, res, CodeNameMismatch)
+		svc, _, _ := newFlowSvc(f, providers.OutcomeSuccess)
+		ch := svc.StartAddAccount(ctx, biz, user, req).Value()
+		f.accounts[uuid.New()] = db.PayoutAccount{BusinessID: biz, BankCode: "058", AccountNumber: "0123456789"}
+		assertFail(t, svc.ConfirmAddAccount(ctx, biz, user, ConfirmAccountReq{ChallengeID: ch.ChallengeID, Code: "123456"}), CodeAccountDuplicate)
+		if len(f.accounts) != 1 {
+			t.Fatal("the duplicate must not be saved")
+		}
 	})
 
-	t.Run("missing fields", func(t *testing.T) {
+	t.Run("resend re-emails the code for a live challenge only", func(t *testing.T) {
 		f := newFakeRepo()
-		assertFail(t, newSvc(f, providers.OutcomeSuccess, 0).AddAccount(ctx, biz, AddAccountReq{}), CodeValidation)
+		svc, q, _ := newFlowSvc(f, providers.OutcomeSuccess)
+		ch := svc.StartAddAccount(ctx, biz, user, req).Value()
+		assertOk(t, svc.ResendAddAccountOTP(ctx, biz, user, ResendAccountReq{ChallengeID: ch.ChallengeID}), CodeAccountOTPSent)
+		if len(q.sent) != 2 {
+			t.Fatalf("expected a second email, got %d", len(q.sent))
+		}
+		assertFail(t, svc.ResendAddAccountOTP(ctx, biz, user, ResendAccountReq{ChallengeID: "nope"}), CodeAccountChallengeGone)
+	})
+
+	t.Run("flow not configured fails closed", func(t *testing.T) {
+		svc := newSvc(newFakeRepo(), providers.OutcomeSuccess, 0)
+		if svc.StartAddAccount(ctx, biz, user, req).IsOk() {
+			t.Fatal("must not add an account without the OTP flow")
+		}
 	})
 }
 
@@ -366,10 +513,47 @@ func TestCodesDistinct(t *testing.T) {
 		CodePayoutApproved, CodePayoutRejected, CodePayoutList, CodePayoutDetail, CodeBankList, CodeBalance,
 		CodeValidation, CodeBadAmount, CodeAccountNotFound, CodePayoutNotFound, CodeUnverifiedAccount,
 		CodeInsufficientFunds, CodeNotApprovable, CodeNameMismatch, CodeProviderDown, CodePersist,
+		CodeAccountOTPSent, CodeAccountDuplicate, CodeAccountChallengeGone, CodeAccountOTPWrong,
+		CodeAccountOTPTooMany, CodeAccountOTPResend,
 	} {
 		if seen[c.Identity] {
 			t.Fatalf("duplicate code identity %s", c.Identity)
 		}
 		seen[c.Identity] = true
 	}
+}
+
+// bankProv overrides the mock's ListBanks so ProviderBanks can be driven by a "live" list or an error.
+type bankProv struct {
+	*providers.MockPayment
+	list []providers.Bank
+	err  error
+}
+
+func (b bankProv) ListBanks(ctx context.Context, cur string) ([]providers.Bank, error) {
+	return b.list, b.err
+}
+
+type staticProv struct{ p providers.PaymentProvider }
+
+func (s staticProv) Payment(ctx context.Context) (providers.PaymentProvider, error) { return s.p, nil }
+
+func TestProviderBanks_UsesProviderListThenFallsBack(t *testing.T) {
+	ctx := context.Background()
+	live := []providers.Bank{{Code: "9", Name: "Live Bank"}}
+	got := ProviderBanks{Provider: staticProv{bankProv{MockPayment: providers.NewMockPayment(testLog), list: live}}, Log: testLog}.List(ctx)
+	if len(got) != 1 || got[0].Code != "9" {
+		t.Fatalf("expected the provider's own list, got %+v", got)
+	}
+	got = ProviderBanks{Provider: staticProv{bankProv{MockPayment: providers.NewMockPayment(testLog), err: context.DeadlineExceeded}}, Log: testLog}.List(ctx)
+	if len(got) != len(providers.StaticBanks()) {
+		t.Fatalf("expected the static fallback on provider error, got %d banks", len(got))
+	}
+}
+
+func TestResolve_RejectsBankNotInProviderList(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f, providers.OutcomeSuccess, 0)
+	assertFail(t, svc.Resolve(context.Background(), ResolveReq{BankCode: "nope", AccountNumber: "0123456789"}), CodeValidation)
+	assertFail(t, svc.Resolve(context.Background(), ResolveReq{BankCode: "058", AccountNumber: "12"}), CodeValidation)
 }

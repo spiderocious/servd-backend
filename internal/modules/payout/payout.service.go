@@ -31,6 +31,7 @@ type service struct {
 	balances Balances
 	banks    Banks
 	log      *slog.Logger
+	flow     *AddFlow // two-step OTP-confirmed add-account flow; nil ⇒ unavailable
 }
 
 func NewService(repo Repository, provider Provider, balances Balances, banks Banks, log *slog.Logger) *service {
@@ -46,40 +47,6 @@ func persist[T any](what string, err error) httpx.ServiceResult[T] {
 }
 
 // ============================ accounts ============================
-
-// AddAccount runs a name-enquiry (RFC §6h) and stores the resolved account; the provider is the one
-// source of the account name — we never trust a client-supplied name.
-func (s *service) AddAccount(ctx context.Context, businessID uuid.UUID, req AddAccountReq) httpx.ServiceResult[AccountView] {
-	bank := strings.TrimSpace(req.BankCode)
-	acct := strings.TrimSpace(req.AccountNumber)
-	if bank == "" || acct == "" {
-		return failFields[AccountView](CodeValidation, map[string]string{"accountNumber": "required", "bankCode": "required"})
-	}
-	prov, err := s.provider.Payment(ctx)
-	if err != nil {
-		return persist[AccountView]("select provider", err)
-	}
-	name, err := prov.ResolveAccount(ctx, providers.AccountQuery{BankCode: bank, AccountNumber: acct})
-	if err != nil {
-		return fail[AccountView](CodeProviderDown)
-	}
-	if !name.Resolved {
-		return fail[AccountView](CodeNameMismatch)
-	}
-	if req.MakeDefault {
-		if err := s.repo.ClearDefaults(ctx, businessID); err != nil {
-			return persist[AccountView]("clear defaults", err)
-		}
-	}
-	created, err := s.repo.CreateAccount(ctx, db.CreatePayoutAccountParams{
-		BusinessID: businessID, BankCode: bank, AccountNumber: acct, AccountName: name.AccountName,
-		Verified: true, IsDefault: req.MakeDefault,
-	})
-	if err != nil {
-		return persist[AccountView]("create account", err)
-	}
-	return httpx.Ok(toAccountView(created), CodeAccountAdded)
-}
 
 func (s *service) ListAccounts(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]AccountView] {
 	rows, err := s.repo.ListAccounts(ctx, businessID)
@@ -109,26 +76,22 @@ func (s *service) SetDefaultAccount(ctx context.Context, businessID, id uuid.UUI
 	return httpx.Ok(toAccountView(a), CodeAccountDefault)
 }
 
-// Resolve is a live name-enquiry (RFC §6h) the owner sees as they type an account number.
+// Resolve is a live name-enquiry (RFC §6h) the owner sees as they type an account number. The bank
+// must be one the ACTIVE provider lists, and the number a 10-digit NUBAN, before we spend a lookup.
 func (s *service) Resolve(ctx context.Context, req ResolveReq) httpx.ServiceResult[NameView] {
-	bank := strings.TrimSpace(req.BankCode)
-	acct := strings.TrimSpace(req.AccountNumber)
-	if bank == "" || acct == "" {
-		return failFields[NameView](CodeValidation, map[string]string{"accountNumber": "required", "bankCode": "required"})
+	bank, acct, f := s.validateAccountInput(ctx, req.BankCode, req.AccountNumber)
+	if f != nil {
+		return httpx.Err[NameView](*f)
 	}
-	prov, err := s.provider.Payment(ctx)
-	if err != nil {
-		return persist[NameView]("select provider", err)
+	name, resolved, f := s.resolveName(ctx, bank, acct)
+	if f != nil {
+		return httpx.Err[NameView](*f)
 	}
-	name, err := prov.ResolveAccount(ctx, providers.AccountQuery{BankCode: bank, AccountNumber: acct})
-	if err != nil {
-		return fail[NameView](CodeProviderDown)
-	}
-	return httpx.Ok(NameView{AccountName: name.AccountName, Resolved: name.Resolved}, CodeNameResolved)
+	return httpx.Ok(NameView{AccountName: name, Resolved: resolved}, CodeNameResolved)
 }
 
 func (s *service) Banks(ctx context.Context) httpx.ServiceResult[[]BankView] {
-	list := s.banks.List()
+	list := s.banks.List(ctx)
 	out := make([]BankView, 0, len(list))
 	for _, b := range list {
 		out = append(out, BankView{Code: b.Code, Name: b.Name})

@@ -454,12 +454,16 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// with the available→payout ledger move in the same tx as the status flip and a verify-before-
 	// retry worker pass. The available balance is read from the ledger (a pure view).
 	payoutMod := payout.New(payout.Deps{
-		Pool:          pg.Pool(),
-		RU:            ru,
-		Log:           log,
-		Provider:      registry,
-		Balances:      ledger.NewReader(pg.Pool()),
-		Banks:         payout.StaticBanks{},
+		Pool:     pg.Pool(),
+		RU:       ru,
+		Log:      log,
+		Provider: registry,
+		Balances: ledger.NewReader(pg.Pool()),
+		// The active provider's own bank list (cached in Redis, static NIP list as last-resort fallback).
+		Banks:         payout.ProviderBanks{Provider: registry, Redis: rc.Raw(), Log: log},
+		OTP:           otpStore,
+		OTPQueue:      otpQueue,
+		Redis:         rc.Raw(),
 		Principal:     menuPrincipal,
 		Auth:          identityMod.Authenticator(),
 		RequireOwner:  identityMod.RequireOwner(),

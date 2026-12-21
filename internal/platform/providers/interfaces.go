@@ -60,6 +60,10 @@ type PaymentProvider interface {
 	// Payouts (RFC §6h). ResolveAccount is the name-enquiry shown before a manager approves;
 	// Transfer executes the payout; VerifyTransfer re-checks state for verify-before-retry.
 	ResolveAccount(ctx context.Context, q AccountQuery) (AccountName, error)
+	// ListBanks returns the provider's own bank list for a currency (NGN today). The codes are the
+	// ones THIS provider's ResolveAccount/Transfer accept, so the payout-account form must be driven
+	// by it rather than a hardcoded table.
+	ListBanks(ctx context.Context, currency string) ([]Bank, error)
 	Transfer(ctx context.Context, req TransferReq) (TransferResult, error)
 	VerifyTransfer(ctx context.Context, providerRef string) (TransferResult, error)
 	Name() string

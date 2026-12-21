@@ -7,6 +7,7 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -116,6 +117,17 @@ type providerHTTPError struct {
 
 func (e *providerHTTPError) Error() string {
 	return fmt.Sprintf("%s: provider returned %d", e.Provider, e.Status)
+}
+
+// isNotFoundAccountErr reports whether err is the provider answering "no such account / bad bank+number"
+// (a 400/404/422 client error) rather than being unreachable. A name-enquiry maps that to "not
+// resolved" so the owner sees "couldn't verify that account", not a 502 "provider down".
+func isNotFoundAccountErr(err error) bool {
+	var he *providerHTTPError
+	if !errors.As(err, &he) {
+		return false
+	}
+	return he.Status == 400 || he.Status == 404 || he.Status == 422
 }
 
 // verifyHMACSHA512 checks that sigHex is the hex HMAC-SHA512 of raw keyed with secret, in constant

@@ -255,6 +255,10 @@ func (b *bachs) Refund(ctx context.Context, req RefundReq) (RefundResult, error)
 // Bachs payouts are a Connect/marketplace concern outside this integration's scope. Fail closed so a
 // misconfiguration can never silently route a Servd payout through Bachs.
 
+func (b *bachs) ListBanks(ctx context.Context, currency string) ([]Bank, error) {
+	return nil, fmt.Errorf("bachs: ListBanks unsupported")
+}
+
 func (b *bachs) ResolveAccount(ctx context.Context, q AccountQuery) (AccountName, error) {
 	return AccountName{Resolved: false}, fmt.Errorf("bachs: ResolveAccount unsupported")
 }

@@ -102,3 +102,19 @@ func TestPayshiga_VerifyWebhook_ChecksHMACOverRawBody(t *testing.T) {
 		t.Fatal("a tampered body must NOT verify against the original signature")
 	}
 }
+
+func TestPayshiga_ListBanks_AcceptsBareArrayAndEnvelope(t *testing.T) {
+	items := []map[string]any{{"id": "1", "bankCode": "044", "bankName": "Access Bank"}, {"id": "2", "bankCode": "058", "bankName": "GTBank"}}
+	for name, body := range map[string]any{"bare array": items, "data envelope": map[string]any{"data": items}} {
+		var rec recordedReq
+		srv := payshigaServer(t, 200, body, &rec)
+		got, err := newTestPayshiga(t, srv.URL).ListBanks(context.Background(), "NGN")
+		srv.Close()
+		if err != nil || len(got) != 2 || got[1].Name != "GTBank" {
+			t.Fatalf("%s: got %+v err %v", name, got, err)
+		}
+		if rec.method != "GET" || rec.path != "/banks?currency=NGN" {
+			t.Fatalf("%s: wrong request %s %s", name, rec.method, rec.path)
+		}
+	}
+}

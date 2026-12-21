@@ -20,6 +20,8 @@ type Repository interface {
 	CreateAccount(ctx context.Context, p db.CreatePayoutAccountParams) (db.PayoutAccount, error)
 	GetAccount(ctx context.Context, businessID, id uuid.UUID) (db.PayoutAccount, bool, error)
 	ListAccounts(ctx context.Context, businessID uuid.UUID) ([]db.PayoutAccount, error)
+	// OwnerEmail is the signed-in user's email — where the add-account confirmation code is sent.
+	OwnerEmail(ctx context.Context, businessID, userID uuid.UUID) (string, bool, error)
 	ClearDefaults(ctx context.Context, businessID uuid.UUID) error
 	SetDefault(ctx context.Context, businessID, id uuid.UUID) (db.PayoutAccount, error)
 
@@ -67,7 +69,7 @@ type Balances interface {
 
 // Banks lists the supported NGN banks for the name-enquiry UI (GET /ref/banks).
 type Banks interface {
-	List() []providers.Bank
+	List(ctx context.Context) []providers.Bank
 }
 
 // Service is the worker-facing seam: the payout executor the scheduler ticks, plus the admin
@@ -84,7 +86,10 @@ type Service interface {
 
 // controllerService is the owner-facing surface.
 type controllerService interface {
-	AddAccount(ctx context.Context, businessID uuid.UUID, req AddAccountReq) httpx.ServiceResult[AccountView]
+	// Adding an account is two steps (step 1 re-validates + emails a code; step 2 confirms it).
+	StartAddAccount(ctx context.Context, businessID, userID uuid.UUID, req AddAccountReq) httpx.ServiceResult[AddAccountChallengeView]
+	ConfirmAddAccount(ctx context.Context, businessID, userID uuid.UUID, req ConfirmAccountReq) httpx.ServiceResult[AccountView]
+	ResendAddAccountOTP(ctx context.Context, businessID, userID uuid.UUID, req ResendAccountReq) httpx.ServiceResult[AddAccountChallengeView]
 	ListAccounts(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]AccountView]
 	SetDefaultAccount(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[AccountView]
 	Resolve(ctx context.Context, req ResolveReq) httpx.ServiceResult[NameView]

@@ -236,6 +236,11 @@ func (m *MockPayment) ResolveAccount(ctx context.Context, q AccountQuery) (Accou
 	return AccountName{AccountName: "MOCK ACCOUNT " + q.AccountNumber, Resolved: true}, nil
 }
 
+// ListBanks serves the static NIP list (the mock has no upstream).
+func (m *MockPayment) ListBanks(ctx context.Context, currency string) ([]Bank, error) {
+	return StaticBanks(), nil
+}
+
 func (m *MockPayment) Transfer(ctx context.Context, req TransferReq) (TransferResult, error) {
 	logging.FromContext(ctx, m.log).Info("mock transfer",
 		"ref", req.Reference, "amount", req.Amount.Amount(), "outcome", m.s.get())

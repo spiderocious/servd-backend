@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/ledger"
 	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/providers"
@@ -23,7 +24,9 @@ import (
 
 type staticProvider struct{ p providers.PaymentProvider }
 
-func (s staticProvider) Payment(ctx context.Context) (providers.PaymentProvider, error) { return s.p, nil }
+func (s staticProvider) Payment(ctx context.Context) (providers.PaymentProvider, error) {
+	return s.p, nil
+}
 
 func seedBusiness(t *testing.T, h *testinfra.Harness) uuid.UUID {
 	t.Helper()
@@ -72,6 +75,20 @@ func seedAvailable(t *testing.T, h *testinfra.Harness, biz uuid.UUID, minor int6
 	}
 }
 
+// seedAccount writes a verified payout account straight through the repo — the OTP-confirmed add flow
+// has its own tests (TestAddAccountFlow); these tests only need an account to pay out to.
+func seedAccount(t *testing.T, svc *service, biz uuid.UUID, makeDefault bool) AccountView {
+	t.Helper()
+	a, err := svc.repo.CreateAccount(context.Background(), db.CreatePayoutAccountParams{
+		BusinessID: biz, BankCode: "058", AccountNumber: "0123456789", AccountName: "TEST ACCOUNT",
+		Verified: true, IsDefault: makeDefault,
+	})
+	if err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+	return toAccountView(a)
+}
+
 func liveService(h *testinfra.Harness, out providers.Outcome) *service {
 	mock := providers.NewMockPayment(testLog)
 	mock.Script(out)
@@ -86,11 +103,8 @@ func requestApproved(t *testing.T, h *testinfra.Harness, setupSvc *service, biz 
 	t.Helper()
 	ctx := context.Background()
 	approver := seedUser(t, h, biz)
-	acc := setupSvc.AddAccount(ctx, biz, AddAccountReq{BankCode: "058", AccountNumber: "0123456789", MakeDefault: true})
-	if !acc.IsOk() {
-		t.Fatalf("add account: %s", acc.Failure().Code.Identity)
-	}
-	req := setupSvc.Request(ctx, biz, RequestReq{AccountID: acc.Value().ID, AmountMinor: amount})
+	acc := seedAccount(t, setupSvc, biz, true)
+	req := setupSvc.Request(ctx, biz, RequestReq{AccountID: acc.ID, AmountMinor: amount})
 	if !req.IsOk() {
 		t.Fatalf("request: %s / %s", req.Failure().Code.Identity, req.Failure().Diagnostic)
 	}
@@ -315,11 +329,8 @@ func TestIntegration_Payout_InsufficientFundsRejected(t *testing.T) {
 	biz := seedBusiness(t, h)
 	seedAvailable(t, h, biz, 100_000)
 
-	acc := svc.AddAccount(ctx, biz, AddAccountReq{BankCode: "058", AccountNumber: "0123456789"})
-	if !acc.IsOk() {
-		t.Fatalf("add account: %s", acc.Failure().Code.Identity)
-	}
-	res := svc.Request(ctx, biz, RequestReq{AccountID: acc.Value().ID, AmountMinor: 500_000})
+	acc := seedAccount(t, svc, biz, false)
+	res := svc.Request(ctx, biz, RequestReq{AccountID: acc.ID, AmountMinor: 500_000})
 	if res.IsOk() || res.Failure().Code.Identity != CodeInsufficientFunds.Identity {
 		t.Fatalf("expected insufficient funds, got %+v", res)
 	}

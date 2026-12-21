@@ -9,18 +9,23 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 // Deps are injected by the composition root. Payouts are OWNER-ONLY (RFC §6h — the owner requests
 // and a manager approves; in this model the owner holds manager authority). The bank list is public
 // reference data the payout-setup UI reads.
 type Deps struct {
-	Pool         *pgxpool.Pool
-	RU           *httpx.ResponseUtil
-	Log          *slog.Logger
-	Provider     Provider
-	Balances     Balances
-	Banks        Banks
+	Pool     *pgxpool.Pool
+	RU       *httpx.ResponseUtil
+	Log      *slog.Logger
+	Provider Provider
+	Balances Balances
+	Banks    Banks
+	// Add-account OTP flow (step 2 confirmation). All three nil/unset ⇒ adding an account is disabled.
+	OTP          OTPStore
+	OTPQueue     OTPQueue
+	Redis        *goredis.Client // pending-account store (10-min TTL)
 	Principal    PrincipalFunc
 	Auth         gin.HandlerFunc
 	RequireOwner gin.HandlerFunc
@@ -44,6 +49,9 @@ func New(d Deps) *Module {
 		banks = StaticBanks{}
 	}
 	svc := NewService(NewRepo(d.Pool), d.Provider, d.Balances, banks, d.Log)
+	if d.OTP != nil && d.OTPQueue != nil && d.Redis != nil {
+		svc.WithAddFlow(AddFlow{OTP: d.OTP, Queue: d.OTPQueue, Pending: RedisPending{Redis: d.Redis}})
+	}
 	return &Module{
 		controller:    newController(svc, d.RU, d.Principal),
 		Service:       svc,
@@ -82,7 +90,10 @@ func (m *Module) Register(r *gin.RouterGroup) {
 
 		// payout accounts
 		owner.GET("/payout-accounts", m.controller.listAccounts)
+		// adding an account is two steps: POST (re-validate + email a code) then /confirm (verify → save).
 		owner.POST("/payout-accounts", m.controller.addAccount)
+		owner.POST("/payout-accounts/confirm", m.controller.confirmAccount)
+		owner.POST("/payout-accounts/resend", m.controller.resendAccountOTP)
 		owner.PATCH("/payout-accounts/:id/default", m.controller.setDefaultAccount)
 		// name-enquiry lives under its own prefix so 'resolve' doesn't collide with the :id wildcard.
 		owner.POST("/resolve-account", m.controller.resolve)

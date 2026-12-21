@@ -41,6 +41,19 @@ func (r *pgRepo) Tx(ctx context.Context, fn func(TxRepository) error) error {
 func (r *pgRepo) CreateAccount(ctx context.Context, p db.CreatePayoutAccountParams) (db.PayoutAccount, error) {
 	return r.q.CreatePayoutAccount(ctx, p)
 }
+func (r *pgRepo) OwnerEmail(ctx context.Context, businessID, userID uuid.UUID) (string, bool, error) {
+	u, err := r.q.GetUser(ctx, db.GetUserParams{ID: userID, BusinessID: businessID})
+	if noRows(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if u.Email == nil || *u.Email == "" {
+		return "", false, nil
+	}
+	return *u.Email, true, nil
+}
 func (r *pgRepo) GetAccount(ctx context.Context, businessID, id uuid.UUID) (db.PayoutAccount, bool, error) {
 	a, err := r.q.GetPayoutAccount(ctx, db.GetPayoutAccountParams{ID: id, BusinessID: businessID})
 	if noRows(err) {

@@ -60,7 +60,7 @@ func (ct *controller) bindJSON(c *gin.Context, dst any) bool {
 }
 
 func (ct *controller) addAccount(c *gin.Context) {
-	biz, ok := ct.biz(c)
+	biz, user, ok := ct.bizUser(c)
 	if !ok {
 		return
 	}
@@ -68,7 +68,31 @@ func (ct *controller) addAccount(c *gin.Context) {
 	if !ct.bindJSON(c, &req) {
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.AddAccount(c.Request.Context(), biz, req))
+	httpx.Result(ct.ru, c, ct.svc.StartAddAccount(c.Request.Context(), biz, user, req))
+}
+
+func (ct *controller) confirmAccount(c *gin.Context) {
+	biz, user, ok := ct.bizUser(c)
+	if !ok {
+		return
+	}
+	var req ConfirmAccountReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ConfirmAddAccount(c.Request.Context(), biz, user, req))
+}
+
+func (ct *controller) resendAccountOTP(c *gin.Context) {
+	biz, user, ok := ct.bizUser(c)
+	if !ok {
+		return
+	}
+	var req ResendAccountReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ResendAddAccountOTP(c.Request.Context(), biz, user, req))
 }
 
 func (ct *controller) listAccounts(c *gin.Context) {

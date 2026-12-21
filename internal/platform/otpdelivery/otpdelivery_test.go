@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,6 +79,20 @@ func TestDispatch_AdminUsesEmailer(t *testing.T) {
 	}
 	if len(r.mail.sent) != 1 || len(r.otp.sent) != 0 {
 		t.Fatalf("mail=%d otp=%d", len(r.mail.sent), len(r.otp.sent))
+	}
+}
+
+func TestDispatch_PayoutAccountUsesEmailerWithOwnWording(t *testing.T) {
+	d, r := setup(fakeCodes{code: "246810"})
+	if err := d.Dispatch(context.Background(), event(t, Payload{ID: "payout-acct:abc", To: "o@x.com", Purpose: PurposePayoutAccount}, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.otp.sent) != 0 || len(r.mail.sent) != 1 {
+		t.Fatalf("payout-account code must go by email only: mail=%d otp=%d", len(r.mail.sent), len(r.otp.sent))
+	}
+	m := r.mail.sent[0]
+	if !strings.Contains(m.Subject, "payout") || !strings.Contains(m.Text, "246810") || strings.Contains(strings.ToLower(m.Text), "sign-in") {
+		t.Fatalf("unexpected email: %+v", m)
 	}
 }
 

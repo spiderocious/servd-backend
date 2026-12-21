@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -212,9 +213,48 @@ func (p *payshiga) ResolveAccount(ctx context.Context, q AccountQuery) (AccountN
 		} `json:"data"`
 	}
 	if err := p.http.do(ctx, "POST", "/ng-bank/name-enquiry", body, &out); err != nil {
+		if isNotFoundAccountErr(err) {
+			return AccountName{Resolved: false}, nil
+		}
 		return AccountName{Resolved: false}, err
 	}
 	return AccountName{AccountName: out.Data.AccountName, Resolved: out.Data.AccountName != ""}, nil
+}
+
+// ListBanks reads Payshiga's cached bank list (GET /banks?currency=NGN → [{id, bankCode, bankName}]).
+// The envelope isn't pinned down in the docs (bare array vs {data:[…]}), so both shapes are accepted.
+func (p *payshiga) ListBanks(ctx context.Context, currency string) ([]Bank, error) {
+	var raw json.RawMessage
+	if err := p.http.do(ctx, "GET", "/banks?currency="+currency, nil, &raw); err != nil {
+		return nil, err
+	}
+	type item struct {
+		BankCode string `json:"bankCode"`
+		BankName string `json:"bankName"`
+	}
+	var items []item
+	if err := json.Unmarshal(raw, &items); err != nil {
+		var wrapped struct {
+			Data []item `json:"data"`
+		}
+		if err2 := json.Unmarshal(raw, &wrapped); err2 != nil {
+			return nil, fmt.Errorf("payshiga: decode bank list: %w", err2)
+		}
+		items = wrapped.Data
+	}
+	seen := map[string]bool{}
+	var out []Bank
+	for _, b := range items {
+		if b.BankCode == "" || b.BankName == "" || seen[b.BankCode] {
+			continue
+		}
+		seen[b.BankCode] = true
+		out = append(out, Bank{Code: b.BankCode, Name: b.BankName})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("payshiga: empty bank list")
+	}
+	return out, nil
 }
 
 func (p *payshiga) Transfer(ctx context.Context, req TransferReq) (TransferResult, error) {

@@ -22,12 +22,32 @@ const (
 
 // --- wire requests ---
 
-// AddAccountReq registers a payout bank account; the server runs a name-enquiry and stores the
-// resolved name. An account must be verified before it can receive a payout.
+// AddAccountReq starts adding a payout bank account. The server re-runs the name-enquiry itself (never
+// trusting a client-supplied name), then emails the owner a code; the account is only saved once that
+// code is confirmed (ConfirmAccountReq). An account must be verified before it can receive a payout.
 type AddAccountReq struct {
 	BankCode      string `json:"bankCode"`
 	AccountNumber string `json:"accountNumber"`
 	MakeDefault   bool   `json:"makeDefault"`
+}
+
+// ConfirmAccountReq completes step 2 of adding a payout account.
+type ConfirmAccountReq struct {
+	ChallengeID string `json:"challengeId"`
+	Code        string `json:"code"`
+}
+
+// ResendAccountReq re-sends the step-2 code for a pending account.
+type ResendAccountReq struct {
+	ChallengeID string `json:"challengeId"`
+}
+
+// AddAccountChallengeView is the step-1 result: nothing is saved yet, a code was emailed.
+type AddAccountChallengeView struct {
+	ChallengeID string `json:"challengeId"`
+	Email       string `json:"email"`       // masked, e.g. "f***@gmail.com"
+	AccountName string `json:"accountName"` // the provider-resolved holder name, shown on the code step
+	ExpiresIn   int    `json:"expiresIn"`   // seconds
 }
 
 // ResolveReq is a standalone name-enquiry (shown live as the owner types an account number).

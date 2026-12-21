@@ -33,6 +33,9 @@ type Purpose string
 const (
 	PurposeUser  Purpose = "user"  // owner/staff login or signup → the active OtpSender
 	PurposeAdmin Purpose = "admin" // operator console sign-in → a plain transactional email
+	// PurposePayoutAccount confirms a NEW payout bank account (step 2 of adding one). It must never be
+	// worded as a sign-in code, so it goes out as its own transactional email.
+	PurposePayoutAccount Purpose = "payout_account"
 )
 
 // Payload is the event body. No code in here — by design.
@@ -122,6 +125,18 @@ func (d *Dispatcher) send(ctx context.Context, p Payload, code string) error {
 			To:      []string{p.To},
 			Subject: "Your Servd admin sign-in code",
 			Text:    "Your Servd admin console sign-in code is " + code + ". It expires in 10 minutes.",
+		})
+	case PurposePayoutAccount:
+		em, err := d.providers.Email(ctx)
+		if err != nil {
+			return fmt.Errorf("otp delivery: resolve email provider: %w", err)
+		}
+		return em.SendEmail(ctx, providers.Email{
+			To:      []string{p.To},
+			Subject: "Confirm your new Servd payout account",
+			Text: "Your code to confirm a new payout bank account on Servd is " + code +
+				". It expires in 10 minutes. If you didn't try to add a payout account, ignore this email " +
+				"and consider reviewing your account security.",
 		})
 	default:
 		sender, err := d.providers.OTP(ctx)
