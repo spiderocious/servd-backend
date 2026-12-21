@@ -58,8 +58,8 @@ func (f *fakeRepo) CreateBusiness(ctx context.Context, name, slug string, typ *s
 	}
 	return BusinessRow{ID: uuid.New(), Name: name, Slug: slug, Type: typ, Status: "active", Timezone: tz, Currency: currency}, nil
 }
-func (f *fakeRepo) CreateBranch(ctx context.Context, businessID uuid.UUID, name string, isDefault bool) (BranchRow, error) {
-	b := BranchRow{ID: uuid.New(), BusinessID: businessID, Name: name, IsDefault: isDefault, Status: "active"}
+func (f *fakeRepo) CreateBranch(ctx context.Context, businessID uuid.UUID, name string, state, lga *string, isDefault bool) (BranchRow, error) {
+	b := BranchRow{ID: uuid.New(), BusinessID: businessID, Name: name, State: state, Lga: lga, IsDefault: isDefault, Status: "active"}
 	f.branches[b.ID] = b
 	return b, nil
 }
@@ -847,7 +847,7 @@ func TestCreateStaff_MultiBranchSet(t *testing.T) {
 		t.Fatalf("expected a default branch")
 	}
 	// A second real branch in the same business.
-	lekki, _ := repo.CreateBranch(context.Background(), biz, "Lekki", false)
+	lekki, _ := repo.CreateBranch(context.Background(), biz, "Lekki", nil, nil, false)
 
 	// Invite scoped to the second branch only; the home branch must still be folded in.
 	res := svc.CreateStaff(context.Background(), biz, StaffInput{
@@ -904,8 +904,8 @@ func TestUpdateStaff_ReplacesBranchSet(t *testing.T) {
 	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
 	biz, roleID := seedBizWithRole(t, svc, repo)
 	home, _, _ := repo.GetDefaultBranch(context.Background(), biz)
-	lekki, _ := repo.CreateBranch(context.Background(), biz, "Lekki", false)
-	ikeja, _ := repo.CreateBranch(context.Background(), biz, "Ikeja", false)
+	lekki, _ := repo.CreateBranch(context.Background(), biz, "Lekki", nil, nil, false)
+	ikeja, _ := repo.CreateBranch(context.Background(), biz, "Ikeja", nil, nil, false)
 
 	cs := svc.CreateStaff(context.Background(), biz, StaffInput{
 		Name: "Bola", Email: "bola@shop.com", RoleID: roleID.String(),
@@ -972,7 +972,7 @@ func TestUpdateStaff_ReassignsBranchAndRole(t *testing.T) {
 	staffID := uuid.MustParse(created.Value().ID)
 
 	// a second branch + a second role to move them to
-	otherBranch, _ := repo.CreateBranch(context.Background(), biz, "Lekki", false)
+	otherBranch, _ := repo.CreateBranch(context.Background(), biz, "Lekki", nil, nil, false)
 	newRole := svc.CreateRole(context.Background(), biz, RoleInput{Name: "Cashier2", Permissions: []string{auth.PermCollectPayments}})
 	newRoleID := newRole.Value().ID
 	branchStr := otherBranch.ID.String()

@@ -36,4 +36,8 @@ type controllerService interface {
 	SalesByItem(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range, topN int) httpx.ServiceResult[ItemSalesView]
 	WaiterCallsBreakdown(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[WaiterCallsBreakdown]
 	SummaryCompare(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, rng Range) httpx.ServiceResult[SummaryComparison]
+	// PDF export (sprint-013, note-01 #11).
+	RequestExport(ctx context.Context, businessID, requestedBy uuid.UUID, kind, rangeCode string) httpx.ServiceResult[ExportJobView]
+	GetExport(ctx context.Context, businessID uuid.UUID, id string) httpx.ServiceResult[ExportJobView]
+	ListExports(ctx context.Context, businessID uuid.UUID, limit int) httpx.ServiceResult[[]ExportJobView]
 }

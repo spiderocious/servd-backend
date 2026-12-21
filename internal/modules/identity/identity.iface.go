@@ -37,7 +37,7 @@ type Repository interface {
 	Enqueue(ctx context.Context, kind string, businessID, branchID *uuid.UUID, payload any) error
 
 	CreateBusiness(ctx context.Context, name, slug string, typ *string, tz, currency string) (BusinessRow, error)
-	CreateBranch(ctx context.Context, businessID uuid.UUID, name string, isDefault bool) (BranchRow, error)
+	CreateBranch(ctx context.Context, businessID uuid.UUID, name string, state, lga *string, isDefault bool) (BranchRow, error)
 	GetDefaultBranch(ctx context.Context, businessID uuid.UUID) (BranchRow, bool, error)
 	CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool, description *string) (RoleRow, error)
 	CreateUser(ctx context.Context, p NewUser) (UserRow, error)

@@ -5,6 +5,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"servd/backend/internal/platform/money"
 )
@@ -179,6 +180,12 @@ type BlobStorage interface {
 	// PresignUpload returns where the client PUTs the bytes (UploadURL + Method + Headers) and the
 	// ObjectRef/PublicURL that upload will be reachable at afterwards.
 	PresignUpload(ctx context.Context, req UploadRequest) (UploadTarget, error)
+	// PutObject uploads bytes the SERVER produced (not a client) directly to object storage under
+	// `ref`, with the given content type. Used by the report-export worker to store a rendered PDF.
+	PutObject(ctx context.Context, ref, contentType string, body []byte) error
+	// PresignDownload mints a short-lived GET URL for an existing object `ref` (the owner's report
+	// download link). ttl bounds how long the link stays valid.
+	PresignDownload(ctx context.Context, ref string, ttl time.Duration) (string, error)
 	Name() string
 }
 

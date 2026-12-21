@@ -414,7 +414,16 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 			return fmt.Errorf("create business: %w", err)
 		}
 		biz = b
-		branch, err := r.CreateBranch(ctx, b.ID, "Main", true)
+		// Seed the default branch's address from signup (state/lga are NG ref-data NAMES). Blank → nil,
+		// so a signup that skipped the address just leaves the branch address unset (owner can edit later).
+		var branchState, branchLGA *string
+		if v := strings.TrimSpace(in.State); v != "" {
+			branchState = &v
+		}
+		if v := strings.TrimSpace(in.LGA); v != "" {
+			branchLGA = &v
+		}
+		branch, err := r.CreateBranch(ctx, b.ID, "Main", branchState, branchLGA, true)
 		if err != nil {
 			return fmt.Errorf("create branch: %w", err)
 		}
@@ -473,7 +482,51 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 	if failure != nil {
 		return httpx.Err[TokenView](*failure)
 	}
-	return httpx.Ok(TokenView{Tokens: pair, User: toUserView(user, perms, s.roleNameFor(ctx, biz.ID, user))}, CodeSignedUp)
+
+	view := TokenView{Tokens: pair, User: toUserView(user, perms, s.roleNameFor(ctx, biz.ID, user))}
+
+	// Cross-app handoff (sprint 013): if the caller (the accounts app) supplied a target + redirect,
+	// mint a one-time code so the new owner's session can be established on the target app's ORIGIN —
+	// the same code the login path issues via /auth/authorize. A new business always creates an OWNER,
+	// so the only valid target here is the owner app; a mismatched or disallowed target/redirect is a
+	// handoff-config error on the caller's side, not a reason to fail the (already-committed) signup —
+	// we return the tokens without a code and let the caller fall back. Only attempt when the handoff
+	// store is configured and both fields are present.
+	if s.authCodes != nil && strings.TrimSpace(in.Target) != "" && strings.TrimSpace(in.RedirectURI) != "" {
+		if code, ok := s.issueSignupHandoff(ctx, user, biz.ID, in); ok {
+			view.HandoffCode = code
+		}
+	}
+
+	return httpx.Ok(view, CodeSignedUp)
+}
+
+// issueSignupHandoff mints a one-time cross-app login code for a freshly-created owner, so the accounts
+// app can redirect the browser into the owner app's /auth/callback (which exchanges it for a session on
+// that origin). It mirrors Authorize's issue path but takes the already-provisioned user directly — no
+// OTP to verify (signup already proved email ownership and burned that OTP). Returns ok=false, without
+// error, on any handoff-config problem (unknown target, disallowed redirect) so a bad handoff can never
+// fail an otherwise-successful signup; the caller simply gets no code and falls back.
+func (s *service) issueSignupHandoff(ctx context.Context, user UserRow, businessID uuid.UUID, in SignupInputWithCode) (string, bool) {
+	wantAud, ok := audienceForTarget(in.Target)
+	if !ok || wantAud != auth.AudOwner {
+		// A new business owner can only be handed to the owner app; anything else is a caller error.
+		return "", false
+	}
+	if !s.redirectAllowed(in.RedirectURI) {
+		return "", false
+	}
+	code, err := s.authCodes.Issue(ctx, auth.AuthCodePayload{
+		UserID:      user.ID.String(),
+		BusinessID:  businessID.String(),
+		Audience:    auth.AudOwner,
+		IssuingIP:   strings.TrimSpace(in.Device.IP),
+		RedirectURI: strings.TrimSpace(in.RedirectURI),
+	})
+	if err != nil {
+		return "", false
+	}
+	return code, true
 }
 
 // =========================================================================================
@@ -610,24 +663,100 @@ func (s *service) Authorize(ctx context.Context, in AuthorizeInput) httpx.Servic
 	if !found {
 		return fail[AuthorizeView](CodeUserNotFound)
 	}
-	// Is this user allowed in the app they're being sent to? The user's audience (role kind) must match
-	// the target app's required audience. An owner-role user authorizing for a staff app (kitchen/waiter)
-	// — or vice versa — is rejected here; the FE turns that into the "continue to <App>?" interstitial.
-	userAud := s.audienceFor(ctx, user)
-	if userAud != wantAud {
+	// Does this account belong in the app it's opening? Two levels:
+	//  - AUDIENCE: the role kind (owner vs staff) must match the target app's audience.
+	//  - APP: within the staff audience, kitchen and waiter share one audience, so the audience gate
+	//    alone lets a Kitchen staffer into the waiter app (and vice-versa). We resolve the account's
+	//    *correct app* from its role NAME and, whenever that differs from the requested target, redirect
+	//    them there instead — the OTP is already spent, so we never dead-end: we mint a code (bound to
+	//    the account's REAL audience) and name the app they should open. Only when the correct app is
+	//    genuinely ambiguous (a custom staff role that maps to neither kitchen nor waiter, opening the
+	//    wrong audience's door) do we fall back to the mismatch error so the FE shows the app picker.
+	role, roleOK := s.roleFor(ctx, user)
+	userAud := audienceForRole(role, roleOK)
+	wantApp := strings.ToLower(strings.TrimSpace(in.Target))
+	correctApp := correctTargetFor(role, roleOK, userAud)
+	corrected := ""
+	if correctApp != "" && correctApp != wantApp {
+		// We know where they belong and it isn't here → redirect-correct.
+		corrected = correctApp
+	} else if userAud != wantAud {
+		// Audience mismatch and we can't name the right app (ambiguous staff role) → hard mismatch.
 		return fail[AuthorizeView](CodeCodeAudienceMismatch)
 	}
 	code, err := s.authCodes.Issue(ctx, auth.AuthCodePayload{
-		UserID:      user.ID.String(),
-		BusinessID:  user.BusinessID.String(),
-		Audience:    userAud,
-		IssuingIP:   strings.TrimSpace(in.Device.IP),
-		RedirectURI: strings.TrimSpace(in.RedirectURI),
+		UserID:     user.ID.String(),
+		BusinessID: user.BusinessID.String(),
+		Audience:   userAud,
+		IssuingIP:  strings.TrimSpace(in.Device.IP),
+		// On a corrected redirect the server doesn't know the other app's origin, so the code carries no
+		// redirect binding (Exchange validates audience + IP, never the redirectUri); the FE redirects
+		// to the correct app's callback from its own env. On a normal match we keep the client's redirect.
+		RedirectURI: func() string {
+			if corrected != "" {
+				return ""
+			}
+			return strings.TrimSpace(in.RedirectURI)
+		}(),
 	})
 	if err != nil {
 		return httpx.Err[AuthorizeView](httpx.NewFailure(CodePersist).WithDiagnostic("mint auth code: " + err.Error()))
 	}
+	if corrected != "" {
+		roleName := ""
+		if roleOK {
+			roleName = role.Name
+		}
+		return httpx.Ok(AuthorizeView{
+			Code:            code,
+			CorrectedTarget: corrected,
+			RoleName:        roleName,
+			DisplayName:     user.Name,
+		}, CodeCodeIssued)
+	}
 	return httpx.Ok(AuthorizeView{Code: code, RedirectURI: strings.TrimSpace(in.RedirectURI)}, CodeCodeIssued)
+}
+
+// roleFor loads a user's role row (name + kind). ok=false for an unassigned/foreign/erroring role.
+func (s *service) roleFor(ctx context.Context, user UserRow) (RoleRow, bool) {
+	if !user.RoleID.Valid {
+		return RoleRow{}, false
+	}
+	role, found, err := s.repo.GetRole(ctx, user.BusinessID, uuid.UUID(user.RoleID.Bytes))
+	if err != nil || !found {
+		return RoleRow{}, false
+	}
+	return role, true
+}
+
+// audienceForRole maps a role row to a token audience (owner-kind → owner, else the least-privileged
+// staff). Mirrors audienceFor but works from an already-loaded role, so Authorize fetches it once.
+func audienceForRole(role RoleRow, ok bool) string {
+	if ok && role.Kind == "owner" {
+		return auth.AudOwner
+	}
+	return auth.AudStaff
+}
+
+// correctTargetFor resolves the app slug a user actually belongs to, for the mismatch redirect. Owner
+// audience → the owner app. Staff → kitchen or waiter by role NAME (both are aud=staff, so the name is
+// the only discriminator). Returns "" when the staff role name maps to neither (custom/ambiguous role)
+// — the caller then shows the pick-an-app interstitial rather than guessing.
+func correctTargetFor(role RoleRow, roleOK bool, userAud string) string {
+	if userAud == auth.AudOwner {
+		return "owner"
+	}
+	if !roleOK {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(role.Name)) {
+	case "kitchen":
+		return "kitchen"
+	case "waiter":
+		return "waiter"
+	default:
+		return ""
+	}
 }
 
 // Exchange trades a one-time code for the real token pair (same TokenView /auth/login returns). It

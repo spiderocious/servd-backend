@@ -49,5 +49,9 @@ func requiredMessageKeys() []string {
 		"report.sales_items", "report.waiter_breakdown", "report.summary_compare",
 		"report.payment_items", "report.prep_time",
 		"report.bad_range", "report.persist",
+		// export (sprint-013, note-01 #11)
+		"report.export_queued", "report.export_detail", "report.export_list",
+		"report.export_bad_kind", "report.export_not_found", "report.export_unavailable",
+		"report.export_enqueue", "report.export_render", "report.export_store",
 	}
 }

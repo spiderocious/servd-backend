@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"servd/backend/internal/platform/logging"
 	"servd/backend/internal/platform/money"
@@ -317,12 +318,44 @@ func mask(s string) string {
 type MockStorage struct {
 	log  *slog.Logger
 	base string // public base URL the object is "served" from; defaults to https://mock.blob
+
+	mu      sync.Mutex
+	objects map[string][]byte // server-side PutObject bytes, so a test can read them back
 }
 
 func NewMockStorage(log *slog.Logger) *MockStorage {
-	return &MockStorage{log: log, base: "https://mock.blob"}
+	return &MockStorage{log: log, base: "https://mock.blob", objects: map[string][]byte{}}
 }
 func (m *MockStorage) Name() string { return "mock" }
+
+// PutObject keeps the bytes in memory under `ref` so the flow is exercisable keyless; a test can
+// retrieve them via GetObjectBytes.
+func (m *MockStorage) PutObject(ctx context.Context, ref, contentType string, body []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.objects == nil {
+		m.objects = map[string][]byte{}
+	}
+	cp := make([]byte, len(body))
+	copy(cp, body)
+	m.objects[ref] = cp
+	logging.FromContext(ctx, m.log).Info("mock storage put", "key", ref, "contentType", contentType, "bytes", len(body))
+	return nil
+}
+
+// PresignDownload returns a deterministic fake GET URL (the dev mock-download surface / a test treats
+// it as readable).
+func (m *MockStorage) PresignDownload(_ context.Context, ref string, _ time.Duration) (string, error) {
+	return m.base + "/download/" + ref, nil
+}
+
+// GetObjectBytes returns bytes stored by PutObject (test helper; not part of BlobStorage).
+func (m *MockStorage) GetObjectBytes(ref string) ([]byte, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.objects[ref]
+	return b, ok
+}
 
 func (m *MockStorage) PresignUpload(ctx context.Context, req UploadRequest) (UploadTarget, error) {
 	kind := req.Kind

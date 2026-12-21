@@ -171,6 +171,88 @@ func TestAuthorize_HappyMint_OwnerToOwnerApp(t *testing.T) {
 	}
 }
 
+func TestSignup_HandoffContext_MintsBoundCode(t *testing.T) {
+	repo := newFakeRepo()
+	otp := &fakeOTP{code: "111111"}
+	codes := newFakeAuthCodes()
+	svc := newHandoffService(repo, otp, codes)
+
+	su := svc.Signup(context.Background(), SignupInputWithCode{
+		SignupInput: SignupInput{
+			BusinessName: "New Shop", OwnerName: "Ada", Email: "new@shop.com",
+			Target: "owner", RedirectURI: "https://owner.getservd.io/auth/callback",
+		},
+		Code:   otp.code,
+		Device: DeviceInfo{IP: "9.9.9.9"},
+	})
+	if !su.IsOk() {
+		t.Fatalf("signup: %s / %s", su.Failure().Code.Identity, su.Failure().Diagnostic)
+	}
+	v := su.Value()
+	if v.HandoffCode == "" {
+		t.Fatalf("expected a handoff code on signup with handoff context; got none")
+	}
+	// The minted code must be bound to the new owner's issuing IP + owner audience.
+	p, err := codes.Consume(context.Background(), v.HandoffCode)
+	if err != nil {
+		t.Fatalf("consume signup handoff code: %v", err)
+	}
+	if p.IssuingIP != "9.9.9.9" || p.Audience != auth.AudOwner {
+		t.Fatalf("payload bindings = %+v", p)
+	}
+	if p.RedirectURI != "https://owner.getservd.io/auth/callback" {
+		t.Fatalf("redirect binding = %q", p.RedirectURI)
+	}
+}
+
+func TestSignup_NoHandoffContext_NoCode(t *testing.T) {
+	repo := newFakeRepo()
+	otp := &fakeOTP{code: "111111"}
+	codes := newFakeAuthCodes()
+	svc := newHandoffService(repo, otp, codes)
+
+	su := svc.Signup(context.Background(), SignupInputWithCode{
+		SignupInput: SignupInput{BusinessName: "Plain Shop", OwnerName: "Bisi", Email: "plain@shop.com"},
+		Code:        otp.code,
+		Device:      DeviceInfo{IP: "9.9.9.9"},
+	})
+	if !su.IsOk() {
+		t.Fatalf("signup: %s", su.Failure().Code.Identity)
+	}
+	if su.Value().HandoffCode != "" {
+		t.Fatalf("no handoff context ⇒ no code; got %q", su.Value().HandoffCode)
+	}
+	if len(codes.store) != 0 {
+		t.Fatalf("no handoff context must mint NOTHING; store has %d", len(codes.store))
+	}
+}
+
+func TestSignup_HandoffDisallowedRedirect_SucceedsWithoutCode(t *testing.T) {
+	repo := newFakeRepo()
+	otp := &fakeOTP{code: "111111"}
+	codes := newFakeAuthCodes()
+	svc := newHandoffService(repo, otp, codes)
+
+	su := svc.Signup(context.Background(), SignupInputWithCode{
+		SignupInput: SignupInput{
+			BusinessName: "Shady Shop", OwnerName: "Zee", Email: "zee@shop.com",
+			Target: "owner", RedirectURI: "https://evil.example.com/auth/callback",
+		},
+		Code:   otp.code,
+		Device: DeviceInfo{IP: "9.9.9.9"},
+	})
+	// A disallowed redirect must NOT fail the (already-committed) signup — it just yields no code.
+	if !su.IsOk() {
+		t.Fatalf("signup must still succeed on a bad handoff redirect; got %s", su.Failure().Code.Identity)
+	}
+	if su.Value().HandoffCode != "" {
+		t.Fatalf("a disallowed redirect must mint no code; got %q", su.Value().HandoffCode)
+	}
+	if len(codes.store) != 0 {
+		t.Fatalf("a disallowed redirect must mint NOTHING; store has %d", len(codes.store))
+	}
+}
+
 func TestAuthorize_RedirectNotAllowed(t *testing.T) {
 	repo := newFakeRepo()
 	otp := &fakeOTP{code: "111111"}
@@ -236,14 +318,75 @@ func TestAuthorize_StaffToWaiterOK_OwnerToKitchenRejected(t *testing.T) {
 		t.Fatalf("staff→waiter should succeed, got %+v", staffWaiter.Failure())
 	}
 
-	// owner → kitchen: rejected (owner != staff) → audience mismatch
+	// owner → kitchen: role doesn't match the app, but we no longer dead-end. The server mints a code
+	// (bound to the owner's real audience) and names the app the account SHOULD open ("owner"), so the
+	// FE can redirect there instead of showing a wall.
 	ownerKitchen := svc.Authorize(context.Background(), AuthorizeInput{
 		Email: ownerEmail, Code: "111111",
 		Target: "kitchen", RedirectURI: "https://kitchen.getservd.io/auth/callback",
 		Device: DeviceInfo{IP: "9.9.9.9"},
 	})
-	if ownerKitchen.IsOk() || ownerKitchen.Failure().Code.Identity != CodeCodeAudienceMismatch.Identity {
-		t.Fatalf("owner→kitchen should be audience_mismatch, got %+v", ownerKitchen)
+	if !ownerKitchen.IsOk() {
+		t.Fatalf("owner→kitchen should mint a corrected code, got failure %+v", ownerKitchen.Failure())
+	}
+	if v := ownerKitchen.Value(); v.CorrectedTarget != "owner" || v.Code == "" || v.RedirectURI != "" {
+		t.Fatalf("owner→kitchen should correct to owner with a code and no server redirect, got %+v", v)
+	}
+}
+
+// A Kitchen-role staffer who lands on the WAITER door is corrected to the kitchen app (both are the
+// `staff` audience, so the role NAME is what distinguishes them). A staff role whose name maps to
+// neither app stays a hard mismatch, so the FE shows the pick-an-app interstitial.
+func TestAuthorize_StaffWrongApp_CorrectedByRoleName(t *testing.T) {
+	repo := newFakeRepo()
+	otp := &fakeOTP{code: "111111"}
+	codes := newFakeAuthCodes()
+	svc := newHandoffService(repo, otp, codes)
+
+	biz, _ := seedBizWithRole(t, svc, repo)
+
+	// A Kitchen-role staffer.
+	kitchenRole := svc.CreateRole(context.Background(), biz, RoleInput{Name: "Kitchen", Permissions: []string{auth.PermSoldOut}})
+	if !kitchenRole.IsOk() {
+		t.Fatalf("create kitchen role: %s", kitchenRole.Failure().Code.Identity)
+	}
+	cs := svc.CreateStaff(context.Background(), biz, StaffInput{Name: "Kofi", Email: "kofi@shop.com", RoleID: kitchenRole.Value().ID})
+	if !cs.IsOk() {
+		t.Fatalf("create kitchen staff: %s", cs.Failure().Code.Identity)
+	}
+
+	// Kitchen staffer opens the WAITER door → corrected to the kitchen app.
+	res := svc.Authorize(context.Background(), AuthorizeInput{
+		Email: "kofi@shop.com", Code: "111111",
+		Target: "waiter", RedirectURI: "https://waiter.getservd.io/auth/callback",
+		Device: DeviceInfo{IP: "9.9.9.9"},
+	})
+	if !res.IsOk() {
+		t.Fatalf("kitchen→waiter should mint a corrected code, got failure %+v", res.Failure())
+	}
+	if v := res.Value(); v.CorrectedTarget != "kitchen" || v.RoleName != "Kitchen" || v.DisplayName != "Kofi" || v.Code == "" {
+		t.Fatalf("kitchen→waiter should correct to kitchen (role Kitchen, name Kofi), got %+v", v)
+	}
+
+	// A custom-named staff role that maps to neither app → hard mismatch (FE shows the picker).
+	hostRole := svc.CreateRole(context.Background(), biz, RoleInput{Name: "Host", Permissions: []string{auth.PermTakeOrders}})
+	if !hostRole.IsOk() {
+		t.Fatalf("create host role: %s", hostRole.Failure().Code.Identity)
+	}
+	ch := svc.CreateStaff(context.Background(), biz, StaffInput{Name: "Zara", Email: "zara@shop.com", RoleID: hostRole.Value().ID})
+	if !ch.IsOk() {
+		t.Fatalf("create host staff: %s", ch.Failure().Code.Identity)
+	}
+	// A Host staffer is aud=staff, so opening the waiter app (also staff) actually MATCHES — no mismatch.
+	// To exercise the ambiguous path, send them to the OWNER door (owner != staff) with a role that maps
+	// to no staff app → hard mismatch.
+	amb := svc.Authorize(context.Background(), AuthorizeInput{
+		Email: "zara@shop.com", Code: "111111",
+		Target: "owner", RedirectURI: "https://owner.getservd.io/auth/callback",
+		Device: DeviceInfo{IP: "9.9.9.9"},
+	})
+	if amb.IsOk() || amb.Failure().Code.Identity != CodeCodeAudienceMismatch.Identity {
+		t.Fatalf("host→owner should stay a hard audience_mismatch, got %+v", amb)
 	}
 }
 

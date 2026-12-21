@@ -37,6 +37,16 @@ func TestCORSPreflightAdvertisesEveryVerb(t *testing.T) {
 				"be blocked by the browser preflight (FLAG-19)", methods, verb, verb)
 		}
 	}
+	// Every custom request header a browser client sends must be advertised, or the preflight blocks
+	// the real request. X-Servd-App rides the cross-app handoff exchange (/auth/exchange, sprint
+	// 011/013); without it in Allow-Headers the callback exchange fails CORS in the browser.
+	headers := rec.Header().Get("Access-Control-Allow-Headers")
+	for _, h := range []string{"Content-Type", "Authorization", "X-Request-Id", "Idempotency-Key", "X-Servd-App"} {
+		if !strings.Contains(headers, h) {
+			t.Errorf("CORS Access-Control-Allow-Headers %q is missing %q — cross-origin requests sending "+
+				"that header will be blocked by the browser preflight", headers, h)
+		}
+	}
 }
 
 // TestCORSUnknownOriginGetsNoAllowHeaders confirms the allow-list still gates: an origin not on the

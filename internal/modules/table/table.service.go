@@ -16,7 +16,7 @@ import (
 type service struct {
 	repo      Repository
 	occupancy OccupancyLookup // optional cross-module read for live occupancy on the owner list; may be nil
-	guestBase string          // <guestBase>/t/<token> is the QR short-link
+	guestBase string          // <guestBase>/m/<code> is the printed QR short-link (landing redirects it to the guest app)
 	now       func() time.Time
 }
 
@@ -286,7 +286,7 @@ func (s *service) QR(ctx context.Context, businessID, id uuid.UUID) httpx.Servic
 		}
 	}
 	return httpx.Ok(QRView{
-		TableID: id.String(), Label: t.Label, Token: token, URL: s.guestBase + "/t/" + token,
+		TableID: id.String(), Label: t.Label, Token: token, URL: s.guestBase + "/m/" + token,
 	}, CodeQR)
 }
 
@@ -331,15 +331,23 @@ func startOfDay(t time.Time) time.Time {
 	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
 }
 
-// newToken mints an opaque, URL-safe table token baked into the QR (RFC §5a.i — the token is the
-// only guest identity; it must be unguessable).
+// tokenLen is the length of a table code. 10 chars over a 54-symbol unambiguous alphabet is ~57.5
+// bits of entropy — still far too large to guess or enumerate (a scan is rate-limited and only ever
+// reveals a public menu), while keeping the printed QR URL short (`getservd.io/m/<code>`). The old
+// `t_`+16 form (18 chars) was shortened per the go-live decision to make the on-table URL as short as
+// possible with NO `t_` prefix and NO `/t/` path segment.
+const tokenLen = 10
+
+// newToken mints an opaque, URL-safe table code baked into the QR (RFC §5a.i — the code is the only
+// guest identity; it must be unguessable). No prefix: the code stands alone in `<guestBase>/m/<code>`.
+// The alphabet omits look-alikes (0/O, 1/l/I) so a code read off a printed sticker is unambiguous.
 func newToken() string {
 	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
-	b := make([]byte, 16)
+	b := make([]byte, tokenLen)
 	_, _ = rand.Read(b)
-	out := make([]byte, 16)
+	out := make([]byte, tokenLen)
 	for i := range b {
 		out[i] = alphabet[int(b[i])%len(alphabet)]
 	}
-	return "t_" + string(out)
+	return string(out)
 }

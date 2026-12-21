@@ -76,9 +76,9 @@ func (r *pgRepo) CreateBusiness(ctx context.Context, name, slug string, typ *str
 	})
 }
 
-func (r *pgRepo) CreateBranch(ctx context.Context, businessID uuid.UUID, name string, isDefault bool) (BranchRow, error) {
+func (r *pgRepo) CreateBranch(ctx context.Context, businessID uuid.UUID, name string, state, lga *string, isDefault bool) (BranchRow, error) {
 	return r.q.CreateBranch(ctx, db.CreateBranchParams{
-		BusinessID: businessID, Name: name, IsDefault: isDefault,
+		BusinessID: businessID, Name: name, State: state, Lga: lga, IsDefault: isDefault,
 	})
 }
 

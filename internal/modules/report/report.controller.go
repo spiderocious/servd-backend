@@ -50,23 +50,16 @@ func rangeFrom(c *gin.Context) Range {
 		to := parseTime(c.Query("to"), now)
 		return Range{From: from, To: to}
 	}
-	switch strings.ToLower(c.Query("range")) {
-	case "today":
-		return Range{From: startOfDay(now), To: now}
-	case "7d":
-		return Range{From: now.AddDate(0, 0, -7), To: now}
-	case "90d":
-		return Range{From: now.AddDate(0, 0, -90), To: now}
-	case "mtd":
-		return Range{From: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC), To: now}
-	default: // "30d" and anything unrecognised
-		return Range{From: now.AddDate(0, 0, -30), To: now}
-	}
+	return RangeFromCode(strings.ToLower(c.Query("range")), now)
 }
 
-func startOfDay(t time.Time) time.Time {
-	u := t.UTC()
-	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+// rangeCodeFrom returns the normalized range shorthand the request names (for storing on an export
+// job). Explicit from/to is not a shorthand, so it collapses to the default "30d" for the stored code.
+func rangeCodeFrom(c *gin.Context) string {
+	if c.Query("from") != "" {
+		return "30d"
+	}
+	return NormalizeRangeCode(strings.ToLower(c.Query("range")))
 }
 
 func parseTime(s string, def time.Time) time.Time {
@@ -267,4 +260,57 @@ func (ct *controller) summaryCompare(c *gin.Context) {
 		return
 	}
 	httpx.Result(ct.ru, c, ct.svc.SummaryCompare(c.Request.Context(), biz, branchFrom(c), rangeFrom(c)))
+}
+
+// --- PDF export (sprint-013, note-01 #11) -----------------------------------------------------
+
+// bizUser resolves both the tenant and the requesting user (export jobs record who asked).
+func (ct *controller) bizUser(c *gin.Context) (biz, user uuid.UUID, ok bool) {
+	bizS, _, userS, authed := ct.principal(c)
+	if !authed {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return uuid.UUID{}, uuid.UUID{}, false
+	}
+	b, err := uuid.Parse(bizS)
+	if err != nil {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return uuid.UUID{}, uuid.UUID{}, false
+	}
+	u, err := uuid.Parse(userS)
+	if err != nil {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return uuid.UUID{}, uuid.UUID{}, false
+	}
+	return b, u, true
+}
+
+// requestExport enqueues a PDF export for a report+range. kind is a path segment; the range uses the
+// shared range params. Returns 202 with the job (poll …/exports/:id for the download URL).
+func (ct *controller) requestExport(kind string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		biz, user, ok := ct.bizUser(c)
+		if !ok {
+			return
+		}
+		httpx.Result(ct.ru, c, ct.svc.RequestExport(c.Request.Context(), biz, user, kind, rangeCodeFrom(c)))
+	}
+}
+
+// getExport polls one export job (tenant-scoped).
+func (ct *controller) getExport(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.GetExport(c.Request.Context(), biz, c.Param("id")))
+}
+
+// listExports returns the business's recent exports (?limit=1–50, default 20).
+func (ct *controller) listExports(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	limit, _ := strconv.Atoi(strings.TrimSpace(c.Query("limit")))
+	httpx.Result(ct.ru, c, ct.svc.ListExports(c.Request.Context(), biz, limit))
 }

@@ -102,6 +102,9 @@ type Querier interface {
 	// post happens in the same tx that flips the payout to processing.
 	// ===== payout accounts =====
 	CreatePayoutAccount(ctx context.Context, arg CreatePayoutAccountParams) (PayoutAccount, error)
+	// ── Report export jobs (sprint-013, note-01 #11) ──────────────────────────────────────────────
+	// Enqueue a PDF export (status 'queued'); the worker picks it up off the Redis queue.
+	CreateReportExportJob(ctx context.Context, arg CreateReportExportJobParams) (ReportExportJob, error)
 	// Identity queries: users, roles, credentials, sessions, devices, table tokens.
 	CreateRole(ctx context.Context, arg CreateRoleParams) (Role, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
@@ -216,6 +219,10 @@ type Querier interface {
 	GetPayoutByKey(ctx context.Context, arg GetPayoutByKeyParams) (Payout, error)
 	GetPlan(ctx context.Context, id uuid.UUID) (Plan, error)
 	GetPlanByCode(ctx context.Context, code string) (Plan, error)
+	// Tenant-scoped fetch for the poll endpoint (cross-tenant yields no row → 403 in the service).
+	GetReportExportJob(ctx context.Context, arg GetReportExportJobParams) (ReportExportJob, error)
+	// Worker fetch by id alone (the queue payload is trusted; it carries the business_id for rendering).
+	GetReportExportJobForWorker(ctx context.Context, id uuid.UUID) (ReportExportJob, error)
 	GetRole(ctx context.Context, arg GetRoleParams) (Role, error)
 	GetSessionByRefresh(ctx context.Context, refreshHash string) (Session, error)
 	GetShift(ctx context.Context, arg GetShiftParams) (Shift, error)
@@ -324,6 +331,8 @@ type Querier interface {
 	ListProcessingPayouts(ctx context.Context, lim int32) ([]Payout, error)
 	// Tenant-scoped on business_id + branch_id (rule §6), matching ListTicketsForBranch (BUG-02).
 	ListReadyTicketsForBranch(ctx context.Context, arg ListReadyTicketsForBranchParams) ([]Ticket, error)
+	// A business's recent exports, newest first (export history).
+	ListReportExportJobs(ctx context.Context, arg ListReportExportJobsParams) ([]ReportExportJob, error)
 	ListRestaurantTypes(ctx context.Context) ([]RestaurantType, error)
 	ListRoles(ctx context.Context, businessID uuid.UUID) ([]Role, error)
 	// Owner schedule view: shifts whose scheduled window overlaps [from,to] in a branch.
@@ -378,6 +387,9 @@ type Querier interface {
 	MarkPayoutCompleted(ctx context.Context, arg MarkPayoutCompletedParams) (Payout, error)
 	MarkPayoutFailed(ctx context.Context, arg MarkPayoutFailedParams) (Payout, error)
 	MarkPayoutProcessing(ctx context.Context, arg MarkPayoutProcessingParams) (Payout, error)
+	MarkReportExportFailed(ctx context.Context, arg MarkReportExportFailedParams) error
+	MarkReportExportProcessing(ctx context.Context, id uuid.UUID) error
+	MarkReportExportReady(ctx context.Context, arg MarkReportExportReadyParams) error
 	// Called on a failed renewal charge: increment dunning counter, flip to past_due.
 	MarkSubscriptionPastDue(ctx context.Context, id uuid.UUID) (Subscription, error)
 	MoveSessionOrders(ctx context.Context, arg MoveSessionOrdersParams) error

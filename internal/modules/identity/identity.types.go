@@ -39,12 +39,23 @@ func permissionCatalogue() []PermissionItem {
 // --- wire requests ---
 
 // SignupInput provisions a new Business + owner (RFC §5f). OTP must already be verified.
+//
+// Target + RedirectURI are the OPTIONAL cross-app handoff context (sprint 013): the accounts app runs
+// signup on its own origin, but the new owner's session must land on the owner app's origin (a
+// different origin ⇒ no shared storage). When both are present and valid, Signup also mints a one-time
+// handoff code (exactly as /auth/authorize does) and returns it in TokenView.HandoffCode, so accounts
+// can redirect the browser to the owner app's /auth/callback — the same return leg login uses. When
+// absent, signup behaves as before and simply returns the token pair (e.g. a same-origin caller).
 type SignupInput struct {
 	BusinessName string `json:"businessName"`
 	OwnerName    string `json:"ownerName"`
 	Email        string `json:"email"`
 	Phone        string `json:"phone"`
-	Type         string `json:"type"` // restaurant type (ref data)
+	Type         string `json:"type"`        // restaurant type (ref data)
+	State        string `json:"state"`       // NG state NAME for the default branch (ref data; optional)
+	LGA          string `json:"lga"`         // NG LGA NAME for the default branch (ref data; optional)
+	Target       string `json:"target"`      // optional handoff target app slug (expected "owner")
+	RedirectURI  string `json:"redirectUri"` // optional handoff redirect (the target app's /auth/callback)
 }
 
 type OTPRequestInput struct {
@@ -195,6 +206,16 @@ type AuthorizeInput struct {
 type AuthorizeView struct {
 	Code        string `json:"code"`
 	RedirectURI string `json:"redirectUri"`
+	// When the signed-in account's role doesn't match the app it tried to open, the server still mints
+	// a code (bound to the account's REAL audience) and names the app it SHOULD open, so the accounts
+	// front door can redirect the user there ("Signing you in as <name> (<role>)…") instead of dead-
+	// ending. Empty on a normal match, and also empty when the correct app is ambiguous (the FE then
+	// shows the pick-an-app interstitial). The FE maps CorrectedTarget → that app's callback URL (env)
+	// and redirects to <callback>?code=<Code>; RedirectURI is left blank on a corrected result because
+	// the server doesn't know the other apps' origins — the client owns that mapping.
+	CorrectedTarget string `json:"correctedTarget,omitempty"`
+	RoleName        string `json:"roleName,omitempty"`
+	DisplayName     string `json:"displayName,omitempty"`
 }
 
 // ExchangeInput is POST /auth/exchange: trade a one-time code for the real token pair. `App` is the
@@ -209,9 +230,15 @@ type ExchangeInput struct {
 // --- wire responses ---
 
 // TokenView is the auth response the client stores.
+//
+// HandoffCode is set ONLY by signup when cross-app handoff context was supplied (SignupInput.Target +
+// RedirectURI): it is a one-time code the caller exchanges at the target app's /auth/callback, the
+// same mechanism /auth/authorize → /auth/exchange uses. Omitted (empty) on login, on signup without
+// handoff context, and on exchange — those callers already hold the session on the right origin.
 type TokenView struct {
-	Tokens  auth.TokenPair `json:"tokens"`
-	User    UserView       `json:"user"`
+	Tokens      auth.TokenPair `json:"tokens"`
+	User        UserView       `json:"user"`
+	HandoffCode string         `json:"handoffCode,omitempty"`
 }
 
 // UserView is the safe projection of a user (no credential material).

@@ -2,6 +2,7 @@ package table
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -239,8 +240,12 @@ func TestQR(t *testing.T) {
 	if res.Value().Token == "" || res.Value().URL == "" {
 		t.Fatal("QR must carry a token + url")
 	}
-	if got := res.Value().URL; got[:len("https://getservd.io/t/")] != "https://getservd.io/t/" {
-		t.Fatalf("QR url = %s, want <base>/t/<token>", got)
+	if got := res.Value().URL; got[:len("https://getservd.io/m/")] != "https://getservd.io/m/" {
+		t.Fatalf("QR url = %s, want <base>/m/<code>", got)
+	}
+	// the minted code carries no `t_` prefix and is the short length
+	if tok := res.Value().Token; strings.HasPrefix(tok, "t_") || len(tok) != tokenLen {
+		t.Fatalf("minted code = %q, want %d chars with no t_ prefix", tok, tokenLen)
 	}
 	// a second QR read returns the same (already-minted) token
 	res2 := svc.QR(ctx, biz, tbl.ID)

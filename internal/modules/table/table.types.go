@@ -82,7 +82,7 @@ type QRView struct {
 	TableID string `json:"tableId"`
 	Label   string `json:"label"`
 	Token   string `json:"token"`
-	URL     string `json:"url"` // <guestBase>/t/<token>
+	URL     string `json:"url"` // <guestBase>/m/<code>
 }
 
 // ScanCountView is "scans today" for a table (or the whole business).

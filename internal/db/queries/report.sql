@@ -227,3 +227,42 @@ WHERE p.business_id = sqlc.arg(business_id)
   AND (sqlc.narg(branch_id)::uuid IS NULL OR o.branch_id = sqlc.narg(branch_id))
   AND rl.created_at >= sqlc.arg(from_ts) AND rl.created_at < sqlc.arg(to_ts)
 GROUP BY rl.item_id;
+
+-- ── Report export jobs (sprint-013, note-01 #11) ──────────────────────────────────────────────
+
+-- name: CreateReportExportJob :one
+-- Enqueue a PDF export (status 'queued'); the worker picks it up off the Redis queue.
+INSERT INTO report_export_jobs (business_id, requested_by, report_kind, range_code)
+VALUES (sqlc.arg(business_id), sqlc.arg(requested_by), sqlc.arg(report_kind), sqlc.arg(range_code))
+RETURNING *;
+
+-- name: GetReportExportJob :one
+-- Tenant-scoped fetch for the poll endpoint (cross-tenant yields no row → 403 in the service).
+SELECT * FROM report_export_jobs
+WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
+
+-- name: GetReportExportJobForWorker :one
+-- Worker fetch by id alone (the queue payload is trusted; it carries the business_id for rendering).
+SELECT * FROM report_export_jobs WHERE id = sqlc.arg(id);
+
+-- name: ListReportExportJobs :many
+-- A business's recent exports, newest first (export history).
+SELECT * FROM report_export_jobs
+WHERE business_id = sqlc.arg(business_id)
+ORDER BY requested_at DESC
+LIMIT sqlc.arg(row_limit);
+
+-- name: MarkReportExportProcessing :exec
+UPDATE report_export_jobs SET status = 'processing'
+WHERE id = sqlc.arg(id) AND status = 'queued';
+
+-- name: MarkReportExportReady :exec
+UPDATE report_export_jobs
+SET status = 'ready', blob_ref = sqlc.arg(blob_ref), download_url = sqlc.arg(download_url),
+    completed_at = now()
+WHERE id = sqlc.arg(id);
+
+-- name: MarkReportExportFailed :exec
+UPDATE report_export_jobs
+SET status = 'failed', error_code = sqlc.arg(error_code), completed_at = now()
+WHERE id = sqlc.arg(id);

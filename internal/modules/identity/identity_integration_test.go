@@ -268,7 +268,7 @@ func TestStaffBranchSetAndLastSeen_RealDB(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("default branch: %v (ok=%v)", err, ok)
 	}
-	lekki, err := repo.CreateBranch(ctx, biz, "Lekki", false)
+	lekki, err := repo.CreateBranch(ctx, biz, "Lekki", nil, nil, false)
 	if err != nil {
 		t.Fatalf("create branch: %v", err)
 	}

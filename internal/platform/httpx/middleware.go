@@ -66,7 +66,11 @@ func CORS(allow []string) gin.HandlerFunc {
 			c.Header("Vary", "Origin")
 			c.Header("Access-Control-Allow-Credentials", "true")
 			c.Header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
-			c.Header("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Request-Id,Idempotency-Key")
+			// X-Servd-App is the cross-app handoff header (/auth/exchange, sprint 011/013): the target
+			// app's slug the backend audience-binds the one-time code to. The browser will not send a
+			// non-simple header on a cross-origin request unless the preflight advertises it, so the
+			// exchange would fail CORS without this entry.
+			c.Header("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Request-Id,Idempotency-Key,X-Servd-App")
 		}
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)

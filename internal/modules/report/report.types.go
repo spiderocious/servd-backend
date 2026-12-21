@@ -16,6 +16,46 @@ type Range struct {
 	To   time.Time
 }
 
+// RangeFromCode resolves a range shorthand (today|7d|30d|90d|mtd) to a window ending at `now`. Unknown
+// codes fall back to the last 30 days. Exported so the async export worker (no gin context) resolves
+// the SAME windows the request-time controller does.
+func RangeFromCode(code string, now time.Time) Range {
+	switch code {
+	case "today":
+		return Range{From: time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC), To: now}
+	case "7d":
+		return Range{From: now.AddDate(0, 0, -7), To: now}
+	case "90d":
+		return Range{From: now.AddDate(0, 0, -90), To: now}
+	case "mtd":
+		return Range{From: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC), To: now}
+	default: // "30d" and anything unrecognised
+		return Range{From: now.AddDate(0, 0, -30), To: now}
+	}
+}
+
+// RangeLabel is the human window caption for a range code, e.g. "Last 7 days · 15 Dec – 21 Dec".
+func RangeLabel(code string, rng Range) string {
+	name := map[string]string{
+		"today": "Today", "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days", "mtd": "Month to date",
+	}[code]
+	if name == "" {
+		name = "Last 30 days"
+	}
+	return name + " · " + rng.From.Format("2 Jan") + " – " + rng.To.Format("2 Jan 2006")
+}
+
+// NormalizeRangeCode maps any input to a known code (default "30d"), so a stored range_code is one of
+// the fixed set.
+func NormalizeRangeCode(code string) string {
+	switch code {
+	case "today", "7d", "30d", "90d", "mtd":
+		return code
+	default:
+		return "30d"
+	}
+}
+
 // --- wire responses ---
 
 // SummaryView rolls up orders + money for the window (RFC §4.6 Summary). Money as Money objects so

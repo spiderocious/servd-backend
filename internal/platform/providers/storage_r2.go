@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -22,6 +23,7 @@ import (
 // so we use the AWS SDK for Go v2 — the same impl, pointed at a different endpoint + credentials, also
 // talks to AWS S3, so "swap to S3 later" is a config change, not code.
 type R2Storage struct {
+	client     *s3.Client // kept for server-side PutObject (report-export PDFs)
 	presign    *s3.PresignClient
 	bucket     string
 	publicBase string        // e.g. https://cdn.getservd.io (R2 public bucket / custom domain), no trailing slash
@@ -89,6 +91,7 @@ func NewR2Storage(c R2Config, log *slog.Logger) (*R2Storage, bool) {
 		ttl = defaultR2PresignTTL
 	}
 	return &R2Storage{
+		client:     client,
 		presign:    s3.NewPresignClient(client),
 		bucket:     bucket,
 		publicBase: publicBase,
@@ -142,4 +145,38 @@ func (r *R2Storage) PresignUpload(ctx context.Context, req UploadRequest) (Uploa
 		PublicURL: r.publicBase + "/" + key,
 		ExpiresIn: int(r.expiry.Seconds()),
 	}, nil
+}
+
+// PutObject uploads server-produced bytes directly to the bucket under `ref` (used by the report-export
+// worker for rendered PDFs). Unlike PresignUpload, the bytes DO pass through the process here — that is
+// intended: the PDF is generated server-side, so there is no client to presign for.
+func (r *R2Storage) PutObject(ctx context.Context, ref, contentType string, body []byte) error {
+	in := &s3.PutObjectInput{
+		Bucket: aws.String(r.bucket),
+		Key:    aws.String(ref),
+		Body:   bytes.NewReader(body),
+	}
+	if contentType != "" {
+		in.ContentType = aws.String(contentType)
+	}
+	if _, err := r.client.PutObject(ctx, in); err != nil {
+		return fmt.Errorf("r2 put object: %w", err)
+	}
+	logging.FromContext(ctx, r.log).Info("r2 storage put", "key", ref, "contentType", contentType, "bytes", len(body))
+	return nil
+}
+
+// PresignDownload mints a short-lived GET URL for an existing object (the owner's report download link).
+func (r *R2Storage) PresignDownload(ctx context.Context, ref string, ttl time.Duration) (string, error) {
+	if ttl <= 0 {
+		ttl = r.expiry
+	}
+	signed, err := r.presign.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(r.bucket),
+		Key:    aws.String(ref),
+	}, func(o *s3.PresignOptions) { o.Expires = ttl })
+	if err != nil {
+		return "", fmt.Errorf("presign get: %w", err)
+	}
+	return signed.URL, nil
 }

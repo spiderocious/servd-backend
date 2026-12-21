@@ -65,8 +65,10 @@ type Config struct {
 	// Currency is the platform default currency a new business is created with (NGN today;
 	// multi-currency by design, RFC §3b).
 	Currency string
-	// GuestBaseURL is the public host a table QR points at: the short-link is
-	// <GuestBaseURL>/t/<token> (RFC §10h, ui-detail §4.5). Defaults to the marketing site host.
+	// GuestBaseURL is the public host a table QR points at: the printed short-link is
+	// <GuestBaseURL>/m/<code> (RFC §10h, ui-detail §4.5). Defaults to the marketing site host, which
+	// server-redirects /m/<code> to the guest app (buy.getservd.io/<code>) so link previews resolve
+	// and the on-table URL stays as short as possible. No `/t/` segment, no token prefix.
 	GuestBaseURL string
 	// AdminBootstrapEmail/Name upsert an initial super_admin operator at boot (RFC §7a.i), so the
 	// admin console is reachable on a fresh deploy. Email is env-only (never committed); empty means
