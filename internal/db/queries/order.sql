@@ -76,12 +76,12 @@ WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
 -- name: CreateOrder :one
 INSERT INTO orders (ref, business_id, branch_id, table_id, session_id, status, currency,
                     subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor,
-                    tax_lines, payment_state, payment_mode, prep_target_minutes, note)
+                    tax_lines, payment_state, payment_mode, prep_target_minutes, note, guest_name)
 VALUES (sqlc.arg(ref), sqlc.arg(business_id), sqlc.arg(branch_id), sqlc.narg(table_id), sqlc.narg(session_id),
         sqlc.arg(status), sqlc.arg(currency), sqlc.arg(subtotal_minor), sqlc.arg(discount_minor),
         sqlc.arg(service_charge_minor), sqlc.arg(tax_total_minor), sqlc.arg(total_minor),
         sqlc.arg(tax_lines)::jsonb, sqlc.arg(payment_state), sqlc.arg(payment_mode),
-        sqlc.arg(prep_target_minutes), sqlc.narg(note))
+        sqlc.arg(prep_target_minutes), sqlc.narg(note), sqlc.narg(guest_name))
 RETURNING *;
 
 -- name: CreateOrderLine :one

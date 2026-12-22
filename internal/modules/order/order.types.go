@@ -52,6 +52,9 @@ const (
 type PlaceOrderReq struct {
 	Lines []PlaceLineReq `json:"lines"`
 	Note  *string        `json:"note"`
+	// GuestName is the name the guest gave when the table asks for one (tables.require_guest_name).
+	// Optional; trimmed/validated in placeInScope. Staff-placed orders never carry one.
+	GuestName *string `json:"guestName"`
 }
 
 // StaffPlaceOrderReq is the body a waiter sends to place an order on behalf of a table ("add to
@@ -123,6 +126,7 @@ type OrderView struct {
 	TaxLines       []tax.TaxLine   `json:"taxLines"`
 	PrepTargetMins int32           `json:"prepTargetMinutes"`
 	Note           *string         `json:"note"`
+	GuestName      *string         `json:"guestName"`
 	Lines          []OrderLineView `json:"lines"`
 	PlacedAt       string          `json:"placedAt"`
 	StartedAt      *string         `json:"startedAt"`
@@ -155,6 +159,7 @@ type ArchiveOrderView struct {
 	PaymentState string      `json:"paymentState"`
 	Total        money.Money `json:"total"`
 	PlacedAt     string      `json:"placedAt"`
+	GuestName    *string     `json:"guestName"`
 }
 
 // ArchiveView is one page of the owner sales archive. NextCursor is an opaque token to pass back as
@@ -215,6 +220,7 @@ type TicketView struct {
 	Status    string           `json:"status"`
 	Late      bool             `json:"late"`
 	Note      *string          `json:"note"`
+	GuestName *string          `json:"guestName"` // who ordered, when the table asks guests for a name
 	Lines     []TicketLineView `json:"lines"`
 	PlacedAt  string           `json:"placedAt"`
 	TargetAt  string           `json:"targetAt"` // placedAt + prepTargetMinutes, server-computed
@@ -295,6 +301,7 @@ func toOrderView(o db.Order, lines []db.OrderLine) OrderView {
 		TaxLines:       decodeTaxLines(o.TaxLines),
 		PrepTargetMins: o.PrepTargetMinutes,
 		Note:           o.Note,
+		GuestName:      o.GuestName,
 		Lines:          make([]OrderLineView, 0, len(lines)),
 		PlacedAt:       iso(o.PlacedAt),
 		StartedAt:      isoPtr(o.StartedAt),
@@ -321,7 +328,7 @@ func toArchiveOrderView(o db.Order) ArchiveOrderView {
 		ID: o.ID.String(), Ref: o.Ref, BranchID: o.BranchID.String(),
 		Status: o.Status, PaymentState: o.PaymentState,
 		Total:    money.New(o.TotalMinor, money.Currency(o.Currency)),
-		PlacedAt: iso(o.PlacedAt),
+		PlacedAt: iso(o.PlacedAt), GuestName: o.GuestName,
 	}
 	if o.TableID.Valid {
 		s := uuid.UUID(o.TableID.Bytes).String()
@@ -375,6 +382,7 @@ func toTicketView(t db.Ticket, o db.Order, lines []db.OrderLine, states map[uuid
 		Status:    t.Status,
 		Late:      t.Status != TicketReady && time.Now().After(target),
 		Note:      t.Note,
+		GuestName: o.GuestName,
 		Lines:     make([]TicketLineView, 0, len(lines)),
 		PlacedAt:  iso(o.PlacedAt),
 		TargetAt:  iso(target),

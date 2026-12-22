@@ -332,6 +332,7 @@ type Order struct {
 	VoidedAt           *time.Time
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	GuestName          *string
 }
 
 type OrderLine struct {

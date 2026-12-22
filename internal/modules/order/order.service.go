@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"log/slog"
 
@@ -253,6 +254,11 @@ func (s *service) placeInScope(ctx context.Context, scope GuestScope, req PlaceO
 		return failFields[OrderView](CodeValidation, map[string]string{"note": "must not contain control characters"})
 	}
 
+	guestName, nameOK := cleanGuestName(req.GuestName)
+	if !nameOK {
+		return failFields[OrderView](CodeValidation, map[string]string{"guestName": "must be 1-40 characters with no control characters"})
+	}
+
 	// AD2-F1 — a suspended (or deleted) business may not take new orders. This runs before any pricing
 	// or DB write so a suspended tenant is stopped at the door, on BOTH the guest path (PlaceOrder) and
 	// the staff path (PlaceStaffOrder), which share this pipeline. The guest path is unauthenticated, so
@@ -324,6 +330,7 @@ func (s *service) placeInScope(ctx context.Context, scope GuestScope, req PlaceO
 			PaymentMode:        ModePayAfter,
 			PrepTargetMinutes:  prepTarget,
 			Note:               req.Note,
+			GuestName:          guestName,
 		})
 		if err != nil {
 			return err
@@ -1209,4 +1216,23 @@ func hasControlChars(note *string) bool {
 		}
 	}
 	return false
+}
+
+// maxGuestName mirrors the guest app's cap (cleanGuestName there) so the two never disagree.
+const maxGuestName = 40
+
+// cleanGuestName trims and collapses whitespace in the optional guest name. A nil or blank name is
+// fine (nil, true); a name over maxGuestName runes or with control characters is rejected.
+func cleanGuestName(in *string) (*string, bool) {
+	if in == nil {
+		return nil, true
+	}
+	name := strings.Join(strings.Fields(*in), " ")
+	if name == "" {
+		return nil, true
+	}
+	if utf8.RuneCountInString(name) > maxGuestName || hasControlChars(&name) {
+		return nil, false
+	}
+	return &name, true
 }

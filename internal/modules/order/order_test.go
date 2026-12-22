@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,7 +76,7 @@ func (f *fakeRepo) CreateOrder(ctx context.Context, p db.CreateOrderParams) (db.
 		SubtotalMinor: p.SubtotalMinor, DiscountMinor: p.DiscountMinor, ServiceChargeMinor: p.ServiceChargeMinor,
 		TaxTotalMinor: p.TaxTotalMinor, TotalMinor: p.TotalMinor, TaxLines: p.TaxLines,
 		PaymentState: p.PaymentState, PaymentMode: p.PaymentMode, PrepTargetMinutes: p.PrepTargetMinutes,
-		Note: p.Note, PlacedAt: time.Now().UTC(),
+		Note: p.Note, GuestName: p.GuestName, PlacedAt: time.Now().UTC(),
 	}
 	f.orders[o.ID] = o
 	f.byRef[o.Ref] = o.ID
@@ -493,8 +494,8 @@ var errStatusProbe = errors.New("status probe failed")
 
 // fakeTables is a scripted TableResolver: tableID → branch, within the business it was built for.
 type fakeTables struct {
-	biz    uuid.UUID
-	byID   map[uuid.UUID]uuid.UUID // tableID → branchID
+	biz  uuid.UUID
+	byID map[uuid.UUID]uuid.UUID // tableID → branchID
 }
 
 func (f fakeTables) ResolveTable(_ context.Context, businessID, tableID uuid.UUID) (uuid.UUID, bool) {
@@ -679,6 +680,51 @@ func TestPlaceOrder_HappyPath_PricesTaxesSnapshotsAndEmits(t *testing.T) {
 	}
 }
 
+func TestPlaceOrder_GuestName_IsCleanedStoredAndShownToStaff(t *testing.T) {
+	svc, repo, _, itemID := build(t)
+	name := "  Ada   Obi "
+	res := svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{
+		Lines:     []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}},
+		GuestName: &name,
+	})
+	if !res.IsOk() {
+		t.Fatalf("expected ok, got %s", res.Failure().Code.Identity)
+	}
+	if g := res.Value().GuestName; g == nil || *g != "Ada Obi" {
+		t.Fatalf("order view guestName = %v, want %q", g, "Ada Obi")
+	}
+	// the kitchen ticket carries it too (it is built from the stored order).
+	for _, o := range repo.orders {
+		if o.GuestName == nil || *o.GuestName != "Ada Obi" {
+			t.Fatalf("stored guest_name = %v", o.GuestName)
+		}
+		tv := toTicketView(db.Ticket{ID: uuid.New(), OrderID: o.ID}, o, nil, nil)
+		if tv.GuestName == nil || *tv.GuestName != "Ada Obi" {
+			t.Fatalf("ticket guestName = %v", tv.GuestName)
+		}
+	}
+}
+
+func TestPlaceOrder_GuestName_BlankIsNil_BadIsRejected(t *testing.T) {
+	svc, repo, _, itemID := build(t)
+	lines := []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}
+	blank := "   "
+	if res := svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{Lines: lines, GuestName: &blank}); !res.IsOk() || res.Value().GuestName != nil {
+		t.Fatalf("blank name should place with no name")
+	}
+	for _, bad := range []string{strings.Repeat("a", 41), "Ada\x00", "Ada\u0007"} {
+		bad := bad
+		before := len(repo.orders)
+		res := svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{Lines: lines, GuestName: &bad})
+		if res.IsOk() || res.Failure().Code.Identity != CodeValidation.Identity {
+			t.Fatalf("name %q should be rejected as validation", bad)
+		}
+		if len(repo.orders) != before {
+			t.Fatalf("a rejected name must not create an order")
+		}
+	}
+}
+
 func TestPlaceOrder_FreezesTaxLinesVerbatim(t *testing.T) {
 	svc, repo, _, itemID := build(t)
 	res := svc.PlaceOrder(context.Background(), "QR", PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: itemID.String(), Qty: 1}}})
@@ -750,7 +796,7 @@ func seedOrder(repo *fakeRepo, ref string, biz, branch, table uuid.UUID) uuid.UU
 	id := uuid.New()
 	repo.orders[id] = db.Order{
 		ID: id, Ref: ref, BusinessID: biz, BranchID: branch,
-		TableID: pgtype.UUID{Bytes: table, Valid: true},
+		TableID:    pgtype.UUID{Bytes: table, Valid: true},
 		TotalMinor: 322500, Currency: "NGN", PaymentState: "unpaid",
 	}
 	repo.byRef[ref] = id
