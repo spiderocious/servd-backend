@@ -110,12 +110,9 @@ func (s *service) GuestMenuByToken(ctx context.Context, token string) httpx.Serv
 		}
 	}
 
-	group, ok, err := s.pickLiveGroup(ctx, scope)
+	groups, anyLive, err := s.visibleGroups(ctx, scope)
 	if err != nil {
-		return persist[GuestMenuView]("pick live group", err)
-	}
-	if !ok {
-		return fail[GuestMenuView](CodeNoLiveMenu)
+		return persist[GuestMenuView]("visible groups", err)
 	}
 
 	// availability overlay for this branch scope
@@ -125,12 +122,11 @@ func (s *service) GuestMenuByToken(ctx context.Context, token string) httpx.Serv
 	}
 
 	view := GuestMenuView{
-		Business:  GuestBusiness{ID: scope.BusinessID.String(), Name: bizName},
-		MenuGroup: GuestGroup{ID: group.ID.String(), Name: group.Name, Color: group.Color},
-		Currency:  string(cur),
-		Settings:  settings,
-
+		Business:         GuestBusiness{ID: scope.BusinessID.String(), Name: bizName},
+		Currency:         string(cur),
+		Settings:         settings,
 		RequireGuestName: scope.RequireGuestName,
+		Menus:            []GuestMenuEntry{},
 	}
 	view.Business.Location = scope.BranchLocation
 	view.Business.Address = scope.BranchAddress
@@ -138,11 +134,29 @@ func (s *service) GuestMenuByToken(ctx context.Context, token string) httpx.Serv
 	if scope.TableLabel != "" {
 		view.Table = &GuestTable{Label: scope.TableLabel}
 	}
-	cats, err := s.guestCategories(ctx, group, cur, overlay, settings)
-	if err != nil {
-		return persist[GuestMenuView]("guest categories", err)
+	for _, g := range groups {
+		cats, err := s.guestCategories(ctx, g, cur, overlay, settings)
+		if err != nil {
+			return persist[GuestMenuView]("guest categories", err)
+		}
+		if len(cats) == 0 {
+			continue // a menu with no visible dishes is not worth a tab
+		}
+		view.Menus = append(view.Menus, GuestMenuEntry{
+			MenuGroup:  GuestGroup{ID: g.ID.String(), Name: g.Name, Color: g.Color},
+			Schedule:   g.Schedule,
+			Categories: cats,
+		})
 	}
-	view.Categories = cats
+	if len(view.Menus) == 0 {
+		if anyLive {
+			return fail[GuestMenuView](CodeMenuClosed) // live menus exist, none is being served right now
+		}
+		return fail[GuestMenuView](CodeNoLiveMenu)
+	}
+	// Legacy single-menu fields mirror the first menu so older clients keep rendering.
+	view.MenuGroup = view.Menus[0].MenuGroup
+	view.Categories = view.Menus[0].Categories
 	return httpx.Ok(view, CodeGuestMenu)
 }
 
@@ -213,33 +227,36 @@ func (s *service) guestCategories(ctx context.Context, group MenuGroupRow, cur m
 	return out, nil
 }
 
-// pickLiveGroup chooses the guest's active menu group: if the table has assigned groups, the first
-// live one among them; otherwise the first live group for the branch (lowest z_order).
-func (s *service) pickLiveGroup(ctx context.Context, scope GuestScope) (MenuGroupRow, bool, error) {
-	live, err := s.repo.LiveGroupsForBranch(ctx, scope.BusinessID, &scope.BranchID)
+// visibleGroups returns every menu a guest at this table may see RIGHT NOW, in display order: live, inside
+// its schedule (evaluated in the restaurant's time zone), and — when the table has menus assigned —
+// restricted to those; a table with no assignment sees all of the branch's. `anyLive` reports whether any
+// live menu existed before schedule/assignment filtering, so the caller can tell "closed right now" apart
+// from "nothing published".
+func (s *service) visibleGroups(ctx context.Context, scope GuestScope) (groups []MenuGroupRow, anyLive bool, err error) {
+	live, err := s.repo.LiveGroupsForBranch(ctx, scope.BusinessID, &scope.BranchID) // z_order-ordered
 	if err != nil {
-		return MenuGroupRow{}, false, err
-	}
-	if len(live) == 0 {
-		return MenuGroupRow{}, false, nil
+		return nil, false, err
 	}
 	assigned, err := s.repo.GroupIDsForTable(ctx, scope.TableID)
 	if err != nil {
-		return MenuGroupRow{}, false, err
+		return nil, false, err
 	}
-	if len(assigned) > 0 {
-		assignedSet := map[uuid.UUID]bool{}
-		for _, id := range assigned {
-			assignedSet[id] = true
-		}
-		for _, g := range live { // live is z_order-ordered
-			if assignedSet[g.ID] {
-				return g, true, nil
-			}
-		}
+	assignedSet := map[uuid.UUID]bool{}
+	for _, id := range assigned {
+		assignedSet[id] = true
 	}
-	// no table assignment (or none of them live) → first live group
-	return live[0], true, nil
+	now := s.clock().In(s.bizLocation(ctx, scope.BusinessID))
+	for _, g := range live {
+		if len(assignedSet) > 0 && !assignedSet[g.ID] {
+			continue
+		}
+		anyLive = true
+		if !shownAt(g.Schedule, now) {
+			continue
+		}
+		groups = append(groups, g)
+	}
+	return groups, anyLive, nil
 }
 
 // overlay builds a lookup of the current availability state per target.

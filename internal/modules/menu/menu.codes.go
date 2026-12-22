@@ -48,6 +48,9 @@ var (
 	CodeNoLiveMenu       = codes.New("SV-MENU-ERR-0004", "menu.no_live_menu", codes.SevNotFound, http.StatusNotFound)
 	CodeBadToken         = codes.New("SV-MENU-ERR-0005", "menu.bad_token", codes.SevForbidden, http.StatusForbidden)
 	CodePersist          = codes.New("SV-MENU-ERR-0006", "menu.persist", codes.SevServerFault, http.StatusInternalServerError)
+	// CodeMenuClosed: the table's menus are live but none is being served at this moment (outside every
+	// schedule window) — distinct from "nothing is published" (0004) so the guest is told to try later.
+	CodeMenuClosed = codes.New("SV-MENU-ERR-0008", "menu.closed", codes.SevNotFound, http.StatusNotFound)
 	CodeCategoryNotFound = codes.New("SV-MENU-ERR-0007", "menu.category_not_found", codes.SevNotFound, http.StatusNotFound) // #23 update a missing/foreign category
 )
 
@@ -79,6 +82,7 @@ func init() {
 		"menu.group_not_found":    "We couldn't find that menu.",
 		"menu.item_not_found":     "We couldn't find that item.",
 		"menu.no_live_menu":       "No menu is available right now.",
+		"menu.closed":            "The menu isn't being served right now.",
 		"menu.bad_token":          "This table's menu link isn't active.",
 		"menu.persist":            "Something went wrong. Please try again.",
 	} {
@@ -93,7 +97,7 @@ func requiredMessageKeys() []string {
 		"menu.categories", "menu.items", "menu.item_saved", "menu.item_updated", "menu.item_removed",
 		"menu.kitchen_board", "menu.kitchen_items", "menu.variation_sets", "menu.side_sets",
 		"menu.availability_set", "menu.addon_saved", "menu.group_detail", "menu.preview_link", "menu.guest_preview",
-		"menu.validation", "menu.group_not_found", "menu.item_not_found", "menu.no_live_menu",
+		"menu.validation", "menu.group_not_found", "menu.item_not_found", "menu.no_live_menu", "menu.closed",
 		"menu.bad_token", "menu.persist",
 	}
 }

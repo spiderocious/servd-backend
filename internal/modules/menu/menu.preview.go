@@ -108,7 +108,7 @@ func (s *service) GuestPreview(ctx context.Context, token string) httpx.ServiceR
 	cur := s.currency
 	bizName := ""
 	settings := GuestSettings{ShowPrepTimes: true, ShowSoldOut: true, TipsEnabled: true, DefaultTipPercent: 10}
-	loc := time.FixedZone("WAT", 3600) // Africa/Lagos (UTC+1, no DST) unless the business says otherwise
+	loc := s.bizLocation(ctx, biz)
 	if s.biz != nil {
 		if n, c, ok := s.biz.NameAndCurrency(ctx, biz); ok {
 			bizName = n
@@ -118,15 +118,6 @@ func (s *service) GuestPreview(ctx context.Context, token string) httpx.ServiceR
 		}
 		if sp, ss, te, tip, taxInc, ok := s.biz.GuestPrefs(ctx, biz); ok {
 			settings = GuestSettings{ShowPrepTimes: sp, ShowSoldOut: ss, TipsEnabled: te, DefaultTipPercent: tip, ShowPricesWithTaxIncluded: taxInc}
-		}
-		if tzp, ok := s.biz.(interface {
-			Timezone(ctx context.Context, businessID uuid.UUID) (string, bool)
-		}); ok {
-			if name, ok := tzp.Timezone(ctx, biz); ok {
-				if l, err := time.LoadLocation(name); err == nil {
-					loc = l
-				}
-			}
 		}
 	}
 
@@ -193,6 +184,25 @@ func branchPtr(p pgtype.UUID) *uuid.UUID {
 	}
 	id := uuid.UUID(p.Bytes)
 	return &id
+}
+
+// bizLocation is the restaurant's local time zone (schedules are evaluated in it). It defaults to
+// Africa/Lagos (UTC+1, no DST) when the business has none or the seam can't supply one.
+func (s *service) bizLocation(ctx context.Context, biz uuid.UUID) *time.Location {
+	loc := time.FixedZone("WAT", 3600)
+	if s.biz == nil {
+		return loc
+	}
+	if tzp, ok := s.biz.(interface {
+		Timezone(ctx context.Context, businessID uuid.UUID) (string, bool)
+	}); ok {
+		if name, ok := tzp.Timezone(ctx, biz); ok {
+			if l, err := time.LoadLocation(name); err == nil {
+				return l
+			}
+		}
+	}
+	return loc
 }
 
 // clock is the service's time source (overridable in tests).

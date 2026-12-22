@@ -35,6 +35,18 @@ type GuestMenuView struct {
 	RequireGuestName bool `json:"requireGuestName"`
 	// Table is the scanned table (label for the header chip). Nil only on previews (no table).
 	Table *GuestTable `json:"table,omitempty"`
+	// Menus is EVERY menu the guest may see at this table right now: live, assigned to the table (or, with
+	// no assignment, the branch's), and inside its schedule. The legacy MenuGroup/Categories above mirror
+	// Menus[0] so older clients keep working; new clients render all of Menus (tabs).
+	Menus []GuestMenuEntry `json:"menus"`
+}
+
+// GuestMenuEntry is one menu in GuestMenuView.Menus.
+type GuestMenuEntry struct {
+	MenuGroup GuestGroup `json:"menuGroup"`
+	// Schedule is the raw schedule JSON ("[]" = always) so the client can say when it's served.
+	Schedule   string          `json:"schedule"`
+	Categories []GuestCategory `json:"categories"`
 }
 
 // GuestSettings are the owner preferences (#30) the guest storefront + checkout must read instead of
