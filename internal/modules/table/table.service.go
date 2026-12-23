@@ -237,7 +237,7 @@ func (s *service) Update(ctx context.Context, businessID, id uuid.UUID, req Upda
 		}
 		slug, setSlug = sl, true
 	}
-	var styleJSON []byte
+	var styleJSON *string
 	if req.QRStyle != nil {
 		st, fields := validateQRStyle(*req.QRStyle)
 		if fields != nil {
@@ -247,7 +247,8 @@ func (s *service) Update(ctx context.Context, businessID, id uuid.UUID, req Upda
 		if err != nil {
 			return persist[TableView]("encode qr style", err)
 		}
-		styleJSON = b
+		js := string(b) // text, not []byte: QueryExecModeExec sends []byte as bytea, which jsonb rejects
+		styleJSON = &js
 	}
 	t, err := s.repo.Update(ctx, db.UpdateTableParams{
 		Label: label, Seats: seats, AreaID: optUUID(areaID), Tag: tag, Note: note, ID: id, BusinessID: businessID,

@@ -78,7 +78,7 @@ func (f *fakeRepo) Update(ctx context.Context, p db.UpdateTableParams) (db.Table
 		t.Slug = p.Slug
 	}
 	if p.QrStyle != nil {
-		t.QrStyle = string(p.QrStyle)
+		t.QrStyle = *p.QrStyle
 	}
 	if p.RequireGuestName != nil {
 		t.RequireGuestName = *p.RequireGuestName

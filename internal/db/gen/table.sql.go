@@ -365,7 +365,7 @@ SET label = $1, seats = $2, area_id = $3,
     -- slug / qr_style / require_guest_name: a NULL arg leaves the column unchanged (set_* flags let the
     -- caller also CLEAR the slug, which a bare COALESCE can't express).
     slug = CASE WHEN $6::boolean THEN $7 ELSE slug END,
-    qr_style = COALESCE($8::jsonb, qr_style),
+    qr_style = COALESCE($8::text::jsonb, qr_style),
     require_guest_name = COALESCE($9::boolean, require_guest_name),
     updated_at = now()
 WHERE id = $10 AND business_id = $11
@@ -380,7 +380,7 @@ type UpdateTableParams struct {
 	Note             *string
 	SetSlug          bool
 	Slug             *string
-	QrStyle          []byte
+	QrStyle          *string
 	RequireGuestName *bool
 	ID               uuid.UUID
 	BusinessID       uuid.UUID

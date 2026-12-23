@@ -11,7 +11,7 @@ SET label = sqlc.arg(label), seats = sqlc.arg(seats), area_id = sqlc.narg(area_i
     -- slug / qr_style / require_guest_name: a NULL arg leaves the column unchanged (set_* flags let the
     -- caller also CLEAR the slug, which a bare COALESCE can't express).
     slug = CASE WHEN sqlc.arg(set_slug)::boolean THEN sqlc.narg(slug) ELSE slug END,
-    qr_style = COALESCE(sqlc.narg(qr_style)::jsonb, qr_style),
+    qr_style = COALESCE(sqlc.narg(qr_style)::text::jsonb, qr_style),
     require_guest_name = COALESCE(sqlc.narg(require_guest_name)::boolean, require_guest_name),
     updated_at = now()
 WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
