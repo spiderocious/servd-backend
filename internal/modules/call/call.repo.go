@@ -73,8 +73,13 @@ func (r *pgRepo) LastGuestCallForTable(ctx context.Context, tableID uuid.UUID) (
 	return c, err == nil, err
 }
 
-func (r *pgRepo) ListCallsForBranch(ctx context.Context, branchID uuid.UUID, status *string, limit int32) ([]db.Call, error) {
-	return r.q.ListCallsForBranch(ctx, db.ListCallsForBranchParams{BranchID: branchID, Status: status, Lim: limit})
+func (r *pgRepo) ListCallsForBranch(ctx context.Context, branchID uuid.UUID, status *string, viewer *uuid.UUID, limit int32) ([]db.Call, error) {
+	return r.q.ListCallsForBranch(ctx, db.ListCallsForBranchParams{BranchID: branchID, Status: status, Viewer: optUUID(viewer), Lim: limit})
+}
+
+func (r *pgRepo) CountShiftStaffNotPassed(ctx context.Context, businessID, branchID, callID uuid.UUID) (int, error) {
+	n, err := r.q.CountShiftStaffNotPassed(ctx, db.CountShiftStaffNotPassedParams{BusinessID: businessID, BranchID: branchID, CallID: callID})
+	return int(n), err
 }
 
 // AcceptCall returns ok=false when 0 rows changed (someone else already took it).

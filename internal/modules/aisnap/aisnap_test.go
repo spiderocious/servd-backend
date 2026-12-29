@@ -49,15 +49,23 @@ func (f *fakeRepo) EnsureIndexes(ctx context.Context) error    { return nil }
 // error — the service under test never sees a raw/invalid payload (AIService owns validation+retry),
 // so the fake returns already-validated dishes or a terminal error (e.g. *ai.ErrExhausted).
 type fakeAI struct {
-	dishes []ai.Dish
-	err    error
-	calls  int
+	dishes  []ai.Dish
+	second  []ai.Dish // when set, the 2nd+ call (the verification read) returns these instead
+	notMenu bool
+	err     error
+	calls   int
 }
 
 func (f *fakeAI) ExtractMenu(ctx context.Context, req providers.MenuExtractRequest) (ai.MenuExtraction, error) {
 	f.calls++
 	if f.err != nil {
 		return ai.MenuExtraction{}, f.err
+	}
+	if f.notMenu {
+		return ai.MenuExtraction{NotMenu: true, NotMenuReason: "a plate of food"}, nil
+	}
+	if f.calls > 1 && f.second != nil {
+		return ai.MenuExtraction{Dishes: f.second, Model: "fake"}, nil
 	}
 	return ai.MenuExtraction{Dishes: f.dishes, Model: "fake"}, nil
 }
@@ -101,7 +109,7 @@ type fakePublisher struct {
 	items      []string
 }
 
-func (p *fakePublisher) EnsureGroup(ctx context.Context, businessID uuid.UUID, branchID, groupID *uuid.UUID) (uuid.UUID, error) {
+func (p *fakePublisher) EnsureGroup(ctx context.Context, businessID uuid.UUID, branchID, groupID *uuid.UUID, _ string) (uuid.UUID, error) {
 	p.groups++
 	if groupID != nil {
 		return *groupID, nil
@@ -149,7 +157,7 @@ func newKit(o kitOpt) kit {
 	out := &fakeOutbox{}
 	fai := &fakeAI{dishes: twoDishes(), err: o.aiErr}
 	q := &fakeQueue{err: o.queueErr}
-	svc := NewService(repo, fai, q, fakeGate{on: o.entitled}, pub, out, "NGN", testLog)
+	svc := NewService(repo, fai, q, fakeGate{on: o.entitled}, pub, out, "NGN", testLog).WithVerifyPrices(false)
 	return kit{repo: repo, ai: fai, queue: q, pub: pub, out: out, svc: svc}
 }
 
@@ -416,4 +424,50 @@ func TestCodesDistinct(t *testing.T) {
 		}
 		seen[c.Identity] = true
 	}
+}
+
+// A photo that is not a menu fails the job with the specific CodeNotAMenu trail — never invented dishes.
+func TestRunExtraction_NotAMenuFailsJob(t *testing.T) {
+	k := newKit(kitOpt{entitled: true})
+	k.ai.notMenu = true
+	id := k.createAndRun(t, uuid.New())
+	job := k.repo.jobs[id]
+	if job.Status != StatusFailed || len(job.Extracted) != 0 {
+		t.Fatalf("status=%s extracted=%d, want failed/0", job.Status, len(job.Extracted))
+	}
+}
+
+// Sections become real categories, and a dish whose price differs between the two reads is flagged.
+func TestExtract_SectionsAndPriceVerification(t *testing.T) {
+	k := newKit(kitOpt{entitled: true})
+	k.svc.WithVerifyPrices(true)
+	k.ai.dishes = []ai.Dish{
+		{Name: "Catfish", PriceMinor: 650000, Confidence: 0.9, Category: "Mains"},
+		{Name: "Chapman", PriceMinor: 200000, Confidence: 0.9, Category: "Drinks"},
+	}
+	k.ai.second = []ai.Dish{
+		{Name: "catfish", PriceMinor: 850000, Confidence: 0.9, Category: "Mains"},
+		{Name: "Chapman", PriceMinor: 200000, Confidence: 0.9, Category: "Drinks"},
+	}
+	id := k.createAndRun(t, uuid.New())
+	job := k.repo.jobs[id]
+	if len(job.Extracted) != 2 || job.Extracted[0].Name != "Mains" || job.Extracted[1].Name != "Drinks" {
+		t.Fatalf("categories = %+v", job.Extracted)
+	}
+	cat := job.Extracted[0].Dishes[0]
+	if !hasFlag(cat.Flags, "price_unverified") || cat.Confidence > 0.4 {
+		t.Fatalf("mismatched price not flagged: %+v", cat)
+	}
+	if hasFlag(job.Extracted[1].Dishes[0].Flags, "price_unverified") {
+		t.Fatalf("agreeing price wrongly flagged")
+	}
+}
+
+func hasFlag(fs []string, f string) bool {
+	for _, x := range fs {
+		if x == f {
+			return true
+		}
+	}
+	return false
 }

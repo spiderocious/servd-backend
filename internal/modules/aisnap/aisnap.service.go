@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"servd/backend/internal/platform/ai"
@@ -31,6 +32,7 @@ type ExtractionJob struct {
 const lowConfidence = 0.80
 
 type service struct {
+	verify    bool // second-pass price verification (default on; see WithVerifyPrices)
 	repo      Repository
 	ai        AIExtractor
 	queue     Enqueuer
@@ -47,8 +49,13 @@ func NewService(repo Repository, aiSvc AIExtractor, q Enqueuer, gate FeatureGate
 	if currency == "" {
 		cur = money.NGN
 	}
-	return &service{repo: repo, ai: aiSvc, queue: q, gate: gate, publisher: publisher, outbox: outbox, currency: cur, log: log, now: time.Now}
+	return &service{verify: true, repo: repo, ai: aiSvc, queue: q, gate: gate, publisher: publisher, outbox: outbox, currency: cur, log: log, now: time.Now}
 }
+
+// WithVerifyPrices turns the second-pass price verification on/off (on by default). Each image is read
+// twice independently; a dish whose price differs between the two reads is flagged `price_unverified`
+// so the owner checks it instead of silently trusting a guessed price. Off halves the AI cost.
+func (s *service) WithVerifyPrices(on bool) *service { s.verify = on; return s }
 
 func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
 func persist[T any](what string, err error) httpx.ServiceResult[T] {
@@ -84,7 +91,7 @@ func (s *service) CreateJob(ctx context.Context, businessID uuid.UUID, req Creat
 	}
 	now := s.now().UTC()
 	job := jobDoc{
-		ID: uuid.NewString(), BusinessID: businessID.String(), BranchID: req.BranchID, MenuGroupID: req.MenuGroupID,
+		ID: uuid.NewString(), BusinessID: businessID.String(), BranchID: req.BranchID, MenuGroupID: req.MenuGroupID, MenuName: strings.TrimSpace(req.MenuName),
 		Status: StatusExtracting, SourceImageRefs: req.ImageRefs, Extracted: []extractedCat{},
 		PublishedItemIDs: []string{}, CreatedAt: now, UpdatedAt: now,
 	}
@@ -128,7 +135,9 @@ func (s *service) RunExtraction(ctx context.Context, j ExtractionJob) error {
 		// so the code trail is precise; both land the job in `failed` with the detail as failureReason.
 		code := CodeExtractFailed
 		var exhausted *ai.ErrExhausted
-		if errors.As(extractErr, &exhausted) {
+		if errors.Is(extractErr, errNotAMenu) {
+			code = CodeNotAMenu
+		} else if errors.As(extractErr, &exhausted) {
 			code = CodeExtractExhausted
 		}
 		s.failJob(ctx, job, code, "extract: "+extractErr.Error())
@@ -148,32 +157,82 @@ func (s *service) RunExtraction(ctx context.Context, j ExtractionJob) error {
 	return nil
 }
 
-// extract runs AIService over each image and folds the validated dishes into a single "Scanned menu"
-// category. AIService has already hard-validated + retried; a returned error is terminal (exhausted),
-// and the dishes it returns are trustworthy. A real provider that sections the menu surfaces each
-// dish's Category; when set we carry it through as the category name instead of the generic bucket.
-// Low-confidence / no-price dishes get a review flag (unchanged behaviour).
+// errNotAMenu is returned by extract when every image was judged not to be a menu.
+var errNotAMenu = errors.New("not a menu")
+
+// normName lowercases + collapses whitespace so the two reads of a dish can be matched by name.
+func normName(n string) string { return strings.Join(strings.Fields(strings.ToLower(n)), " ") }
+
+// extract runs AIService over each image and groups the validated dishes into the menu's REAL sections
+// (the model's per-dish category; "Menu" when the photo has no sections). AIService has already
+// hard-validated + retried; a returned error is terminal. Images judged "not a menu" are skipped, and if
+// every image is one the job fails with errNotAMenu (a specific, honest result — never invented dishes).
+// With price verification on, each image is read a second time and any dish whose price differs between
+// the two reads is flagged `price_unverified` (and its confidence capped) — silent wrong prices were the
+// worst failure on blurry/dark photos. Low-confidence / no-price dishes keep their review flags.
 func (s *service) extract(ctx context.Context, imageRefs []string, currency, hint string) ([]extractedCat, error) {
-	cat := extractedCat{Name: "Scanned menu", Dishes: []extractedDish{}}
+	var order []string
+	byName := map[string]*extractedCat{}
+	notMenu := 0
+
 	for _, ref := range imageRefs {
-		res, err := s.ai.ExtractMenu(ctx, providers.MenuExtractRequest{ImageURL: ref, Currency: currency, Hint: hint})
+		req := providers.MenuExtractRequest{ImageURL: ref, Currency: currency, Hint: hint}
+		res, err := s.ai.ExtractMenu(ctx, req)
 		if err != nil {
 			return nil, err
 		}
+		if res.NotMenu {
+			notMenu++
+			continue
+		}
+
+		// second, independent read — best effort (its failure never fails the job).
+		second := map[string]int64{}
+		if s.verify {
+			if r2, err2 := s.ai.ExtractMenu(ctx, req); err2 == nil && !r2.NotMenu {
+				for _, d := range r2.Dishes {
+					second[normName(d.Name)] = d.PriceMinor
+				}
+			}
+		}
+
 		for _, d := range res.Dishes {
-			flags := []string{}
-			if d.Confidence < lowConfidence {
+			flags := append([]string{}, d.Flags...)
+			conf := d.Confidence
+			if conf < lowConfidence {
 				flags = append(flags, "low_confidence")
 			}
 			if d.PriceMinor <= 0 {
 				flags = append(flags, "no_price")
 			}
-			cat.Dishes = append(cat.Dishes, extractedDish{
-				Name: d.Name, PriceMinor: d.PriceMinor, Confidence: d.Confidence, Flags: flags,
-			})
+			if p2, ok := second[normName(d.Name)]; ok && s.verify && p2 != d.PriceMinor {
+				flags = append(flags, "price_unverified")
+				if conf > 0.4 {
+					conf = 0.4
+				}
+			}
+			name := d.Category
+			if name == "" {
+				name = "Menu"
+			}
+			key := strings.ToLower(name)
+			c, ok := byName[key]
+			if !ok {
+				c = &extractedCat{Name: name, Dishes: []extractedDish{}}
+				byName[key] = c
+				order = append(order, key)
+			}
+			c.Dishes = append(c.Dishes, extractedDish{Name: d.Name, PriceMinor: d.PriceMinor, Confidence: conf, Flags: flags})
 		}
 	}
-	return []extractedCat{cat}, nil
+	if notMenu == len(imageRefs) {
+		return nil, errNotAMenu
+	}
+	cats := make([]extractedCat, 0, len(order))
+	for _, k := range order {
+		cats = append(cats, *byName[k])
+	}
+	return cats, nil
 }
 
 // failJob flips a job to `failed`, records the reason, emits the failed event, and returns the given
@@ -261,14 +320,13 @@ func (s *service) Publish(ctx context.Context, businessID uuid.UUID, id string, 
 		}
 	}
 
-	groupID, err := s.publisher.EnsureGroup(ctx, businessID, branchID, targetGroup)
+	groupID, err := s.publisher.EnsureGroup(ctx, businessID, branchID, targetGroup, job.MenuName)
 	if err != nil {
 		return httpx.Err[JobView](httpx.NewFailure(CodePublishFailed).WithDiagnostic("ensure group: " + err.Error()))
 	}
-	categoryID, err := s.publisher.CreateCategory(ctx, businessID, groupID, "AI-Snap import")
-	if err != nil {
-		return httpx.Err[JobView](httpx.NewFailure(CodePublishFailed).WithDiagnostic("create category: " + err.Error()))
-	}
+	// One real category per extracted section, created lazily the first time one of its dishes is picked
+	// (an unselected section never leaves an empty category behind).
+	categoryIDs := map[int]uuid.UUID{}
 
 	publishedIDs := make([]string, 0, len(req.Selections))
 	for _, sel := range req.Selections {
@@ -283,6 +341,15 @@ func (s *service) Publish(ctx context.Context, businessID uuid.UUID, id string, 
 		price := dish.PriceMinor
 		if sel.PriceOverride != nil {
 			price = *sel.PriceOverride
+		}
+		categoryID, have := categoryIDs[sel.CategoryIndex]
+		if !have {
+			catName := job.Extracted[sel.CategoryIndex].Name
+			categoryID, err = s.publisher.CreateCategory(ctx, businessID, groupID, catName)
+			if err != nil {
+				return httpx.Err[JobView](httpx.NewFailure(CodePublishFailed).WithDiagnostic("create category: " + err.Error()))
+			}
+			categoryIDs[sel.CategoryIndex] = categoryID
 		}
 		item, err := s.publisher.CreateItem(ctx, businessID, groupID, categoryID, name, price)
 		if err != nil {

@@ -77,7 +77,8 @@ func (m *Module) Register(r *gin.RouterGroup) {
 
 	// staff "call for help" — a waiter/staffer raising a hand to the floor (source=staff). Same board
 	// and lifecycle as every other call; table/area optional.
-	r.POST("/staff/calls/help", m.auth, m.requireTableCalls, m.staffHelp)
+	// The branch comes from the path (staff tokens carry no branch claim), like the per-branch list.
+	r.POST("/staff/branches/:branchId/calls/help", m.auth, m.requireTableCalls, m.staffHelp)
 }
 
 // kitchenCallReq is the body for the kitchen "order is late" call — the kitchen client already has
@@ -122,10 +123,8 @@ func (m *Module) staffHelp(c *gin.Context) {
 	if !ok {
 		return
 	}
-	_, branchS, _, _ := m.controller.principal(c)
-	branchID, err := uuid.Parse(branchS)
-	if err != nil {
-		m.controller.ru.FailCode(c, codes.ReqValidation)
+	branchID, ok := m.controller.idParam(c, "branchId")
+	if !ok {
 		return
 	}
 	var req staffHelpReq

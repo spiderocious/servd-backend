@@ -24,7 +24,7 @@ import (
 // surface). It proves the dishes land as real rows; the menu module's own tests cover its logic.
 type livePublisher struct{ pool *pgxpool.Pool }
 
-func (p livePublisher) EnsureGroup(ctx context.Context, businessID uuid.UUID, branchID, groupID *uuid.UUID) (uuid.UUID, error) {
+func (p livePublisher) EnsureGroup(ctx context.Context, businessID uuid.UUID, branchID, groupID *uuid.UUID, _ string) (uuid.UUID, error) {
 	if groupID != nil {
 		return *groupID, nil
 	}

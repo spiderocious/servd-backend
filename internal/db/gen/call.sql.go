@@ -154,6 +154,28 @@ func (q *Queries) CancelCallPublic(ctx context.Context, id uuid.UUID) (Call, err
 	return i, err
 }
 
+const countShiftStaffNotPassed = `-- name: CountShiftStaffNotPassed :one
+SELECT count(DISTINCT s.user_id)::int FROM shifts s
+WHERE s.business_id = $1 AND s.branch_id = $2
+  AND s.state IN ('on','break')
+  AND NOT EXISTS (SELECT 1 FROM call_passes cp WHERE cp.call_id = $3 AND cp.staff_id = s.user_id)
+`
+
+type CountShiftStaffNotPassedParams struct {
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+	CallID     uuid.UUID
+}
+
+// A-04: how many people are on shift (on|break) at the branch who have NOT passed this call. 0 means
+// everyone available has declined it — the call is unattended and the manager must be alerted.
+func (q *Queries) CountShiftStaffNotPassed(ctx context.Context, arg CountShiftStaffNotPassedParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countShiftStaffNotPassed, arg.BusinessID, arg.BranchID, arg.CallID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createCall = `-- name: CreateCall :one
 
 INSERT INTO calls (business_id, branch_id, table_id, area_id, reason_id, note, source, estimate_seconds, linked_order_id)
@@ -344,19 +366,29 @@ const listCallsForBranch = `-- name: ListCallsForBranch :many
 SELECT id, business_id, branch_id, table_id, area_id, status, reason_id, note, source, estimate_seconds, linked_order_id, accepted_by, created_at, accepted_at, done_at, cancelled_at FROM calls
 WHERE branch_id = $1
   AND ($2::text IS NULL OR status = $2)
-ORDER BY created_at DESC LIMIT $3
+  -- A-04: a waiter who passed a call never sees it come back to them (it stays in the pool for others).
+  AND ($3::uuid IS NULL OR NOT (
+        status = 'waiting'
+        AND EXISTS (SELECT 1 FROM call_passes cp WHERE cp.call_id = calls.id AND cp.staff_id = $3::uuid)))
+ORDER BY created_at DESC LIMIT $4
 `
 
 type ListCallsForBranchParams struct {
 	BranchID uuid.UUID
 	Status   *string
+	Viewer   pgtype.UUID
 	Lim      int32
 }
 
 // Waiter/owner board: waiting + accepted + recently done, newest activity first. The service filters
 // by area for a waiter and by the "mine" lens using accepted_by.
 func (q *Queries) ListCallsForBranch(ctx context.Context, arg ListCallsForBranchParams) ([]Call, error) {
-	rows, err := q.db.Query(ctx, listCallsForBranch, arg.BranchID, arg.Status, arg.Lim)
+	rows, err := q.db.Query(ctx, listCallsForBranch,
+		arg.BranchID,
+		arg.Status,
+		arg.Viewer,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}

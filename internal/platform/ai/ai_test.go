@@ -169,3 +169,39 @@ func TestValidate_NameTooLong(t *testing.T) {
 		t.Fatal("over-long name should be rejected")
 	}
 }
+
+func TestValidate_NotAMenuIsACleanResult(t *testing.T) {
+	out, err := validateMenuExtraction(json.RawMessage(`{"isMenu":false,"notMenuReason":"a plate of rice","dishes":[]}`))
+	if err != nil || !out.NotMenu || out.NotMenuReason == "" || len(out.Dishes) != 0 {
+		t.Fatalf("got %+v err=%v", out, err)
+	}
+}
+
+func TestValidate_DropsPlaceholdersDedupesAndExpandsSizes(t *testing.T) {
+	j := `{"isMenu":true,"dishes":[
+	  {"name":"Dish","priceMinor":100,"confidence":0.9},
+	  {"name":"Suya","priceMinor":300000,"confidence":0.9,"category":"Grill"},
+	  {"name":"Suya","priceMinor":300000,"confidence":0.9,"category":"Grill"},
+	  {"name":"Fries","priceMinor":0,"confidence":0.9,"variations":[{"label":"Small","priceMinor":150000},{"label":"Large","priceMinor":0}]}
+	]}`
+	out, err := validateMenuExtraction(json.RawMessage(j))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Dishes) != 2 || out.Dishes[0].Name != "Suya" || out.Dishes[1].Name != "Fries (Small)" || out.Dishes[1].PriceMinor != 150000 {
+		t.Fatalf("dishes = %+v", out.Dishes)
+	}
+}
+
+func TestValidate_PriceTextMismatchIsFlagged(t *testing.T) {
+	out, err := validateMenuExtraction(json.RawMessage(`{"dishes":[{"name":"Catfish","priceMinor":650000,"confidence":0.95,"priceText":"₦8,500"},{"name":"Rice","priceMinor":350000,"confidence":0.95,"priceText":"3,500"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Dishes[0].Flags) != 1 || out.Dishes[0].Flags[0] != "price_mismatch" || out.Dishes[0].Confidence > 0.4 {
+		t.Fatalf("mismatch not flagged: %+v", out.Dishes[0])
+	}
+	if len(out.Dishes[1].Flags) != 0 {
+		t.Fatalf("matching price flagged: %+v", out.Dishes[1])
+	}
+}

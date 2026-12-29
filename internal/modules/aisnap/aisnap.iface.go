@@ -50,9 +50,9 @@ type PublishedItem struct {
 // then create the selected dishes as items. Adapted at the composition root from the menu service's
 // concrete authoring methods (the public menu.Service interface only exposes PriceLine).
 type MenuPublisher interface {
-	// EnsureGroup returns a menu group to publish into: the given one if set, else a new
-	// "AI-Snap import" group for the business/branch. Returns the group id.
-	EnsureGroup(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, groupID *uuid.UUID) (uuid.UUID, error)
+	// EnsureGroup returns a menu group to publish into: the given one if set, else a new group called
+	// `name` (the owner-typed menu name; "AI-Snap import" only when none was given). Returns the group id.
+	EnsureGroup(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, groupID *uuid.UUID, name string) (uuid.UUID, error)
 	// CreateCategory makes a category under the group and returns its id.
 	CreateCategory(ctx context.Context, businessID, groupID uuid.UUID, name string) (uuid.UUID, error)
 	// CreateItem makes one item under a category; priceMinor is the base price. Returns id + name.

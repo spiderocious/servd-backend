@@ -73,21 +73,36 @@ func (a *AnthropicAI) Name() string { return "anthropic" }
 var recordMenuSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{
+		"isMenu":        map[string]any{"type": "boolean", "description": "true only if the image is a restaurant/food/drinks menu with dishes or prices. false for anything else (a food photo, a person, a receipt, a screenshot, a blank page)."},
+		"notMenuReason": map[string]any{"type": "string", "description": "when isMenu is false: one short sentence saying what the image is instead"},
 		"dishes": map[string]any{
 			"type": "array",
 			"items": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"name":       map[string]any{"type": "string", "description": "the dish name exactly as printed"},
-					"priceMinor": map[string]any{"type": "integer", "description": "price in minor units (e.g. kobo/cents); 0 if no price shown"},
-					"confidence": map[string]any{"type": "number", "description": "0..1 confidence this dish + price were read correctly"},
-					"category":   map[string]any{"type": "string", "description": "the menu section this dish sits under, if any"},
+					"name":       map[string]any{"type": "string", "description": "the dish name exactly as printed. Never a section heading and never invented."},
+					"priceMinor": map[string]any{"type": "integer", "description": "price in minor units (e.g. kobo/cents). 0 if no price is printed or you cannot read it — never guess."},
+					"priceText":  map[string]any{"type": "string", "description": "the price copied exactly as printed (e.g. \"₦8,500\" or \"8500\"). Empty if none."},
+					"confidence": map[string]any{"type": "number", "description": "0..1 confidence the NAME and the PRICE were both read correctly. Use <0.6 for blurry, cropped, tiny or dark text."},
+					"category":   map[string]any{"type": "string", "description": "the printed section heading this dish sits under (e.g. \"Starters\", \"Drinks\"). Empty if the menu has no sections."},
+					"variations": map[string]any{
+						"type":        "array",
+						"description": "sizes/portions printed for this dish (e.g. Small/Large). Include ONLY sizes that have a printed price; omit blank cells.",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"label":      map[string]any{"type": "string"},
+								"priceMinor": map[string]any{"type": "integer"},
+							},
+							"required": []string{"label", "priceMinor"},
+						},
+					},
 				},
 				"required": []string{"name", "priceMinor", "confidence"},
 			},
 		},
 	},
-	"required": []string{"dishes"},
+	"required": []string{"isMenu", "dishes"},
 }
 
 // anthropic request/response shapes (only the fields we use).
@@ -139,9 +154,15 @@ type anthropicResponse struct {
 // tool_use input as raw JSON (unvalidated — AIService is the gate). Transport / non-200 / missing
 // tool_use all map to a Go error so AIService retries.
 func (a *AnthropicAI) ExtractMenu(ctx context.Context, req MenuExtractRequest) (AIRawResult, error) {
-	instruction := "Read this restaurant menu image and record every dish with its price. " +
-		"Prices are in " + currencyLabel(req.Currency) + "; return priceMinor as an integer in MINOR units " +
-		"(e.g. multiply a major-unit price by 100). Use 0 when no price is shown. Set confidence 0..1."
+	instruction := "You are transcribing a restaurant menu photo into structured data. Accuracy matters more than completeness: " +
+		"it is far better to skip or flag a line you cannot read than to guess. Rules: " +
+		"(1) If the image is not a menu (a photo of food, a person, a receipt, a screenshot, a blank or unreadable page), set isMenu=false, explain in notMenuReason, and return no dishes. " +
+		"(2) Record only items actually printed on the menu, with the name exactly as written. NEVER invent, translate, complete or 'fix' a dish. " +
+		"(3) Section headings (e.g. STARTERS, TAPAS, DRINKS) are NOT dishes — put them in each dish's category instead. " +
+		"(4) Prices are in " + currencyLabel(req.Currency) + ". priceMinor is an integer in MINOR units (a printed 8,500 is 850000). Also copy the price exactly as printed into priceText. " +
+		"If a price is blurry, cut off, hidden or missing, set priceMinor=0 and priceText=\"\" — do NOT estimate it. " +
+		"(5) If a dish is offered in sizes or portions (a size grid), list each PRICED size under variations; leave out any blank cell. " +
+		"(6) Set confidence 0..1 for how sure you are of BOTH name and price; use below 0.6 whenever the text is blurry, tiny, rotated, low-contrast or partly cropped."
 	if h := strings.TrimSpace(req.Hint); h != "" {
 		instruction += " Context from the owner: " + h
 	}

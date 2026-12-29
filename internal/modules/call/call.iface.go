@@ -32,7 +32,7 @@ type Repository interface {
 	GetCall(ctx context.Context, businessID, id uuid.UUID) (db.Call, bool, error)
 	GetCallPublic(ctx context.Context, id uuid.UUID) (db.Call, bool, error)
 	LastGuestCallForTable(ctx context.Context, tableID uuid.UUID) (db.Call, bool, error)
-	ListCallsForBranch(ctx context.Context, branchID uuid.UUID, status *string, limit int32) ([]db.Call, error)
+	ListCallsForBranch(ctx context.Context, branchID uuid.UUID, status *string, viewer *uuid.UUID, limit int32) ([]db.Call, error)
 
 	AcceptCall(ctx context.Context, businessID, id, acceptedBy uuid.UUID) (db.Call, bool, error)
 	PassCall(ctx context.Context, businessID, id uuid.UUID) (db.Call, bool, error)
@@ -40,6 +40,8 @@ type Repository interface {
 	CancelCall(ctx context.Context, businessID, id uuid.UUID) (db.Call, bool, error)
 	CancelCallPublic(ctx context.Context, id uuid.UUID) (db.Call, bool, error)
 	RecordPass(ctx context.Context, callID, staffID uuid.UUID, reason *string) error
+	// CountShiftStaffNotPassed: on-shift staff at the branch who have not passed this call (A-04).
+	CountShiftStaffNotPassed(ctx context.Context, businessID, branchID, callID uuid.UUID) (int, error)
 
 	ReasonLabel(ctx context.Context, reasonID uuid.UUID) (string, bool, error)
 	// GuestDetails resolves the display strings the guest modal shows for a call: the reason's label, the
@@ -55,7 +57,7 @@ type controllerService interface {
 
 	CreateKitchenCall(ctx context.Context, businessID, branchID uuid.UUID, tableID, areaID, linkedOrderID *uuid.UUID, note *string) httpx.ServiceResult[CallView]
 
-	ListCalls(ctx context.Context, branchID uuid.UUID, status string) httpx.ServiceResult[[]CallView]
+	ListCalls(ctx context.Context, branchID uuid.UUID, viewer uuid.UUID, status string) httpx.ServiceResult[[]CallView]
 	GetCall(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[CallView]
 	AcceptCall(ctx context.Context, businessID, userID, id uuid.UUID) httpx.ServiceResult[CallView]
 	PassCall(ctx context.Context, businessID, userID, id uuid.UUID, reason *string) httpx.ServiceResult[CallView]

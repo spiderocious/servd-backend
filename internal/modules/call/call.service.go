@@ -188,12 +188,16 @@ func (s *service) CreateStaffCall(ctx context.Context, businessID, branchID uuid
 
 // ============================ staff board ============================
 
-func (s *service) ListCalls(ctx context.Context, branchID uuid.UUID, status string) httpx.ServiceResult[[]CallView] {
+func (s *service) ListCalls(ctx context.Context, branchID uuid.UUID, viewer uuid.UUID, status string) httpx.ServiceResult[[]CallView] {
 	var st *string
 	if v := strings.TrimSpace(status); v != "" {
 		st = &v
 	}
-	rows, err := s.repo.ListCallsForBranch(ctx, branchID, st, 200)
+	var v *uuid.UUID
+	if viewer != uuid.Nil {
+		v = &viewer
+	}
+	rows, err := s.repo.ListCallsForBranch(ctx, branchID, st, v, 200)
 	if err != nil {
 		return persist[[]CallView]("list calls", err)
 	}
@@ -262,7 +266,18 @@ func (s *service) PassCall(ctx context.Context, businessID, userID, id uuid.UUID
 		}
 		passed = true
 		out = c
-		return s.emit(r, EventCallPassed, c)
+		if err := s.emit(r, EventCallPassed, c); err != nil {
+			return err
+		}
+		// A-04: nobody left on shift who hasn't passed it → tell the manager/owner.
+		left, err := r.CountShiftStaffNotPassed(ctx, businessID, c.BranchID, c.ID)
+		if err != nil {
+			return err
+		}
+		if left == 0 {
+			return s.emit(r, EventCallUnattended, c)
+		}
+		return nil
 	})
 	if txErr != nil {
 		return persist[CallView]("pass call", txErr)

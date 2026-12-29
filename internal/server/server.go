@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -680,7 +681,7 @@ func BuildWorkerAiSnap(pool *pgxpool.Pool, mc *mongo.Client, reg *providers.Regi
 	return aisnap.NewService(
 		aisnap.NewMongoRepo(mc.Collection("aisnap_jobs")), aiSvc, nil, nil, nil,
 		standaloneOutbox{pool: pool}, cfg.Currency, log,
-	)
+	).WithVerifyPrices(os.Getenv("AISNAP_VERIFY_PRICES") != "false") // second-pass price check, default ON
 }
 
 // AiSnapQueue binds the worker's consumer to the same Redis list the api pushes to.
@@ -1129,7 +1130,7 @@ func (m mongoRawCapture) Capture(ctx context.Context, provider string, raw []byt
 // group when none is targeted, keeping the import isolated and easy to discard.
 type menuPublisher struct{ authoring menu.Authoring }
 
-func (p menuPublisher) EnsureGroup(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, groupID *uuid.UUID) (uuid.UUID, error) {
+func (p menuPublisher) EnsureGroup(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, groupID *uuid.UUID, name string) (uuid.UUID, error) {
 	if groupID != nil {
 		return *groupID, nil
 	}
@@ -1138,7 +1139,11 @@ func (p menuPublisher) EnsureGroup(ctx context.Context, businessID uuid.UUID, br
 		s := branchID.String()
 		branchStr = &s
 	}
-	res := p.authoring.CreateGroup(ctx, businessID, menu.GroupInput{Name: "AI-Snap import", BranchID: branchStr})
+	groupName := strings.TrimSpace(name)
+	if groupName == "" {
+		groupName = "AI-Snap import"
+	}
+	res := p.authoring.CreateGroup(ctx, businessID, menu.GroupInput{Name: groupName, BranchID: branchStr})
 	if !res.IsOk() {
 		return uuid.UUID{}, errors.New(res.Failure().Code.Identity)
 	}

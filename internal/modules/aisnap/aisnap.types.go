@@ -25,6 +25,7 @@ type jobDoc struct {
 	BusinessID       string         `bson:"business_id"`
 	BranchID         *string        `bson:"branch_id,omitempty"`
 	MenuGroupID      *string        `bson:"menu_group_id,omitempty"` // publish target (optional; new group if nil)
+	MenuName         string         `bson:"menu_name,omitempty"`     // the name the owner typed for a NEW menu
 	Status           string         `bson:"status"`
 	SourceImageRefs  []string       `bson:"source_image_refs"`
 	Extracted        []extractedCat `bson:"extracted"`
@@ -57,6 +58,7 @@ type CreateJobReq struct {
 	ImageRefs   []string `json:"imageRefs"`
 	BranchID    *string  `json:"branchId"`
 	MenuGroupID *string  `json:"menuGroupId"`
+	MenuName    string   `json:"menuName"` // name for the new menu when no menuGroupId is given
 	Hint        string   `json:"hint"` // optional owner hint passed to the model ("this is a drinks menu")
 }
 

@@ -8,6 +8,8 @@ const (
 	EventCallPassed    = "call.call.passed"
 	EventCallDone      = "call.call.done"
 	EventCallCancelled = "call.call.cancelled"
+	// EventCallUnattended: every on-shift staffer passed the call (or nobody is on shift) — alerts the manager (A-04).
+	EventCallUnattended = "call.call.unattended"
 )
 
 // callPayload is the SSE body for every call.* event. The waiter board keys routing off areaId;

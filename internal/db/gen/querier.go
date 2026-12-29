@@ -73,6 +73,9 @@ type Querier interface {
 	CountBusinessScansSince(ctx context.Context, arg CountBusinessScansSinceParams) (int64, error)
 	CountCustomRoles(ctx context.Context, businessID uuid.UUID) (int64, error)
 	CountMenuGroups(ctx context.Context, businessID uuid.UUID) (int64, error)
+	// A-04: how many people are on shift (on|break) at the branch who have NOT passed this call. 0 means
+	// everyone available has declined it — the call is unattended and the manager must be alerted.
+	CountShiftStaffNotPassed(ctx context.Context, arg CountShiftStaffNotPassedParams) (int32, error)
 	// Non-owner users only — the owner always exists, so "has staff" means at least one invited member.
 	CountStaff(ctx context.Context, businessID uuid.UUID) (int64, error)
 	CountTableScansSince(ctx context.Context, arg CountTableScansSinceParams) (int64, error)

@@ -30,6 +30,10 @@ SELECT * FROM calls WHERE branch_id = $1 AND status = 'waiting' ORDER BY created
 SELECT * FROM calls
 WHERE branch_id = sqlc.arg(branch_id)
   AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status))
+  -- A-04: a waiter who passed a call never sees it come back to them (it stays in the pool for others).
+  AND (sqlc.narg(viewer)::uuid IS NULL OR NOT (
+        status = 'waiting'
+        AND EXISTS (SELECT 1 FROM call_passes cp WHERE cp.call_id = calls.id AND cp.staff_id = sqlc.narg(viewer)::uuid)))
 ORDER BY created_at DESC LIMIT sqlc.arg(lim);
 
 -- name: AcceptCall :one
@@ -82,3 +86,11 @@ SELECT label FROM tables WHERE id = $1;
 -- name: CallStaffName :one
 -- The accepting waiter's name, for the guest modal ("Tunde is on the way").
 SELECT name FROM users WHERE id = $1;
+
+-- name: CountShiftStaffNotPassed :one
+-- A-04: how many people are on shift (on|break) at the branch who have NOT passed this call. 0 means
+-- everyone available has declined it — the call is unattended and the manager must be alerted.
+SELECT count(DISTINCT s.user_id)::int FROM shifts s
+WHERE s.business_id = sqlc.arg(business_id) AND s.branch_id = sqlc.arg(branch_id)
+  AND s.state IN ('on','break')
+  AND NOT EXISTS (SELECT 1 FROM call_passes cp WHERE cp.call_id = sqlc.arg(call_id) AND cp.staff_id = s.user_id);

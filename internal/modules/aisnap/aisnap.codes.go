@@ -39,6 +39,8 @@ var (
 	// hard provider/transport failure (CodeExtractFailed), so the trail separates "AI gave bad output
 	// 3×" from "provider died". Both land the job in `failed`; the failureReason carries the detail.
 	CodeExtractExhausted = codes.New("SV-SNAP-ERR-0032", "aisnap.extract_exhausted", codes.SevServerFault, http.StatusBadGateway)
+	// The photo is not a menu at all (a food photo, a person…) — a clean, specific result, not an AI fault.
+	CodeNotAMenu = codes.New("SV-SNAP-ERR-0033", "aisnap.not_a_menu", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 	CodePersist          = codes.New("SV-SNAP-ERR-0040", "aisnap.persist", codes.SevServerFault, http.StatusInternalServerError)
 )
 
@@ -59,6 +61,7 @@ func init() {
 		"aisnap.extract_failed":    "We couldn't read that menu photo. Try a clearer image.",
 		"aisnap.extract_exhausted": "We couldn't read that menu photo. Try a clearer image.",
 		"aisnap.publish_failed":    "Something went wrong adding the dishes.",
+		"aisnap.not_a_menu":        "That photo doesn't look like a menu. Try a clear photo of your printed menu.",
 		"aisnap.persist":           "Something went wrong with AI-Snap.",
 	} {
 		messages.Register(messages.DefaultLocale, k, v)
@@ -70,6 +73,6 @@ func requiredMessageKeys() []string {
 		"aisnap.job_created", "aisnap.job_queued", "aisnap.job_detail", "aisnap.job_list", "aisnap.published",
 		"aisnap.validation", "aisnap.no_images", "aisnap.none_selected", "aisnap.feature_locked",
 		"aisnap.job_not_found", "aisnap.not_reviewable", "aisnap.already_published",
-		"aisnap.extract_failed", "aisnap.extract_exhausted", "aisnap.publish_failed", "aisnap.persist",
+		"aisnap.extract_failed", "aisnap.extract_exhausted", "aisnap.publish_failed", "aisnap.persist", "aisnap.not_a_menu",
 	}
 }

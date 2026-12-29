@@ -20,6 +20,7 @@ type fakeRepo struct {
 	passes    map[uuid.UUID]int
 	reasons   map[uuid.UUID]string
 	events    []string
+	onShift   int // on-shift staff who haven't passed (A-04)
 }
 
 func newFake() *fakeRepo {
@@ -66,7 +67,7 @@ func (f *fakeRepo) LastGuestCallForTable(ctx context.Context, tableID uuid.UUID)
 	}
 	return f.calls[id], true, nil
 }
-func (f *fakeRepo) ListCallsForBranch(ctx context.Context, branchID uuid.UUID, status *string, _ int32) ([]db.Call, error) {
+func (f *fakeRepo) ListCallsForBranch(ctx context.Context, branchID uuid.UUID, status *string, _ *uuid.UUID, _ int32) ([]db.Call, error) {
 	out := []db.Call{}
 	for _, c := range f.calls {
 		if c.BranchID != branchID {
@@ -138,6 +139,9 @@ func (f *fakeRepo) CancelCallPublic(ctx context.Context, id uuid.UUID) (db.Call,
 func (f *fakeRepo) RecordPass(ctx context.Context, callID, staffID uuid.UUID, reason *string) error {
 	f.passes[callID]++
 	return nil
+}
+func (f *fakeRepo) CountShiftStaffNotPassed(ctx context.Context, _, _, _ uuid.UUID) (int, error) {
+	return f.onShift, nil
 }
 func (f *fakeRepo) GuestDetails(ctx context.Context, c db.Call) (string, string, string) {
 	return "", "", ""
@@ -244,6 +248,31 @@ func TestPass_ReturnsToPoolAndRecords(t *testing.T) {
 	}
 	if repo.passes[id] != 1 {
 		t.Fatalf("pass not recorded: %d", repo.passes[id])
+	}
+}
+
+func TestPass_NobodyLeftEmitsUnattended(t *testing.T) {
+	svc, repo, scope := build(t)
+	created := svc.CreateGuestCall(context.Background(), "QR", CreateCallReq{})
+	id, _ := uuid.Parse(created.Value().ID)
+	w := uuid.New()
+
+	repo.onShift = 1 // someone else can still take it
+	svc.PassCall(context.Background(), scope.BusinessID, w, id, nil)
+	for _, e := range repo.events {
+		if e == EventCallUnattended {
+			t.Fatalf("unattended emitted while another waiter is still available")
+		}
+	}
+
+	repo.onShift = 0 // everyone on shift has passed
+	svc.PassCall(context.Background(), scope.BusinessID, w, id, nil)
+	found := false
+	for _, e := range repo.events {
+		found = found || e == EventCallUnattended
+	}
+	if !found {
+		t.Fatalf("expected %s once nobody is left", EventCallUnattended)
 	}
 }
 
