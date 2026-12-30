@@ -134,6 +134,17 @@ WHERE business_id = sqlc.arg(business_id)
   AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status))
   AND (sqlc.narg(from_ts)::timestamptz IS NULL OR placed_at >= sqlc.narg(from_ts))
   AND (sqlc.narg(to_ts)::timestamptz IS NULL OR placed_at <= sqlc.narg(to_ts))
+  -- C-03 sales-history filters: payment states (+ cancelled = voided), amount range, tables, menu items.
+  AND (
+    (sqlc.narg(payment_states)::text[] IS NULL AND NOT sqlc.arg(want_voided)::bool)
+    OR (sqlc.narg(payment_states)::text[] IS NOT NULL AND payment_state = ANY(sqlc.narg(payment_states)::text[]))
+    OR (sqlc.arg(want_voided)::bool AND status = 'voided')
+  )
+  AND (sqlc.narg(amount_min)::bigint IS NULL OR total_minor >= sqlc.narg(amount_min))
+  AND (sqlc.narg(amount_max)::bigint IS NULL OR total_minor <= sqlc.narg(amount_max))
+  AND (sqlc.narg(table_ids)::text[] IS NULL OR table_id = ANY(sqlc.narg(table_ids)::text[]::uuid[]))
+  AND (sqlc.narg(item_ids)::text[] IS NULL OR EXISTS (
+        SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND ol.item_id = ANY(sqlc.narg(item_ids)::text[]::uuid[])))
   AND (
     sqlc.narg(cursor_placed_at)::timestamptz IS NULL
     OR (placed_at, id) < (sqlc.narg(cursor_placed_at)::timestamptz, sqlc.narg(cursor_id)::uuid)

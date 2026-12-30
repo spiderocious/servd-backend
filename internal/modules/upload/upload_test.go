@@ -55,9 +55,22 @@ func TestPresign_HappyPath(t *testing.T) {
 }
 
 func TestPresign_RejectsNonImage(t *testing.T) {
-	res := newSvc().Presign(context.Background(), uuid.NewString(), PresignReq{Kind: "aisnap", ContentType: "application/pdf"})
+	// A Word document is neither an image nor a PDF — rejected for every kind.
+	res := newSvc().Presign(context.Background(), uuid.NewString(), PresignReq{Kind: "aisnap", ContentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"})
 	if res.IsOk() || res.Failure().Code.Identity != CodeBadType.Identity {
 		t.Fatalf("want bad-content-type, got %+v", res.Failure())
+	}
+}
+
+// C-05: AI-Snap accepts a PDF menu; an ordinary image kind (logo) still does not.
+func TestPresign_AisnapAcceptsPdfButLogoDoesNot(t *testing.T) {
+	ok := newSvc().Presign(context.Background(), uuid.NewString(), PresignReq{Kind: "aisnap", ContentType: "application/pdf", Filename: "menu.pdf"})
+	if !ok.IsOk() || !strings.HasSuffix(ok.Value().ObjectRef, ".pdf") {
+		t.Fatalf("aisnap must accept a pdf, got %+v", ok)
+	}
+	no := newSvc().Presign(context.Background(), uuid.NewString(), PresignReq{Kind: "logo", ContentType: "application/pdf"})
+	if no.IsOk() || no.Failure().Code.Identity != CodeBadType.Identity {
+		t.Fatalf("logo must reject a pdf")
 	}
 }
 

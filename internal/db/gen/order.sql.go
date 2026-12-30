@@ -744,12 +744,23 @@ WHERE business_id = $1
   AND ($3::text IS NULL OR status = $3)
   AND ($4::timestamptz IS NULL OR placed_at >= $4)
   AND ($5::timestamptz IS NULL OR placed_at <= $5)
+  -- C-03 sales-history filters: payment states (+ cancelled = voided), amount range, tables, menu items.
   AND (
-    $6::timestamptz IS NULL
-    OR (placed_at, id) < ($6::timestamptz, $7::uuid)
+    ($6::text[] IS NULL AND NOT $7::bool)
+    OR ($6::text[] IS NOT NULL AND payment_state = ANY($6::text[]))
+    OR ($7::bool AND status = 'voided')
+  )
+  AND ($8::bigint IS NULL OR total_minor >= $8)
+  AND ($9::bigint IS NULL OR total_minor <= $9)
+  AND ($10::text[] IS NULL OR table_id = ANY($10::text[]::uuid[]))
+  AND ($11::text[] IS NULL OR EXISTS (
+        SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND ol.item_id = ANY($11::text[]::uuid[])))
+  AND (
+    $12::timestamptz IS NULL
+    OR (placed_at, id) < ($12::timestamptz, $13::uuid)
   )
 ORDER BY placed_at DESC, id DESC
-LIMIT $8
+LIMIT $14
 `
 
 type ListOrdersArchiveParams struct {
@@ -758,6 +769,12 @@ type ListOrdersArchiveParams struct {
 	Status         *string
 	FromTs         *time.Time
 	ToTs           *time.Time
+	PaymentStates  []string
+	WantVoided     bool
+	AmountMin      *int64
+	AmountMax      *int64
+	TableIds       []string
+	ItemIds        []string
 	CursorPlacedAt *time.Time
 	CursorID       pgtype.UUID
 	Lim            int32
@@ -775,6 +792,12 @@ func (q *Queries) ListOrdersArchive(ctx context.Context, arg ListOrdersArchivePa
 		arg.Status,
 		arg.FromTs,
 		arg.ToTs,
+		arg.PaymentStates,
+		arg.WantVoided,
+		arg.AmountMin,
+		arg.AmountMax,
+		arg.TableIds,
+		arg.ItemIds,
 		arg.CursorPlacedAt,
 		arg.CursorID,
 		arg.Lim,

@@ -28,7 +28,9 @@ import (
 	"servd/backend/internal/modules/payout"
 	"servd/backend/internal/modules/report"
 	"servd/backend/internal/modules/shift"
+	"servd/backend/internal/modules/snapphone"
 	"servd/backend/internal/modules/subscription"
+	"servd/backend/internal/modules/support"
 	tablemod "servd/backend/internal/modules/table"
 	"servd/backend/internal/modules/tax"
 	"servd/backend/internal/modules/upload"
@@ -166,6 +168,13 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		return nil, err
 	}
 	leadMod.Register(v1, demoLimiter.Middleware())
+
+	// Contact support (C-07): a public, per-IP rate-limited POST — the 404/error pages work signed out.
+	supportMod := support.New(support.Deps{Pool: pg.Pool(), RU: ru, Log: log})
+	if err := supportMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	supportMod.Register(v1, demoLimiter.Middleware())
 
 	// Async OTP delivery: the request path issues the code into Redis + enqueues an outbox event; the
 	// worker (cmd/worker) sends it with retry/backoff, so a mail-provider outage can't stall login.
@@ -473,6 +482,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Auth:          identityMod.Authenticator(),
 		RequireOwner:  identityMod.RequireOwner(),
 		RequireActive: requireActiveBusiness,
+		// C-08: a newly added payout account can receive payouts after this cooldown (default 24h; "0" disables).
+		AccountCooldown: payoutAccountCooldown(),
 	})
 	if err := payoutMod.Init(ctx); err != nil {
 		return nil, err
@@ -573,6 +584,18 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		return nil, err
 	}
 	uploadMod.Register(v1)
+
+	// AI-Snap "Snap with your phone" (C-05): a 10-minute, token-scoped handoff so a phone can add photos to the
+	// owner's AI-Snap job without logging in. Public phone routes are per-IP rate limited.
+	snapPhoneMod := snapphone.New(snapphone.Deps{
+		Redis: rc.Raw(), Presigner: uploadMod, RU: ru, Principal: menuPrincipal,
+		Auth: identityMod.Authenticator(), RequireOwner: identityMod.RequireOwner(),
+		PhoneBaseURL: getenvDefault("OWNER_BASE_URL", "https://app.getservd.io"),
+	})
+	if err := snapPhoneMod.Init(); err != nil {
+		return nil, err
+	}
+	snapPhoneMod.Register(v1, demoLimiter.Middleware())
 
 	// Reports (RFC §10i): owner read-only roll-ups over orders/payments/calls, windowed by a range
 	// (?range=today|7d|30d|90d|mtd or ?from=&to=&branch=). Owner + view-reports gated. Finance
@@ -1300,4 +1323,27 @@ func newSuspensionGate(pool *pgxpool.Pool, rdb *goredis.Client, ru *httpx.Respon
 		}
 		c.Next()
 	}
+}
+
+// payoutAccountCooldown reads PAYOUT_ACCOUNT_COOLDOWN (a Go duration, e.g. "24h"; "0" disables). Default 24h.
+func payoutAccountCooldown() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("PAYOUT_ACCOUNT_COOLDOWN"))
+	if raw == "" {
+		return 24 * time.Hour
+	}
+	if raw == "0" {
+		return 0
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		return 24 * time.Hour
+	}
+	return d
+}
+
+func getenvDefault(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
 }

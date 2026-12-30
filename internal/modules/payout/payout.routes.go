@@ -3,6 +3,7 @@ package payout
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
@@ -23,12 +24,14 @@ type Deps struct {
 	Balances Balances
 	Banks    Banks
 	// Add-account OTP flow (step 2 confirmation). All three nil/unset ⇒ adding an account is disabled.
-	OTP          OTPStore
-	OTPQueue     OTPQueue
-	Redis        *goredis.Client // pending-account store (10-min TTL)
-	Principal    PrincipalFunc
-	Auth         gin.HandlerFunc
-	RequireOwner gin.HandlerFunc
+	OTP      OTPStore
+	OTPQueue OTPQueue
+	Redis    *goredis.Client // pending-account store (10-min TTL)
+	// AccountCooldown is how long a new account waits before it can receive a payout (C-08; 24h in prod).
+	AccountCooldown time.Duration
+	Principal       PrincipalFunc
+	Auth            gin.HandlerFunc
+	RequireOwner    gin.HandlerFunc
 	// RequireActive blocks a suspended business from the money-moving routes even with a still-valid
 	// access token minted before suspension (BUG-08). Optional — a nil gate is a no-op (tests).
 	RequireActive gin.HandlerFunc
@@ -49,6 +52,7 @@ func New(d Deps) *Module {
 		banks = StaticBanks{}
 	}
 	svc := NewService(NewRepo(d.Pool), d.Provider, d.Balances, banks, d.Log)
+	svc.WithAccountCooldown(d.AccountCooldown)
 	if d.OTP != nil && d.OTPQueue != nil && d.Redis != nil {
 		svc.WithAddFlow(AddFlow{OTP: d.OTP, Queue: d.OTPQueue, Pending: RedisPending{Redis: d.Redis}})
 	}
@@ -87,6 +91,10 @@ func (m *Module) Register(r *gin.RouterGroup) {
 
 		// available balance (RFC §6d.iv)
 		owner.GET("/payout-balance", m.controller.balance)
+
+		// payout PIN (C-08): status + set/change (the PIN itself is never returned)
+		owner.GET("/payout-pin", m.controller.pinStatus)
+		owner.PUT("/payout-pin", m.controller.setPin)
 
 		// payout accounts
 		owner.GET("/payout-accounts", m.controller.listAccounts)

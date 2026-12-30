@@ -125,7 +125,7 @@ type bachsPricing struct {
 type bachsCheckoutResp struct {
 	CheckoutID  string `json:"checkout_id"`
 	CheckoutURL string `json:"checkout_url"`
-	Status      string `json:"status"`   // open | completed | expired | ...
+	Status      string `json:"status"`    // open | completed | expired | ...
 	Amount      string `json:"amount"`    // decimal string (present on retrieve)
 	Currency    string `json:"currency"`  // ISO code (present on retrieve)
 	Reference   string `json:"reference"` // our order reference

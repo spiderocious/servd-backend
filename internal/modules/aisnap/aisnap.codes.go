@@ -11,25 +11,25 @@ import (
 // upload → extract → review → publish carries a distinct identity, separate from its HTTP status.
 var (
 	// success
-	CodeJobCreated   = codes.New("SV-SNAP-OK-0001", "aisnap.job_created", codes.SevOK, http.StatusCreated)
-	CodeJobDetail    = codes.New("SV-SNAP-OK-0002", "aisnap.job_detail", codes.SevOK, http.StatusOK)
-	CodeJobList      = codes.New("SV-SNAP-OK-0003", "aisnap.job_list", codes.SevOK, http.StatusOK)
-	CodePublished    = codes.New("SV-SNAP-OK-0004", "aisnap.published", codes.SevOK, http.StatusOK)
+	CodeJobCreated = codes.New("SV-SNAP-OK-0001", "aisnap.job_created", codes.SevOK, http.StatusCreated)
+	CodeJobDetail  = codes.New("SV-SNAP-OK-0002", "aisnap.job_detail", codes.SevOK, http.StatusOK)
+	CodeJobList    = codes.New("SV-SNAP-OK-0003", "aisnap.job_list", codes.SevOK, http.StatusOK)
+	CodePublished  = codes.New("SV-SNAP-OK-0004", "aisnap.published", codes.SevOK, http.StatusOK)
 	// RFC-002: CreateJob now ENQUEUES + returns `extracting` (async) rather than extracting inline and
 	// returning `review`. Distinct 202-ish identity so the trail shows "queued for the worker".
 	CodeJobQueued = codes.New("SV-SNAP-OK-0005", "aisnap.job_queued", codes.SevOK, http.StatusAccepted)
 
 	// validation
-	CodeValidation = codes.New("SV-SNAP-ERR-0001", "aisnap.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
-	CodeNoImages   = codes.New("SV-SNAP-ERR-0002", "aisnap.no_images", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeValidation   = codes.New("SV-SNAP-ERR-0001", "aisnap.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeNoImages     = codes.New("SV-SNAP-ERR-0002", "aisnap.no_images", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 	CodeNoneSelected = codes.New("SV-SNAP-ERR-0003", "aisnap.none_selected", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 
 	// feature gate (RFC §10g — RequireFeature(ai_snap))
 	CodeFeatureLocked = codes.New("SV-SNAP-ERR-0010", "aisnap.feature_locked", codes.SevForbidden, http.StatusForbidden)
 
 	// not found / state
-	CodeJobNotFound     = codes.New("SV-SNAP-ERR-0020", "aisnap.job_not_found", codes.SevNotFound, http.StatusNotFound)
-	CodeNotReviewable   = codes.New("SV-SNAP-ERR-0021", "aisnap.not_reviewable", codes.SevConflict, http.StatusConflict)
+	CodeJobNotFound      = codes.New("SV-SNAP-ERR-0020", "aisnap.job_not_found", codes.SevNotFound, http.StatusNotFound)
+	CodeNotReviewable    = codes.New("SV-SNAP-ERR-0021", "aisnap.not_reviewable", codes.SevConflict, http.StatusConflict)
 	CodeAlreadyPublished = codes.New("SV-SNAP-ERR-0022", "aisnap.already_published", codes.SevConflict, http.StatusConflict)
 
 	// provider / persistence
@@ -41,7 +41,7 @@ var (
 	CodeExtractExhausted = codes.New("SV-SNAP-ERR-0032", "aisnap.extract_exhausted", codes.SevServerFault, http.StatusBadGateway)
 	// The photo is not a menu at all (a food photo, a person…) — a clean, specific result, not an AI fault.
 	CodeNotAMenu = codes.New("SV-SNAP-ERR-0033", "aisnap.not_a_menu", codes.SevBodyValidation, http.StatusUnprocessableEntity)
-	CodePersist          = codes.New("SV-SNAP-ERR-0040", "aisnap.persist", codes.SevServerFault, http.StatusInternalServerError)
+	CodePersist  = codes.New("SV-SNAP-ERR-0040", "aisnap.persist", codes.SevServerFault, http.StatusInternalServerError)
 )
 
 func init() {

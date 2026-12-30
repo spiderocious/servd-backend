@@ -23,6 +23,15 @@ var imageTypes = map[string]string{
 	"image/heic": "heic",
 }
 
+// menuSourceTypes are what AI-Snap accepts: the image types plus PDF (C-05 — the model reads a PDF page by page).
+var menuSourceTypes = func() map[string]string {
+	m := map[string]string{"application/pdf": "pdf"}
+	for k, v := range imageTypes {
+		m[k] = v
+	}
+	return m
+}()
+
 // kindPolicy is what a single allow-listed upload kind permits: its accepted content types and a size
 // cap. The cap is ADVISORY in v1 — a presigned PUT can't enforce a byte ceiling without signing a
 // content-length condition (R2/S3 don't on a simple presigned PUT), so we record the intended cap and
@@ -40,7 +49,8 @@ var uploadKinds = map[string]kindPolicy{
 	"menu-photo": {types: imageTypes, maxBytes: 8 << 20},
 	"logo":       {types: imageTypes, maxBytes: 4 << 20},
 	"avatar":     {types: imageTypes, maxBytes: 2 << 20},
-	"aisnap":     {types: imageTypes, maxBytes: 12 << 20},
+	"aisnap":     {types: menuSourceTypes, maxBytes: 12 << 20},
+	"support":    {types: imageTypes, maxBytes: 10 << 20},
 }
 
 type service struct {

@@ -194,6 +194,7 @@ type controllerService interface {
 	TrackOrder(ctx context.Context, ref string) httpx.ServiceResult[OrderTrackView]
 	GetOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
 	ListOrders(ctx context.Context, businessID, branchID uuid.UUID, status string, from, to *time.Time) httpx.ServiceResult[[]OrderView]
+	ArchiveOrdersFiltered(ctx context.Context, businessID uuid.UUID, f ArchiveFilter, cursor string, limit int32) httpx.ServiceResult[ArchiveView]
 	ArchiveOrders(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, status string, from, to *time.Time, cursor string, limit int32) httpx.ServiceResult[ArchiveView]
 	ServeOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
 	VoidOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]

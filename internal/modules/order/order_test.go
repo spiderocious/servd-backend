@@ -1417,3 +1417,22 @@ func TestQuoteOrder_RejectsEmptyAndBadToken(t *testing.T) {
 	bad := NewService(newFakeRepo(), fakePricer{}, fakeTaxer{}, fakeTokens{ok: false}, "NGN", nil)
 	assertFail(t, bad.QuoteOrder(context.Background(), "nope", PlaceOrderReq{Lines: []PlaceLineReq{{ItemID: uuid.NewString(), Qty: 1}}}), CodeBadToken)
 }
+
+func TestArchiveFiltered_RejectsUnknownStateAndBadIDs(t *testing.T) {
+	svc, _, scope, _ := build(t)
+	biz := scope.BusinessID
+	for name, f := range map[string]ArchiveFilter{
+		"state": {States: []string{"nope"}},
+		"table": {TableIDs: []string{"not-a-uuid"}},
+		"item":  {ItemIDs: []string{"x"}},
+	} {
+		r := svc.ArchiveOrdersFiltered(context.Background(), biz, f, "", 10)
+		if r.IsOk() || r.Failure().Code.Identity != CodeValidation.Identity {
+			t.Fatalf("%s: want validation failure, got ok=%v", name, r.IsOk())
+		}
+	}
+	ok := svc.ArchiveOrdersFiltered(context.Background(), biz, ArchiveFilter{States: []string{"paid", "cancelled"}}, "", 10)
+	if !ok.IsOk() {
+		t.Fatalf("valid states must pass, got %+v", ok.Failure())
+	}
+}

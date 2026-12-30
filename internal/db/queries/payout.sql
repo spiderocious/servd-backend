@@ -5,9 +5,9 @@
 -- ===== payout accounts =====
 
 -- name: CreatePayoutAccount :one
-INSERT INTO payout_accounts (business_id, bank_code, account_number, account_name, verified, is_default)
+INSERT INTO payout_accounts (business_id, bank_code, account_number, account_name, verified, is_default, usable_from)
 VALUES (sqlc.arg(business_id), sqlc.arg(bank_code), sqlc.arg(account_number), sqlc.arg(account_name),
-        sqlc.arg(verified), sqlc.arg(is_default))
+        sqlc.arg(verified), sqlc.arg(is_default), sqlc.arg(usable_from))
 RETURNING *;
 
 -- name: GetPayoutAccount :one
@@ -108,3 +108,14 @@ SELECT * FROM payouts WHERE status = 'approved' ORDER BY created_at LIMIT sqlc.a
 -- name: ListProcessingPayouts :many
 -- Verify-before-retry: processing payouts whose provider state must be re-checked.
 SELECT * FROM payouts WHERE status = 'processing' ORDER BY created_at LIMIT sqlc.arg(lim);
+
+-- ===== payout PIN (C-08) =====
+
+-- name: GetPayoutPin :one
+SELECT * FROM payout_pins WHERE business_id = sqlc.arg(business_id);
+
+-- name: UpsertPayoutPin :one
+INSERT INTO payout_pins (business_id, pin_hash, changed_at)
+VALUES (sqlc.arg(business_id), sqlc.arg(pin_hash), now())
+ON CONFLICT (business_id) DO UPDATE SET pin_hash = EXCLUDED.pin_hash, changed_at = now()
+RETURNING *;

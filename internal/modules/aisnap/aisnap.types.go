@@ -59,7 +59,7 @@ type CreateJobReq struct {
 	BranchID    *string  `json:"branchId"`
 	MenuGroupID *string  `json:"menuGroupId"`
 	MenuName    string   `json:"menuName"` // name for the new menu when no menuGroupId is given
-	Hint        string   `json:"hint"` // optional owner hint passed to the model ("this is a drinks menu")
+	Hint        string   `json:"hint"`     // optional owner hint passed to the model ("this is a drinks menu")
 }
 
 // PublishReq selects which extracted dishes (by category index + dish index) to publish. An empty

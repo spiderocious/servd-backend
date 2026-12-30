@@ -159,7 +159,10 @@ func (ct *controller) approve(c *gin.Context) {
 	if !ok {
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.ApprovePayout(c.Request.Context(), biz, id, user))
+	// The body is optional (older clients send none): it only carries the payout PIN.
+	var body ApproveReq
+	_ = c.ShouldBindJSON(&body)
+	httpx.Result(ct.ru, c, ct.svc.ApprovePayoutWithPin(c.Request.Context(), biz, id, user, body.Pin))
 }
 
 func (ct *controller) reject(c *gin.Context) {
@@ -196,4 +199,24 @@ func (ct *controller) getPayout(c *gin.Context) {
 		return
 	}
 	httpx.Result(ct.ru, c, ct.svc.GetPayout(c.Request.Context(), biz, id))
+}
+
+func (ct *controller) pinStatus(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.PinStatus(c.Request.Context(), biz))
+}
+
+func (ct *controller) setPin(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	var req SetPinReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.SetPin(c.Request.Context(), biz, req))
 }

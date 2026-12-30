@@ -126,6 +126,8 @@ type Querier interface {
 	CreateStation(ctx context.Context, arg CreateStationParams) (Station, error)
 	// ===== subscriptions =====
 	CreateSubscription(ctx context.Context, arg CreateSubscriptionParams) (Subscription, error)
+	// C-07 contact-support requests.
+	CreateSupportRequest(ctx context.Context, arg CreateSupportRequestParams) (SupportRequest, error)
 	CreateTable(ctx context.Context, arg CreateTableParams) (Table, error)
 	CreateTableToken(ctx context.Context, arg CreateTableTokenParams) (TableToken, error)
 	CreateTaxRule(ctx context.Context, arg CreateTaxRuleParams) (TaxRule, error)
@@ -238,6 +240,8 @@ type Querier interface {
 	GetPayout(ctx context.Context, arg GetPayoutParams) (Payout, error)
 	GetPayoutAccount(ctx context.Context, arg GetPayoutAccountParams) (PayoutAccount, error)
 	GetPayoutByKey(ctx context.Context, arg GetPayoutByKeyParams) (Payout, error)
+	// ===== payout PIN (C-08) =====
+	GetPayoutPin(ctx context.Context, businessID uuid.UUID) (PayoutPin, error)
 	GetPlan(ctx context.Context, id uuid.UUID) (Plan, error)
 	GetPlanByCode(ctx context.Context, code string) (Plan, error)
 	GetRole(ctx context.Context, arg GetRoleParams) (Role, error)
@@ -620,6 +624,7 @@ type Querier interface {
 	UpsertBusinessSettings(ctx context.Context, arg UpsertBusinessSettingsParams) (BusinessSetting, error)
 	UpsertConfigEntry(ctx context.Context, arg UpsertConfigEntryParams) (ConfigEntry, error)
 	UpsertCredentials(ctx context.Context, arg UpsertCredentialsParams) (Credential, error)
+	UpsertPayoutPin(ctx context.Context, arg UpsertPayoutPinParams) (PayoutPin, error)
 }
 
 var _ Querier = (*Queries)(nil)

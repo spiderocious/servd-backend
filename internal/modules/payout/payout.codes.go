@@ -12,6 +12,8 @@ import (
 // its HTTP status.
 var (
 	// success
+	CodePinSaved        = codes.New("SV-PO-OK-0013", "payout.pin_saved", codes.SevOK, http.StatusOK)
+	CodePinStatus       = codes.New("SV-PO-OK-0014", "payout.pin_status", codes.SevOK, http.StatusOK)
 	CodeAccountAdded    = codes.New("SV-PO-OK-0001", "payout.account_added", codes.SevOK, http.StatusCreated)
 	CodeAccountList     = codes.New("SV-PO-OK-0002", "payout.account_list", codes.SevOK, http.StatusOK)
 	CodeAccountDefault  = codes.New("SV-PO-OK-0003", "payout.account_default_set", codes.SevOK, http.StatusOK)
@@ -42,6 +44,10 @@ var (
 	CodeAccountChallengeGone = codes.New("SV-PO-ERR-0025", "payout.account_challenge_gone", codes.SevConflict, http.StatusConflict)
 	CodeAccountOTPWrong      = codes.New("SV-PO-ERR-0026", "payout.account_otp_wrong", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 	CodeAccountOTPTooMany    = codes.New("SV-PO-ERR-0027", "payout.account_otp_too_many", codes.SevRateLimited, http.StatusTooManyRequests)
+	CodePinInvalid           = codes.New("SV-PO-ERR-0003", "payout.pin_invalid", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodePinRequired          = codes.New("SV-PO-ERR-0032", "payout.pin_required", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodePinWrong             = codes.New("SV-PO-ERR-0031", "payout.pin_wrong", codes.SevConflict, http.StatusConflict)
+	CodeAccountCoolingDown   = codes.New("SV-PO-ERR-0029", "payout.account_cooling_down", codes.SevConflict, http.StatusConflict)
 	CodeAccountOTPResend     = codes.New("SV-PO-ERR-0028", "payout.account_otp_resend_too_soon", codes.SevRateLimited, http.StatusTooManyRequests)
 
 	// provider / persistence
@@ -64,6 +70,12 @@ func init() {
 		"payout.balance":                     "OK",
 		"payout.account_otp_sent":            "We emailed you a code to confirm this payout account.",
 		"payout.account_duplicate":           "That payout account has already been added.",
+		"payout.pin_saved":                   "Payout PIN saved.",
+		"payout.pin_status":                  "Payout PIN status.",
+		"payout.pin_invalid":                 "The PIN must be exactly 4 digits.",
+		"payout.pin_wrong":                   "That current PIN is incorrect.",
+		"payout.pin_required":                "Enter your payout PIN to continue.",
+		"payout.account_cooling_down":        "This account was added recently. It can receive payouts 24 hours after it was added.",
 		"payout.account_challenge_gone":      "This confirmation has expired. Start adding the account again.",
 		"payout.account_otp_wrong":           "That code isn't right. Check it and try again.",
 		"payout.account_otp_too_many":        "Too many wrong codes. Start adding the account again.",
@@ -93,5 +105,6 @@ func requiredMessageKeys() []string {
 		"payout.name_unresolved", "payout.provider_error", "payout.persist",
 		"payout.account_otp_sent", "payout.account_duplicate", "payout.account_challenge_gone",
 		"payout.account_otp_wrong", "payout.account_otp_too_many", "payout.account_otp_resend_too_soon",
+		"payout.account_cooling_down", "payout.pin_saved", "payout.pin_status", "payout.pin_invalid", "payout.pin_wrong", "payout.pin_required",
 	}
 }

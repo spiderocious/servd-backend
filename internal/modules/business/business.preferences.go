@@ -48,6 +48,16 @@ type Preferences struct {
 	LockRegisterWhenIdle      bool `json:"lockRegisterWhenIdle"`
 	NewDeviceAlerts           bool `json:"newDeviceAlerts"`
 
+	// Payout settings (C-08 — Settings › Payouts). Stored faithfully and returned to the owner app; the
+	// scheduler (AutoPayouts + PayoutSchedule), the minimum-payout check, manager-request gating and the
+	// approver policy are a documented fast-follow — nothing here changes money movement yet.
+	AutoPayouts               bool   `json:"autoPayouts"`
+	PayoutSchedule            string `json:"payoutSchedule"` // daily_6am | weekdays_6am | weekly_mon_6am
+	MinPayout                 int    `json:"minPayout"`      // naira; payouts below this wait
+	ManagersCanRequestPayouts bool   `json:"managersCanRequestPayouts"`
+	PayoutApprover            string `json:"payoutApprover"` // owners_only | owners_and_managers
+	PayoutAlerts              bool   `json:"payoutAlerts"`
+
 	// Tax display preferences (#29) — business-wide, READ by the guest menu (prices with tax included)
 	// and by receipt rendering (round to naira, print tax numbers). Distinct from the per-rule tax
 	// config in the tax module; these are presentation choices across the whole restaurant.
@@ -74,6 +84,8 @@ func defaultPreferences() Preferences {
 		Tips: true, DefaultTip: 10, ShowSoldOut: true,
 		Emails:                    EmailPrefs{Daily: true, Weekly: true, Payouts: true, News: false},
 		ManagerApprovalForRefunds: false, LockRegisterWhenIdle: false, NewDeviceAlerts: false,
+		AutoPayouts: true, PayoutSchedule: "daily_6am", MinPayout: 5000,
+		ManagersCanRequestPayouts: true, PayoutApprover: "owners_only", PayoutAlerts: true,
 	}
 }
 
@@ -128,6 +140,19 @@ func (p *Preferences) normalise() {
 	case 5, 10, 15:
 	default:
 		p.DefaultTip = 10
+	}
+	switch p.PayoutSchedule {
+	case "daily_6am", "weekdays_6am", "weekly_mon_6am":
+	default:
+		p.PayoutSchedule = "daily_6am"
+	}
+	switch p.PayoutApprover {
+	case "owners_only", "owners_and_managers":
+	default:
+		p.PayoutApprover = "owners_only"
+	}
+	if p.MinPayout < 0 {
+		p.MinPayout = 0
 	}
 	p.SoundName = strings.TrimSpace(p.SoundName)
 	if p.SoundName == "" {

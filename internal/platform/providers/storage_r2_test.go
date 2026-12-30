@@ -100,7 +100,7 @@ func TestR2Storage_PresignUpload_ShapeAndKey(t *testing.T) {
 
 	// ExpiresIn reflects the configured TTL (non-zero).
 	if target.ExpiresIn != int((7 * time.Minute).Seconds()) {
-		t.Fatalf("ExpiresIn = %d, want %d", target.ExpiresIn, int((7*time.Minute).Seconds()))
+		t.Fatalf("ExpiresIn = %d, want %d", target.ExpiresIn, int((7 * time.Minute).Seconds()))
 	}
 
 	// The UploadURL is a presigned S3 URL: it must carry the SigV4 query params + hit the bucket host.

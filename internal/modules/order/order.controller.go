@@ -157,8 +157,34 @@ func (ct *controller) ownerArchive(c *gin.Context) {
 			limit = int32(n)
 		}
 	}
-	httpx.Result(ct.ru, c, ct.svc.ArchiveOrders(c.Request.Context(), biz,
-		branch, c.Query("status"), optTime(c.Query("from")), optTime(c.Query("to")), c.Query("cursor"), limit))
+	f := ArchiveFilter{
+		BranchID: branch, Status: c.Query("status"), From: optTime(c.Query("from")), To: optTime(c.Query("to")),
+		States: queryList(c, "state"), TableIDs: queryList(c, "table"), ItemIDs: queryList(c, "item"),
+		AmountMin: optInt64(c.Query("amountMin")), AmountMax: optInt64(c.Query("amountMax")),
+	}
+	httpx.Result(ct.ru, c, ct.svc.ArchiveOrdersFiltered(c.Request.Context(), biz, f, c.Query("cursor"), limit))
+}
+
+// queryList reads a repeatable or comma-separated query param (?state=paid&state=refunded or ?state=paid,refunded).
+func queryList(c *gin.Context, key string) []string {
+	var out []string
+	for _, raw := range c.QueryArray(key) {
+		for _, part := range strings.Split(raw, ",") {
+			if v := strings.TrimSpace(part); v != "" {
+				out = append(out, v)
+			}
+		}
+	}
+	return out
+}
+
+// optInt64 parses an optional integer query value; absent or unparseable ⇒ nil (no bound).
+func optInt64(s string) *int64 {
+	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &n
 }
 
 // optTime parses an optional ?from=/?to= query value (RFC3339 or date-only). Returns nil when absent

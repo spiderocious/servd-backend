@@ -138,18 +138,33 @@ type OrderView struct {
 // ArchiveQuery is the owner sales-archive filter (FLAG-17). All filters optional; a nil cursor is
 // the first page. BusinessID comes from the authenticated principal, never the request body.
 type ArchiveQuery struct {
-	BusinessID     uuid.UUID
-	BranchID       *uuid.UUID
-	Status         *string
-	From, To       *time.Time
-	CursorPlacedAt *time.Time
-	CursorID       *uuid.UUID
-	Limit          int32
+	BusinessID uuid.UUID
+	BranchID   *uuid.UUID
+	Status     *string
+	From, To   *time.Time
+	// C-03 filters. PaymentStates ⊆ {unpaid,paid,partial,refunded}; WantVoided adds cancelled (voided) orders.
+	PaymentStates        []string
+	WantVoided           bool
+	AmountMin, AmountMax *int64
+	TableIDs, ItemIDs    []string
+	CursorPlacedAt       *time.Time
+	CursorID             *uuid.UUID
+	Limit                int32
 }
 
 // ArchiveOrderView is a light order row for the owner sales history (FLAG-17) — header + money only,
 // no per-line detail (the archive pages through many orders; lines are fetched on drill-in via
 // GET /staff/orders/:id). Fields mirror OrderView's header so the UI can reuse its formatters.
+// ArchiveFilter is the sales-history filter set (C-03). Zero value = no extra filtering.
+type ArchiveFilter struct {
+	BranchID             *uuid.UUID
+	Status               string
+	From, To             *time.Time
+	States               []string // paid | unpaid | partial | refunded | cancelled
+	AmountMin, AmountMax *int64   // minor units, on the order total
+	TableIDs, ItemIDs    []string // uuid strings
+}
+
 type ArchiveOrderView struct {
 	ID           string      `json:"id"`
 	Ref          string      `json:"ref"`

@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -111,10 +112,10 @@ func (q *Queries) CreatePayout(ctx context.Context, arg CreatePayoutParams) (Pay
 const createPayoutAccount = `-- name: CreatePayoutAccount :one
 
 
-INSERT INTO payout_accounts (business_id, bank_code, account_number, account_name, verified, is_default)
+INSERT INTO payout_accounts (business_id, bank_code, account_number, account_name, verified, is_default, usable_from)
 VALUES ($1, $2, $3, $4,
-        $5, $6)
-RETURNING id, business_id, bank_code, account_number, account_name, verified, is_default, created_at, updated_at
+        $5, $6, $7)
+RETURNING id, business_id, bank_code, account_number, account_name, verified, is_default, created_at, updated_at, usable_from
 `
 
 type CreatePayoutAccountParams struct {
@@ -124,6 +125,7 @@ type CreatePayoutAccountParams struct {
 	AccountName   string
 	Verified      bool
 	IsDefault     bool
+	UsableFrom    time.Time
 }
 
 // Payout queries (RFC §6h). A payout is REQUESTED, APPROVED by a manager, then EXECUTED via the
@@ -138,6 +140,7 @@ func (q *Queries) CreatePayoutAccount(ctx context.Context, arg CreatePayoutAccou
 		arg.AccountName,
 		arg.Verified,
 		arg.IsDefault,
+		arg.UsableFrom,
 	)
 	var i PayoutAccount
 	err := row.Scan(
@@ -150,6 +153,7 @@ func (q *Queries) CreatePayoutAccount(ctx context.Context, arg CreatePayoutAccou
 		&i.IsDefault,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.UsableFrom,
 	)
 	return i, err
 }
@@ -195,7 +199,7 @@ func (q *Queries) FailApprovedPayout(ctx context.Context, arg FailApprovedPayout
 }
 
 const getDefaultPayoutAccount = `-- name: GetDefaultPayoutAccount :one
-SELECT id, business_id, bank_code, account_number, account_name, verified, is_default, created_at, updated_at FROM payout_accounts WHERE business_id = $1 AND is_default = true LIMIT 1
+SELECT id, business_id, bank_code, account_number, account_name, verified, is_default, created_at, updated_at, usable_from FROM payout_accounts WHERE business_id = $1 AND is_default = true LIMIT 1
 `
 
 func (q *Queries) GetDefaultPayoutAccount(ctx context.Context, businessID uuid.UUID) (PayoutAccount, error) {
@@ -211,6 +215,7 @@ func (q *Queries) GetDefaultPayoutAccount(ctx context.Context, businessID uuid.U
 		&i.IsDefault,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.UsableFrom,
 	)
 	return i, err
 }
@@ -248,7 +253,7 @@ func (q *Queries) GetPayout(ctx context.Context, arg GetPayoutParams) (Payout, e
 }
 
 const getPayoutAccount = `-- name: GetPayoutAccount :one
-SELECT id, business_id, bank_code, account_number, account_name, verified, is_default, created_at, updated_at FROM payout_accounts WHERE id = $1 AND business_id = $2
+SELECT id, business_id, bank_code, account_number, account_name, verified, is_default, created_at, updated_at, usable_from FROM payout_accounts WHERE id = $1 AND business_id = $2
 `
 
 type GetPayoutAccountParams struct {
@@ -269,6 +274,7 @@ func (q *Queries) GetPayoutAccount(ctx context.Context, arg GetPayoutAccountPara
 		&i.IsDefault,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.UsableFrom,
 	)
 	return i, err
 }
@@ -302,6 +308,19 @@ func (q *Queries) GetPayoutByKey(ctx context.Context, arg GetPayoutByKeyParams) 
 		&i.ApprovedAt,
 		&i.FailureReason,
 	)
+	return i, err
+}
+
+const getPayoutPin = `-- name: GetPayoutPin :one
+
+SELECT business_id, pin_hash, changed_at FROM payout_pins WHERE business_id = $1
+`
+
+// ===== payout PIN (C-08) =====
+func (q *Queries) GetPayoutPin(ctx context.Context, businessID uuid.UUID) (PayoutPin, error) {
+	row := q.db.QueryRow(ctx, getPayoutPin, businessID)
+	var i PayoutPin
+	err := row.Scan(&i.BusinessID, &i.PinHash, &i.ChangedAt)
 	return i, err
 }
 
@@ -347,7 +366,7 @@ func (q *Queries) ListApprovedPayouts(ctx context.Context, lim int32) ([]Payout,
 }
 
 const listPayoutAccounts = `-- name: ListPayoutAccounts :many
-SELECT id, business_id, bank_code, account_number, account_name, verified, is_default, created_at, updated_at FROM payout_accounts WHERE business_id = $1 ORDER BY created_at DESC
+SELECT id, business_id, bank_code, account_number, account_name, verified, is_default, created_at, updated_at, usable_from FROM payout_accounts WHERE business_id = $1 ORDER BY created_at DESC
 `
 
 func (q *Queries) ListPayoutAccounts(ctx context.Context, businessID uuid.UUID) ([]PayoutAccount, error) {
@@ -369,6 +388,7 @@ func (q *Queries) ListPayoutAccounts(ctx context.Context, businessID uuid.UUID) 
 			&i.IsDefault,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.UsableFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -658,7 +678,7 @@ func (q *Queries) RequeueFailedPayout(ctx context.Context, arg RequeueFailedPayo
 const setPayoutAccountDefault = `-- name: SetPayoutAccountDefault :one
 UPDATE payout_accounts SET is_default = true, updated_at = now()
 WHERE id = $1 AND business_id = $2
-RETURNING id, business_id, bank_code, account_number, account_name, verified, is_default, created_at, updated_at
+RETURNING id, business_id, bank_code, account_number, account_name, verified, is_default, created_at, updated_at, usable_from
 `
 
 type SetPayoutAccountDefaultParams struct {
@@ -679,6 +699,7 @@ func (q *Queries) SetPayoutAccountDefault(ctx context.Context, arg SetPayoutAcco
 		&i.IsDefault,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.UsableFrom,
 	)
 	return i, err
 }
@@ -695,4 +716,23 @@ type SetPayoutProviderRefParams struct {
 func (q *Queries) SetPayoutProviderRef(ctx context.Context, arg SetPayoutProviderRefParams) error {
 	_, err := q.db.Exec(ctx, setPayoutProviderRef, arg.ProviderRef, arg.ID)
 	return err
+}
+
+const upsertPayoutPin = `-- name: UpsertPayoutPin :one
+INSERT INTO payout_pins (business_id, pin_hash, changed_at)
+VALUES ($1, $2, now())
+ON CONFLICT (business_id) DO UPDATE SET pin_hash = EXCLUDED.pin_hash, changed_at = now()
+RETURNING business_id, pin_hash, changed_at
+`
+
+type UpsertPayoutPinParams struct {
+	BusinessID uuid.UUID
+	PinHash    string
+}
+
+func (q *Queries) UpsertPayoutPin(ctx context.Context, arg UpsertPayoutPinParams) (PayoutPin, error) {
+	row := q.db.QueryRow(ctx, upsertPayoutPin, arg.BusinessID, arg.PinHash)
+	var i PayoutPin
+	err := row.Scan(&i.BusinessID, &i.PinHash, &i.ChangedAt)
+	return i, err
 }

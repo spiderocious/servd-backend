@@ -134,3 +134,18 @@ func TestAnthropicAI_HTTPError(t *testing.T) {
 		t.Fatalf("error must not leak the key: %v", err)
 	}
 }
+
+func TestSourceBlockType(t *testing.T) {
+	cases := map[string]string{
+		"https://cdn.example.com/a/menu.pdf":          "document",
+		"https://cdn.example.com/a/MENU.PDF?sig=abc":  "document",
+		"https://cdn.example.com/a/menu.jpg":          "image",
+		"https://cdn.example.com/a/menu.png?x=.pdf":   "image",
+		"https://mock.blob/aisnap/xyz":                "image",
+	}
+	for in, want := range cases {
+		if got := sourceBlockType(in); got != want {
+			t.Fatalf("sourceBlockType(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

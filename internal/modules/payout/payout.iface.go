@@ -25,6 +25,10 @@ type Repository interface {
 	ClearDefaults(ctx context.Context, businessID uuid.UUID) error
 	SetDefault(ctx context.Context, businessID, id uuid.UUID) (db.PayoutAccount, error)
 
+	// Payout PIN (C-08): one hashed 4-digit PIN per business.
+	GetPin(ctx context.Context, businessID uuid.UUID) (db.PayoutPin, bool, error)
+	UpsertPin(ctx context.Context, businessID uuid.UUID, hash string) (db.PayoutPin, error)
+
 	CreatePayout(ctx context.Context, p db.CreatePayoutParams) (db.Payout, error)
 	GetPayout(ctx context.Context, businessID, id uuid.UUID) (db.Payout, bool, error)
 	Approve(ctx context.Context, businessID, id, approvedBy uuid.UUID) (db.Payout, bool, error)
@@ -95,9 +99,12 @@ type controllerService interface {
 	Resolve(ctx context.Context, req ResolveReq) httpx.ServiceResult[NameView]
 	Banks(ctx context.Context) httpx.ServiceResult[[]BankView]
 	Balance(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[BalanceView]
+	PinStatus(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[PinView]
+	SetPin(ctx context.Context, businessID uuid.UUID, req SetPinReq) httpx.ServiceResult[PinView]
 
 	Request(ctx context.Context, businessID uuid.UUID, req RequestReq) httpx.ServiceResult[PayoutView]
 	ApprovePayout(ctx context.Context, businessID, id, approvedBy uuid.UUID) httpx.ServiceResult[PayoutView]
+	ApprovePayoutWithPin(ctx context.Context, businessID, id, approvedBy uuid.UUID, pin string) httpx.ServiceResult[PayoutView]
 	RejectPayout(ctx context.Context, businessID, id, approvedBy uuid.UUID, req RejectReq) httpx.ServiceResult[PayoutView]
 	ListPayouts(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]PayoutView]
 	GetPayout(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[PayoutView]

@@ -181,3 +181,15 @@ func (r *txRepo) MarkProcessing(ctx context.Context, id uuid.UUID, providerRef *
 func (r *txRepo) Enqueue(ctx context.Context, kind string, businessID, branchID *uuid.UUID, payload any) error {
 	return outbox.Enqueue(ctx, r.tx, kind, businessID, branchID, payload)
 }
+
+func (r *pgRepo) GetPin(ctx context.Context, businessID uuid.UUID) (db.PayoutPin, bool, error) {
+	p, err := r.q.GetPayoutPin(ctx, businessID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.PayoutPin{}, false, nil
+	}
+	return p, err == nil, err
+}
+
+func (r *pgRepo) UpsertPin(ctx context.Context, businessID uuid.UUID, hash string) (db.PayoutPin, error) {
+	return r.q.UpsertPayoutPin(ctx, db.UpsertPayoutPinParams{BusinessID: businessID, PinHash: hash})
+}

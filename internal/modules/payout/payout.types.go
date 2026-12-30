@@ -61,6 +61,13 @@ type ResolveReq struct {
 type RequestReq struct {
 	AccountID   string `json:"accountId"`
 	AmountMinor int64  `json:"amountMinor"`
+	// Pin is the owner's payout PIN — required once one is set (C-08).
+	Pin string `json:"pin"`
+}
+
+// ApproveReq optionally carries the payout PIN for an approval.
+type ApproveReq struct {
+	Pin string `json:"pin"`
 }
 
 // RejectReq carries an optional reason when a manager rejects a payout.
@@ -79,6 +86,8 @@ type AccountView struct {
 	Verified      bool   `json:"verified"`
 	IsDefault     bool   `json:"isDefault"`
 	CreatedAt     string `json:"createdAt"`
+	// ReadyAt is when a newly added account can first receive a payout; null once it is usable.
+	ReadyAt *string `json:"readyAt"`
 }
 
 // NameView is a name-enquiry result.
@@ -131,7 +140,13 @@ func maskAccount(n string) string {
 }
 
 func toAccountView(a db.PayoutAccount) AccountView {
+	var readyAt *string
+	if a.UsableFrom.After(time.Now()) {
+		r := iso(a.UsableFrom)
+		readyAt = &r
+	}
 	return AccountView{
+		ReadyAt:       readyAt,
 		ID:            a.ID.String(),
 		BankCode:      a.BankCode,
 		AccountNumber: maskAccount(a.AccountNumber),
@@ -158,4 +173,16 @@ func toPayoutView(p db.Payout) PayoutView {
 		v.AccountID = &s
 	}
 	return v
+}
+
+// SetPinReq sets or changes the payout PIN. CurrentPin is required once a PIN exists.
+type SetPinReq struct {
+	CurrentPin string `json:"currentPin"`
+	NewPin     string `json:"newPin"`
+}
+
+// PinView is the PIN's status — never the PIN itself.
+type PinView struct {
+	IsSet     bool    `json:"isSet"`
+	ChangedAt *string `json:"changedAt"`
 }

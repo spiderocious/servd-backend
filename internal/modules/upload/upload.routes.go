@@ -84,3 +84,9 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		legacy.POST("", m.controller.presign)
 	}
 }
+
+// Presign exposes the presign operation to other modules that front it with their own auth (the AI-Snap
+// phone handoff, whose public routes are authorised by a short-lived session token, not a user login).
+func (m *Module) Presign(ctx context.Context, businessScope string, req PresignReq) httpx.ServiceResult[PresignView] {
+	return m.controller.svc.Presign(ctx, businessScope, req)
+}

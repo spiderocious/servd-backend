@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/auth"
@@ -28,6 +29,7 @@ var testLog = slog.New(slog.NewTextHandler(io.Discard, nil))
 type fakeRepo struct {
 	accounts map[uuid.UUID]db.PayoutAccount
 	payouts  map[uuid.UUID]db.Payout
+	pins     map[uuid.UUID]db.PayoutPin
 	events   []string
 	// availInTx is what AvailableInTx returns inside the execute hold tx (BUG-06 solvency check).
 	// Default huge so the existing single-payout tests always pass the check; a test can lower it.
@@ -40,6 +42,20 @@ func newFakeRepo() *fakeRepo {
 
 func (f *fakeRepo) Tx(ctx context.Context, fn func(TxRepository) error) error {
 	return fn(&fakeTx{f: f})
+}
+
+func (f *fakeRepo) GetPin(ctx context.Context, businessID uuid.UUID) (db.PayoutPin, bool, error) {
+	p, ok := f.pins[businessID]
+	return p, ok, nil
+}
+
+func (f *fakeRepo) UpsertPin(ctx context.Context, businessID uuid.UUID, hash string) (db.PayoutPin, error) {
+	if f.pins == nil {
+		f.pins = map[uuid.UUID]db.PayoutPin{}
+	}
+	p := db.PayoutPin{BusinessID: businessID, PinHash: hash, ChangedAt: time.Now()}
+	f.pins[businessID] = p
+	return p, nil
 }
 
 func (f *fakeRepo) CreateAccount(ctx context.Context, p db.CreatePayoutAccountParams) (db.PayoutAccount, error) {
@@ -556,4 +572,56 @@ func TestResolve_RejectsBankNotInProviderList(t *testing.T) {
 	svc := newSvc(f, providers.OutcomeSuccess, 0)
 	assertFail(t, svc.Resolve(context.Background(), ResolveReq{BankCode: "nope", AccountNumber: "0123456789"}), CodeValidation)
 	assertFail(t, svc.Resolve(context.Background(), ResolveReq{BankCode: "058", AccountNumber: "12"}), CodeValidation)
+}
+
+func TestPin_SetChangeAndWrongCurrent(t *testing.T) {
+	svc := newSvc(newFakeRepo(), providers.OutcomeSuccess, 0)
+	ctx := context.Background()
+	biz := uuid.New()
+	assertFail(t, svc.SetPin(ctx, biz, SetPinReq{NewPin: "12a4"}), CodePinInvalid)
+	assertOk(t, svc.SetPin(ctx, biz, SetPinReq{NewPin: "4821"}), CodePinSaved)
+	assertFail(t, svc.SetPin(ctx, biz, SetPinReq{CurrentPin: "0000", NewPin: "1111"}), CodePinWrong)
+	assertOk(t, svc.SetPin(ctx, biz, SetPinReq{CurrentPin: "4821", NewPin: "1111"}), CodePinSaved)
+	st := svc.PinStatus(ctx, biz)
+	assertOk(t, st, CodePinStatus)
+	if !st.Value().IsSet || st.Value().ChangedAt == nil {
+		t.Fatalf("status should be set + dated, got %+v", st.Value())
+	}
+}
+
+func TestRequest_AccountCoolingDown(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f, providers.OutcomeSuccess, 1_000_000)
+	biz := uuid.New()
+	a := f.seedAccount(biz, true)
+	a.UsableFrom = time.Now().Add(2 * time.Hour)
+	f.accounts[a.ID] = a
+	assertFail(t, svc.Request(context.Background(), biz, RequestReq{AccountID: a.ID.String(), AmountMinor: 100_000}), CodeAccountCoolingDown)
+}
+
+// C-08: once a payout PIN is set, requesting and approving a payout need it.
+func TestPayoutPin_GatesRequestAndApprove(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f, providers.OutcomeSuccess, 1_000_000)
+	biz := uuid.New()
+	a := f.seedAccount(biz, true)
+	ctx := context.Background()
+	req := RequestReq{AccountID: a.ID.String(), AmountMinor: 100_000}
+
+	// No PIN set → unchanged behaviour.
+	first := svc.Request(ctx, biz, req)
+	assertOk(t, first, CodePayoutRequested)
+
+	assertOk(t, svc.SetPin(ctx, biz, SetPinReq{NewPin: "4821"}), CodePinSaved)
+	assertFail(t, svc.Request(ctx, biz, req), CodePinRequired)
+	bad := req
+	bad.Pin = "0000"
+	assertFail(t, svc.Request(ctx, biz, bad), CodePinWrong)
+	good := req
+	good.Pin = "4821"
+	assertOk(t, svc.Request(ctx, biz, good), CodePayoutRequested)
+
+	id := uuid.MustParse(first.Value().ID)
+	assertFail(t, svc.ApprovePayoutWithPin(ctx, biz, id, uuid.New(), ""), CodePinRequired)
+	assertOk(t, svc.ApprovePayoutWithPin(ctx, biz, id, uuid.New(), "4821"), CodePayoutApproved)
 }

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/ledger"
@@ -32,6 +34,14 @@ type service struct {
 	banks    Banks
 	log      *slog.Logger
 	flow     *AddFlow // two-step OTP-confirmed add-account flow; nil ⇒ unavailable
+	// cooldown is how long a newly added account must wait before it can receive a payout (C-08). 0 ⇒ none.
+	cooldown time.Duration
+}
+
+// WithAccountCooldown sets the new-account cooldown (default none; the composition root passes 24h).
+func (s *service) WithAccountCooldown(d time.Duration) *service {
+	s.cooldown = d
+	return s
 }
 
 func NewService(repo Repository, provider Provider, balances Balances, banks Banks, log *slog.Logger) *service {
@@ -111,7 +121,37 @@ func (s *service) Balance(ctx context.Context, businessID uuid.UUID) httpx.Servi
 
 // Request records a payout awaiting manager approval (RFC §6h). It checks the available balance up
 // front, but the authoritative hold happens at execution (the ledger post is inside the exec tx).
+// checkPin enforces the payout PIN: nothing to check when the business has none; otherwise the PIN must be
+// supplied and correct. Returns the failure to surface, or nil to proceed.
+func (s *service) checkPin(ctx context.Context, businessID uuid.UUID, pin string) (httpx.Failure, bool) {
+	cur, set, err := s.repo.GetPin(ctx, businessID)
+	if err != nil {
+		return httpx.NewFailure(CodePersist).WithDiagnostic("get pin: " + err.Error()), true
+	}
+	if !set {
+		return httpx.Failure{}, false
+	}
+	if strings.TrimSpace(pin) == "" {
+		return httpx.NewFailure(CodePinRequired), true
+	}
+	if !auth.VerifySecret(pin, cur.PinHash) {
+		return httpx.NewFailure(CodePinWrong), true
+	}
+	return httpx.Failure{}, false
+}
+
+// ApprovePayoutWithPin is ApprovePayout behind the payout PIN gate.
+func (s *service) ApprovePayoutWithPin(ctx context.Context, businessID, id, approvedBy uuid.UUID, pin string) httpx.ServiceResult[PayoutView] {
+	if f, bad := s.checkPin(ctx, businessID, pin); bad {
+		return httpx.Err[PayoutView](f)
+	}
+	return s.ApprovePayout(ctx, businessID, id, approvedBy)
+}
+
 func (s *service) Request(ctx context.Context, businessID uuid.UUID, req RequestReq) httpx.ServiceResult[PayoutView] {
+	if f, bad := s.checkPin(ctx, businessID, req.Pin); bad {
+		return httpx.Err[PayoutView](f)
+	}
 	acctID, err := uuid.Parse(strings.TrimSpace(req.AccountID))
 	if err != nil {
 		return failFields[PayoutView](CodeValidation, map[string]string{"accountId": "invalid"})
@@ -128,6 +168,9 @@ func (s *service) Request(ctx context.Context, businessID uuid.UUID, req Request
 	}
 	if !acct.Verified {
 		return fail[PayoutView](CodeUnverifiedAccount)
+	}
+	if acct.UsableFrom.After(time.Now()) {
+		return fail[PayoutView](CodeAccountCoolingDown)
 	}
 	avail, err := s.balances.Available(ctx, businessID, money.NGN)
 	if err != nil {
@@ -478,4 +521,58 @@ func optUUID(p *uuid.UUID) pgtype.UUID {
 		return pgtype.UUID{}
 	}
 	return pgtype.UUID{Bytes: *p, Valid: true}
+}
+
+// ============================ payout PIN (C-08) ============================
+
+func pinView(p db.PayoutPin, set bool) PinView {
+	if !set {
+		return PinView{}
+	}
+	at := iso(p.ChangedAt)
+	return PinView{IsSet: true, ChangedAt: &at}
+}
+
+func isFourDigits(s string) bool {
+	if len(s) != 4 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// PinStatus reports whether a payout PIN exists and when it last changed.
+func (s *service) PinStatus(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[PinView] {
+	p, set, err := s.repo.GetPin(ctx, businessID)
+	if err != nil {
+		return persist[PinView]("get pin", err)
+	}
+	return httpx.Ok(pinView(p, set), CodePinStatus)
+}
+
+// SetPin creates the payout PIN, or changes it when the current PIN is supplied correctly.
+func (s *service) SetPin(ctx context.Context, businessID uuid.UUID, req SetPinReq) httpx.ServiceResult[PinView] {
+	if !isFourDigits(req.NewPin) {
+		return fail[PinView](CodePinInvalid)
+	}
+	cur, set, err := s.repo.GetPin(ctx, businessID)
+	if err != nil {
+		return persist[PinView]("get pin", err)
+	}
+	if set && !auth.VerifySecret(req.CurrentPin, cur.PinHash) {
+		return fail[PinView](CodePinWrong)
+	}
+	hash, err := auth.HashSecret(req.NewPin)
+	if err != nil {
+		return persist[PinView]("hash pin", err)
+	}
+	saved, err := s.repo.UpsertPin(ctx, businessID, hash)
+	if err != nil {
+		return persist[PinView]("save pin", err)
+	}
+	return httpx.Ok(pinView(saved, true), CodePinSaved)
 }

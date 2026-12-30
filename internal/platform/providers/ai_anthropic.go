@@ -127,16 +127,30 @@ type anthropicMessage struct {
 	Content []anthropicContent `json:"content"`
 }
 type anthropicContent struct {
-	Type   string            `json:"type"` // "text" | "image" | "tool_use"
-	Text   string            `json:"text,omitempty"`
-	Source *anthropicImgSrc  `json:"source,omitempty"`
-	Name   string            `json:"name,omitempty"`  // tool_use: tool name
-	Input  json.RawMessage   `json:"input,omitempty"` // tool_use: the structured input (what we want)
+	Type   string           `json:"type"` // "text" | "image" | "document" | "tool_use"
+	Text   string           `json:"text,omitempty"`
+	Source *anthropicImgSrc `json:"source,omitempty"`
+	Name   string           `json:"name,omitempty"`  // tool_use: tool name
+	Input  json.RawMessage  `json:"input,omitempty"` // tool_use: the structured input (what we want)
 }
 type anthropicImgSrc struct {
 	Type string `json:"type"` // "url"
 	URL  string `json:"url,omitempty"`
 }
+
+// sourceBlockType picks the Anthropic content block for a menu source: a PDF is a "document" block, anything
+// else an "image" block (C-05 — PDF menus). Detected from the URL path extension, ignoring any query string.
+func sourceBlockType(rawURL string) string {
+	path := rawURL
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	if strings.HasSuffix(strings.ToLower(path), ".pdf") {
+		return "document"
+	}
+	return "image"
+}
+
 type anthropicResponse struct {
 	Model   string             `json:"model"`
 	Content []anthropicContent `json:"content"`
@@ -179,7 +193,7 @@ func (a *AnthropicAI) ExtractMenu(ctx context.Context, req MenuExtractRequest) (
 		Messages: []anthropicMessage{{
 			Role: "user",
 			Content: []anthropicContent{
-				{Type: "image", Source: &anthropicImgSrc{Type: "url", URL: req.ImageURL}},
+				{Type: sourceBlockType(req.ImageURL), Source: &anthropicImgSrc{Type: "url", URL: req.ImageURL}},
 				{Type: "text", Text: instruction},
 			},
 		}},

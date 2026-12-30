@@ -501,6 +501,13 @@ const (
 // 200 rows. The cursor is an opaque base64 of the last row's (placedAt, id); pass it back as
 // ?cursor= for the next page. A bad cursor is a 422 rather than a silent full-reset.
 func (s *service) ArchiveOrders(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, status string, from, to *time.Time, cursor string, limit int32) httpx.ServiceResult[ArchiveView] {
+	return s.ArchiveOrdersFiltered(ctx, businessID, ArchiveFilter{BranchID: branchID, Status: status, From: from, To: to}, cursor, limit)
+}
+
+// ArchiveOrdersFiltered is ArchiveOrders plus the C-03 sales-history filters (payment state / cancelled,
+// amount range, tables, menu items). Unknown state values are a validation failure, not a silent no-op.
+func (s *service) ArchiveOrdersFiltered(ctx context.Context, businessID uuid.UUID, f ArchiveFilter, cursor string, limit int32) httpx.ServiceResult[ArchiveView] {
+	branchID, status, from, to := f.BranchID, f.Status, f.From, f.To
 	if limit <= 0 {
 		limit = archivePageSize
 	}
@@ -511,7 +518,30 @@ func (s *service) ArchiveOrders(ctx context.Context, businessID uuid.UUID, branc
 	if v := strings.TrimSpace(status); v != "" {
 		st = &v
 	}
-	q := ArchiveQuery{BusinessID: businessID, BranchID: branchID, Status: st, From: from, To: to, Limit: limit + 1}
+	q := ArchiveQuery{BusinessID: businessID, BranchID: branchID, Status: st, From: from, To: to, Limit: limit + 1,
+		AmountMin: f.AmountMin, AmountMax: f.AmountMax}
+	for _, state := range f.States {
+		switch state {
+		case "paid", "unpaid", "partial", "refunded":
+			q.PaymentStates = append(q.PaymentStates, state)
+		case "cancelled":
+			q.WantVoided = true
+		default:
+			return failFields[ArchiveView](CodeValidation, map[string]string{"state": "unknown payment state"})
+		}
+	}
+	for _, id := range f.TableIDs {
+		if _, err := uuid.Parse(id); err != nil {
+			return failFields[ArchiveView](CodeValidation, map[string]string{"table": "invalid id"})
+		}
+		q.TableIDs = append(q.TableIDs, id)
+	}
+	for _, id := range f.ItemIDs {
+		if _, err := uuid.Parse(id); err != nil {
+			return failFields[ArchiveView](CodeValidation, map[string]string{"item": "invalid id"})
+		}
+		q.ItemIDs = append(q.ItemIDs, id)
+	}
 	if c := strings.TrimSpace(cursor); c != "" {
 		at, id, err := decodeArchiveCursor(c)
 		if err != nil {

@@ -146,9 +146,9 @@ type kit struct {
 }
 
 type kitOpt struct {
-	entitled   bool
-	aiErr      error
-	queueErr   error
+	entitled bool
+	aiErr    error
+	queueErr error
 }
 
 func newKit(o kitOpt) kit {

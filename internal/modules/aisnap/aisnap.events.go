@@ -10,9 +10,9 @@ const (
 
 // jobEventPayload is the SSE body for AI-Snap job lifecycle events.
 type jobEventPayload struct {
-	JobID       string `json:"jobId"`
-	Status      string `json:"status"`
-	DishCount   int    `json:"dishCount,omitempty"`
-	ItemCount   int    `json:"itemCount,omitempty"`
-	Reason      string `json:"reason,omitempty"`
+	JobID     string `json:"jobId"`
+	Status    string `json:"status"`
+	DishCount int    `json:"dishCount,omitempty"`
+	ItemCount int    `json:"itemCount,omitempty"`
+	Reason    string `json:"reason,omitempty"`
 }

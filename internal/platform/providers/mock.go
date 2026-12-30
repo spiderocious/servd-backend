@@ -273,10 +273,10 @@ func (m *MockPayment) VerifyTransfer(ctx context.Context, providerRef string) (T
 // exercise the transport-failure path. Scripting is one-shot-then-sticky: the scripted value is
 // returned until overwritten, matching MockPayment's style.
 type MockAI struct {
-	log         *slog.Logger
-	scriptJSON  json.RawMessage
-	scriptErr   error
-	scriptSet   bool
+	log        *slog.Logger
+	scriptJSON json.RawMessage
+	scriptErr  error
+	scriptSet  bool
 }
 
 func NewMockAI(log *slog.Logger) *MockAI { return &MockAI{log: log} }
@@ -284,10 +284,18 @@ func (m *MockAI) Name() string           { return "mock" }
 
 // ScriptExtractJSON forces the next ExtractMenu calls to return this raw JSON (and no error). For
 // tests of AIService validation/retry.
-func (m *MockAI) ScriptExtractJSON(raw json.RawMessage) { m.scriptJSON = raw; m.scriptErr = nil; m.scriptSet = true }
+func (m *MockAI) ScriptExtractJSON(raw json.RawMessage) {
+	m.scriptJSON = raw
+	m.scriptErr = nil
+	m.scriptSet = true
+}
 
 // ScriptExtractError forces the next ExtractMenu calls to fail with this error (transport path).
-func (m *MockAI) ScriptExtractError(err error) { m.scriptErr = err; m.scriptJSON = nil; m.scriptSet = true }
+func (m *MockAI) ScriptExtractError(err error) {
+	m.scriptErr = err
+	m.scriptJSON = nil
+	m.scriptSet = true
+}
 
 func (m *MockAI) ExtractMenu(ctx context.Context, req MenuExtractRequest) (AIRawResult, error) {
 	logging.FromContext(ctx, m.log).Info("mock ai extract", "image", mask(req.ImageURL))

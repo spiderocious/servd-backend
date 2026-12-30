@@ -417,6 +417,13 @@ type PayoutAccount struct {
 	IsDefault     bool
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+	UsableFrom    time.Time
+}
+
+type PayoutPin struct {
+	BusinessID uuid.UUID
+	PinHash    string
+	ChangedAt  time.Time
 }
 
 type Plan struct {
@@ -539,6 +546,21 @@ type Subscription struct {
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 	BillingEmail      *string
+}
+
+type SupportRequest struct {
+	ID          uuid.UUID
+	Ref         string
+	Name        string
+	Contact     string
+	Topic       string
+	Message     string
+	Context     string
+	Attachments string
+	SourceApp   string
+	BusinessID  pgtype.UUID
+	Status      string
+	CreatedAt   time.Time
 }
 
 type Table struct {

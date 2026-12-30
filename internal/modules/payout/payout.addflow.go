@@ -317,6 +317,7 @@ func (s *service) ConfirmAddAccount(ctx context.Context, businessID, userID uuid
 	created, err := s.repo.CreateAccount(ctx, db.CreatePayoutAccountParams{
 		BusinessID: businessID, BankCode: pending.BankCode, AccountNumber: pending.Number,
 		AccountName: pending.AccountName, Verified: true, IsDefault: pending.MakeDefault,
+		UsableFrom: time.Now().Add(s.cooldown),
 	})
 	if err != nil {
 		return persist[AccountView]("create account", err)
