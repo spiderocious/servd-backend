@@ -223,6 +223,17 @@ func (p *paystack) ResolveAccount(ctx context.Context, q AccountQuery) (AccountN
 	return AccountName{AccountName: out.Data.AccountName, Resolved: out.Data.AccountName != ""}, nil
 }
 
+// EnsureDestination (sprint 016): Paystack pays to raw bank details on every Transfer (no destination
+// object), so this is just the name-enquiry with an empty ProviderDestinationID. Usable mirrors whether
+// the name resolved.
+func (p *paystack) EnsureDestination(ctx context.Context, q DestinationQuery) (Destination, error) {
+	name, err := p.ResolveAccount(ctx, AccountQuery{BankCode: q.BankCode, AccountNumber: q.AccountNumber})
+	if err != nil {
+		return Destination{}, err
+	}
+	return Destination{AccountName: name.AccountName, Usable: name.Resolved}, nil
+}
+
 // ListBanks reads Paystack's NGN bank list with ONE request (GET /bank?currency=NGN): without cursor
 // mode Paystack returns the whole list at once (~300 banks), so there is nothing to page through. The
 // caller (payout.ProviderBanks) caches the result for 24h, so this runs about once a day. Only active,

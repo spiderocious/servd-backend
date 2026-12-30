@@ -53,13 +53,14 @@ type OTPQueue interface {
 
 // PendingAccount is a name-resolved account awaiting its confirmation code.
 type PendingAccount struct {
-	BusinessID  string `json:"businessId"`
-	UserID      string `json:"userId"`
-	BankCode    string `json:"bankCode"`
-	Number      string `json:"number"`
-	AccountName string `json:"accountName"`
-	MakeDefault bool   `json:"makeDefault"`
-	Email       string `json:"email"`
+	BusinessID            string `json:"businessId"`
+	UserID                string `json:"userId"`
+	BankCode              string `json:"bankCode"`
+	Number                string `json:"number"`
+	AccountName           string `json:"accountName"`
+	ProviderDestinationID string `json:"providerDestinationId"` // Bachs pd_...; empty for Payshiga/Paystack (sprint 016)
+	MakeDefault           bool   `json:"makeDefault"`
+	Email                 string `json:"email"`
 }
 
 // PendingStore parks a PendingAccount between step 1 and step 2.
@@ -148,8 +149,10 @@ func (s *service) bankKnown(ctx context.Context, code string) bool {
 	return false
 }
 
-// resolveName runs the provider name-enquiry. resolved=false (no failure) means the provider answered
-// "no such account"; a failure means the provider itself couldn't be reached.
+// resolveName runs a lightweight name-enquiry for the live typeahead (the Resolve endpoint). It never
+// creates a provider-side object — for Bachs this is NUBAN-shape validation only (the real name lands
+// at EnsureDestination time); for Payshiga/Paystack it's their real name-enquiry. resolved=false (no
+// failure) means "no such account"; a failure means the provider couldn't be reached.
 func (s *service) resolveName(ctx context.Context, bank, acct string) (string, bool, *httpx.Failure) {
 	prov, err := s.provider.Payment(ctx)
 	if err != nil {
@@ -162,6 +165,26 @@ func (s *service) resolveName(ctx context.Context, bank, acct string) (string, b
 		return "", false, &f
 	}
 	return name.AccountName, name.Resolved, nil
+}
+
+// ensureDestination runs the provider's one-call destination lifecycle (sprint 016): it resolves the
+// account holder name AND registers the payout destination (where the provider has one). usable=false
+// (no failure) means the provider answered "can't use this account"; a failure means the provider
+// itself couldn't be reached. destID is the provider-side destination id ("" for Payshiga/Paystack).
+func (s *service) ensureDestination(ctx context.Context, bank, acct string) (name, destID string, usable bool, f *httpx.Failure) {
+	prov, err := s.provider.Payment(ctx)
+	if err != nil {
+		ff := httpx.NewFailure(CodePersist).WithDiagnostic("select provider: " + err.Error())
+		return "", "", false, &ff
+	}
+	dest, err := prov.EnsureDestination(ctx, providers.DestinationQuery{BankCode: bank, AccountNumber: acct, Currency: "NGN"})
+	if err != nil {
+		ff := httpx.NewFailure(CodeProviderDown)
+		return "", "", false, &ff
+	}
+	// A provider that resolves a name but reports it un-usable, or returns an empty name, is treated as
+	// "couldn't confirm this account" — the OTP screen must never show a blank/unresolved holder.
+	return dest.AccountName, dest.ProviderDestinationID, dest.Usable && dest.AccountName != "", nil
 }
 
 // isDuplicate reports whether the business already has this bank+number.
@@ -196,12 +219,13 @@ func (s *service) StartAddAccount(ctx context.Context, businessID, userID uuid.U
 		return fail[AddAccountChallengeView](CodeAccountDuplicate)
 	}
 	// Re-validate server-side with the active provider — the client's earlier live lookup is a
-	// convenience only, never trusted.
-	name, resolved, f := s.resolveName(ctx, bank, acct)
+	// convenience only, never trusted. For a destination-object provider (Bachs) this ALSO registers the
+	// payout destination and returns its id, in the same call (sprint 016).
+	name, destID, usable, f := s.ensureDestination(ctx, bank, acct)
 	if f != nil {
 		return httpx.Err[AddAccountChallengeView](*f)
 	}
-	if !resolved {
+	if !usable {
 		return fail[AddAccountChallengeView](CodeNameMismatch)
 	}
 	email, ok, err := s.repo.OwnerEmail(ctx, businessID, userID)
@@ -218,7 +242,7 @@ func (s *service) StartAddAccount(ctx context.Context, businessID, userID uuid.U
 	}
 	pending := PendingAccount{
 		BusinessID: businessID.String(), UserID: userID.String(), BankCode: bank, Number: acct,
-		AccountName: name, MakeDefault: req.MakeDefault, Email: email,
+		AccountName: name, ProviderDestinationID: destID, MakeDefault: req.MakeDefault, Email: email,
 	}
 	if err := s.flow.Pending.Put(ctx, challengeID, pending); err != nil {
 		return persist[AddAccountChallengeView]("park pending account", err)
@@ -317,7 +341,8 @@ func (s *service) ConfirmAddAccount(ctx context.Context, businessID, userID uuid
 	created, err := s.repo.CreateAccount(ctx, db.CreatePayoutAccountParams{
 		BusinessID: businessID, BankCode: pending.BankCode, AccountNumber: pending.Number,
 		AccountName: pending.AccountName, Verified: true, IsDefault: pending.MakeDefault,
-		UsableFrom: time.Now().Add(s.cooldown),
+		UsableFrom:            time.Now().Add(s.cooldown),
+		ProviderDestinationID: optStr(pending.ProviderDestinationID), // NULL for Payshiga/Paystack (sprint 016)
 	})
 	if err != nil {
 		return persist[AccountView]("create account", err)
@@ -350,6 +375,15 @@ func challengeView(id string, p PendingAccount) AddAccountChallengeView {
 		ChallengeID: id, Email: maskEmail(p.Email), AccountName: p.AccountName,
 		ExpiresIn: int(pendingTTL.Seconds()),
 	}
+}
+
+// optStr maps "" → nil for a nullable text column (sprint 016: provider_destination_id is NULL for the
+// raw-detail providers).
+func optStr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 func newChallengeID() (string, error) {

@@ -221,6 +221,18 @@ func (p *payshiga) ResolveAccount(ctx context.Context, q AccountQuery) (AccountN
 	return AccountName{AccountName: out.Data.AccountName, Resolved: out.Data.AccountName != ""}, nil
 }
 
+// EnsureDestination (sprint 016): Payshiga has no destination-object concept — it pays to raw bank
+// details on every Transfer. So this is just the name-enquiry, returning an empty ProviderDestinationID
+// (the add-account flow treats empty as "not applicable" and stores no destination id). Usable mirrors
+// whether the name resolved.
+func (p *payshiga) EnsureDestination(ctx context.Context, q DestinationQuery) (Destination, error) {
+	name, err := p.ResolveAccount(ctx, AccountQuery{BankCode: q.BankCode, AccountNumber: q.AccountNumber})
+	if err != nil {
+		return Destination{}, err
+	}
+	return Destination{AccountName: name.AccountName, Usable: name.Resolved}, nil
+}
+
 // ListBanks reads Payshiga's cached bank list (GET /banks?currency=NGN → [{id, bankCode, bankName}]).
 // The envelope isn't pinned down in the docs (bare array vs {data:[…]}), so both shapes are accepted.
 func (p *payshiga) ListBanks(ctx context.Context, currency string) ([]Bank, error) {

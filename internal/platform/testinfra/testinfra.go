@@ -98,7 +98,7 @@ func (h *Harness) Truncate(t *testing.T) {
 		         side_sets, sides, items, availability_states, tax_rules, call_reasons,
 		         table_sessions, orders, order_lines, tickets, ticket_line_states,
 		         calls, call_passes, shifts,
-		         ledger_lines, ledger_journals, ledger_accounts, payments, payout_accounts, payouts,
+		         lines, journals, wallets, payments, payout_accounts, payouts,
 		         subscriptions, invoices, admin_users,
 		         outbox_events, idempotency_keys, config_entries
 		RESTART IDENTITY CASCADE`)
@@ -126,6 +126,23 @@ func (h *Harness) Truncate(t *testing.T) {
 		 (NULL, 'Extra plates',   true, 3, true),
 		 (NULL, 'Something else', true, 4, true)`); err != nil {
 		t.Fatalf("testinfra reseed call reasons: %v", err)
+	}
+	// Re-seed Servd's platform wallets (mirrors migration 000036). Truncating `wallets` wiped the
+	// seeds, and the wallet posting engine reads them (fee_revenue/tax_held/subscription_revenue/
+	// provider_clearing/payout_clearing/platform_funding/external). Account numbers match the migration
+	// seeds exactly (asserted by wallet.TestSeedAccountNumbers_MatchMinter). ON CONFLICT keeps it safe
+	// when a shared servd_test db already holds them.
+	if _, err := h.Pool.Exec(ctx, `
+		INSERT INTO wallets (owner_type, owner_id, kind, type, currency, servd_account_no, scheme) VALUES
+		 ('platform', NULL, 'fee_revenue',          'income',    'NGN', '9000000019', '{}'::jsonb),
+		 ('platform', NULL, 'tax_held',             'liability', 'NGN', '9000000027', '{}'::jsonb),
+		 ('platform', NULL, 'subscription_revenue', 'income',    'NGN', '9000000035', '{}'::jsonb),
+		 ('platform', NULL, 'provider_clearing',    'clearing',  'NGN', '9000000043', '{}'::jsonb),
+		 ('platform', NULL, 'payout_clearing',      'clearing',  'NGN', '9000000050', '{}'::jsonb),
+		 ('platform', NULL, 'platform_funding',     'income',    'NGN', '9000000068', '{"allow_negative":true}'::jsonb),
+		 ('platform', NULL, 'external',             'external',   'NGN', '9000000076', '{"allow_negative":true}'::jsonb)
+		ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatalf("testinfra reseed platform wallets: %v", err)
 	}
 	// Flush the test Redis db so cache + rate-limit keys don't bleed between tests.
 	_ = h.Redis.Raw().FlushDB(ctx).Err()

@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
+	"servd/backend/internal/platform/pinref"
 )
 
 // Deps are injected by the composition root. Payouts are OWNER-ONLY (RFC §6h — the owner requests
@@ -30,8 +31,12 @@ type Deps struct {
 	// AccountCooldown is how long a new account waits before it can receive a payout (C-08; 24h in prod).
 	AccountCooldown time.Duration
 	Principal       PrincipalFunc
-	Auth            gin.HandlerFunc
-	RequireOwner    gin.HandlerFunc
+	// SessionID returns the caller's session id (binds a PIN reference to the session). Optional.
+	SessionID func(c *gin.Context) string
+	// PinStore issues/consumes PIN references + lockout (C-08 T0). Required for the PIN routes.
+	PinStore     *pinref.Store
+	Auth         gin.HandlerFunc
+	RequireOwner gin.HandlerFunc
 	// RequireActive blocks a suspended business from the money-moving routes even with a still-valid
 	// access token minted before suspension (BUG-08). Optional — a nil gate is a no-op (tests).
 	RequireActive gin.HandlerFunc
@@ -44,6 +49,7 @@ type Module struct {
 	auth          gin.HandlerFunc
 	requireOwner  gin.HandlerFunc
 	requireActive gin.HandlerFunc
+	pinGuard      pinref.GuardDeps
 }
 
 func New(d Deps) *Module {
@@ -53,20 +59,40 @@ func New(d Deps) *Module {
 	}
 	svc := NewService(NewRepo(d.Pool), d.Provider, d.Balances, banks, d.Log)
 	svc.WithAccountCooldown(d.AccountCooldown)
+	svc.WithPinStore(d.PinStore)
 	if d.OTP != nil && d.OTPQueue != nil && d.Redis != nil {
 		svc.WithAddFlow(AddFlow{OTP: d.OTP, Queue: d.OTPQueue, Pending: RedisPending{Redis: d.Redis}})
 	}
 	return &Module{
-		controller:    newController(svc, d.RU, d.Principal),
+		controller:    newController(svc, d.RU, d.Principal, d.SessionID),
 		Service:       svc,
 		svc:           svc,
 		auth:          d.Auth,
 		requireOwner:  d.RequireOwner,
 		requireActive: d.RequireActive,
+		pinGuard: pinref.GuardDeps{
+			Store:  d.PinStore,
+			HasPin: svc.HasPin,
+			Principal: func(c *gin.Context) (string, string, string, bool) {
+				biz, _, user, ok := d.Principal(c)
+				sid := ""
+				if d.SessionID != nil {
+					sid = d.SessionID(c)
+				}
+				return biz, user, sid, ok
+			},
+			RU: d.RU,
+		},
 	}
 }
 
-func (m *Module) Init(ctx context.Context) error { return messages.MustHave(requiredMessageKeys()...) }
+// PinGuard returns the route guard demanding a valid PIN reference for `purpose` (a no-op when the business has no
+// PIN). Exported so other modules (wallet auto-payout settings) protect their routes with the same infrastructure.
+func (m *Module) PinGuard(purpose string) gin.HandlerFunc { return m.pinGuard.Require(purpose) }
+
+func (m *Module) Init(ctx context.Context) error {
+	return messages.MustHave(append(requiredMessageKeys(), pinref.RequiredMessageKeys()...)...)
+}
 
 // Register mounts the payout routes (RFC §10 owner payouts + §6h bank reference).
 func (m *Module) Register(r *gin.RouterGroup) {
@@ -84,9 +110,9 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	{
 		// the payouts collection
 		owner.GET("/payouts", m.controller.listPayouts)
-		owner.POST("/payouts", m.controller.request)
+		owner.POST("/payouts", m.PinGuard(pinref.PurposeRequest), m.controller.request)
 		owner.GET("/payouts/:id", m.controller.getPayout)
-		owner.POST("/payouts/:id/approve", m.controller.approve)
+		owner.POST("/payouts/:id/approve", m.PinGuard(pinref.PurposeApprove), m.controller.approve)
 		owner.POST("/payouts/:id/reject", m.controller.reject)
 
 		// available balance (RFC §6d.iv)
@@ -94,7 +120,8 @@ func (m *Module) Register(r *gin.RouterGroup) {
 
 		// payout PIN (C-08): status + set/change (the PIN itself is never returned)
 		owner.GET("/payout-pin", m.controller.pinStatus)
-		owner.PUT("/payout-pin", m.controller.setPin)
+		owner.PUT("/payout-pin", m.PinGuard(pinref.PurposePinChange), m.controller.setPin)
+		owner.POST("/payout-pin/verify", m.controller.verifyPin)
 
 		// payout accounts
 		owner.GET("/payout-accounts", m.controller.listAccounts)
@@ -102,7 +129,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		owner.POST("/payout-accounts", m.controller.addAccount)
 		owner.POST("/payout-accounts/confirm", m.controller.confirmAccount)
 		owner.POST("/payout-accounts/resend", m.controller.resendAccountOTP)
-		owner.PATCH("/payout-accounts/:id/default", m.controller.setDefaultAccount)
+		owner.PATCH("/payout-accounts/:id/default", m.PinGuard(pinref.PurposeDefaultAccount), m.controller.setDefaultAccount)
 		// name-enquiry lives under its own prefix so 'resolve' doesn't collide with the :id wildcard.
 		owner.POST("/resolve-account", m.controller.resolve)
 	}

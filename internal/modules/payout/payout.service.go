@@ -8,12 +8,13 @@ import (
 	"time"
 
 	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/modules/wallet"
 	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
-	"servd/backend/internal/platform/ledger"
 	"servd/backend/internal/platform/logging"
 	"servd/backend/internal/platform/money"
+	"servd/backend/internal/platform/pinref"
 	"servd/backend/internal/platform/providers"
 
 	"github.com/google/uuid"
@@ -36,6 +37,14 @@ type service struct {
 	flow     *AddFlow // two-step OTP-confirmed add-account flow; nil ⇒ unavailable
 	// cooldown is how long a newly added account must wait before it can receive a payout (C-08). 0 ⇒ none.
 	cooldown time.Duration
+	// pins issues/consumes PIN references + tracks lockouts (C-08 T0). nil ⇒ VerifyPin unavailable.
+	pins *pinref.Store
+}
+
+// WithPinStore wires the PIN reference store.
+func (s *service) WithPinStore(p *pinref.Store) *service {
+	s.pins = p
+	return s
 }
 
 // WithAccountCooldown sets the new-account cooldown (default none; the composition root passes 24h).
@@ -121,37 +130,7 @@ func (s *service) Balance(ctx context.Context, businessID uuid.UUID) httpx.Servi
 
 // Request records a payout awaiting manager approval (RFC §6h). It checks the available balance up
 // front, but the authoritative hold happens at execution (the ledger post is inside the exec tx).
-// checkPin enforces the payout PIN: nothing to check when the business has none; otherwise the PIN must be
-// supplied and correct. Returns the failure to surface, or nil to proceed.
-func (s *service) checkPin(ctx context.Context, businessID uuid.UUID, pin string) (httpx.Failure, bool) {
-	cur, set, err := s.repo.GetPin(ctx, businessID)
-	if err != nil {
-		return httpx.NewFailure(CodePersist).WithDiagnostic("get pin: " + err.Error()), true
-	}
-	if !set {
-		return httpx.Failure{}, false
-	}
-	if strings.TrimSpace(pin) == "" {
-		return httpx.NewFailure(CodePinRequired), true
-	}
-	if !auth.VerifySecret(pin, cur.PinHash) {
-		return httpx.NewFailure(CodePinWrong), true
-	}
-	return httpx.Failure{}, false
-}
-
-// ApprovePayoutWithPin is ApprovePayout behind the payout PIN gate.
-func (s *service) ApprovePayoutWithPin(ctx context.Context, businessID, id, approvedBy uuid.UUID, pin string) httpx.ServiceResult[PayoutView] {
-	if f, bad := s.checkPin(ctx, businessID, pin); bad {
-		return httpx.Err[PayoutView](f)
-	}
-	return s.ApprovePayout(ctx, businessID, id, approvedBy)
-}
-
 func (s *service) Request(ctx context.Context, businessID uuid.UUID, req RequestReq) httpx.ServiceResult[PayoutView] {
-	if f, bad := s.checkPin(ctx, businessID, req.Pin); bad {
-		return httpx.Err[PayoutView](f)
-	}
 	acctID, err := uuid.Parse(strings.TrimSpace(req.AccountID))
 	if err != nil {
 		return failFields[PayoutView](CodeValidation, map[string]string{"accountId": "invalid"})
@@ -367,14 +346,16 @@ func (s *service) executeOne(ctx context.Context, p db.Payout) error {
 			return nil // already past approved (another worker took it) — skip
 		}
 		proceeded = true
-		// The hold draws money out of the restaurant's available funds into the payout account.
-		// available is credit-grown, so a DEBIT reduces it; payout is the sink we credit.
-		if _, err := ledger.Post(ctx, tr.Tx(), ledger.Spec{
-			BusinessID: p.BusinessID, Kind: ledger.KindPayout, IdempotencyKey: "payout:" + p.IdempotencyKey,
+		// The hold draws money out of the restaurant's available funds into Servd's payout_clearing
+		// (the in-flight float), sprint 015 §7c. available is credit-grown, so a DEBIT reduces it. The
+		// money hasn't left the system yet — the second leg (payout_clearing → external) is posted on
+		// provider success (markCompleted); on failure the hold is reversed (reverseFailed).
+		if _, err := wallet.Post(ctx, tr.Tx(), wallet.Spec{
+			BusinessID: p.BusinessID, Kind: wallet.JKindPayout, IdempotencyKey: "payout:" + p.IdempotencyKey,
 			Memo: "payout " + p.ID.String(),
-			Lines: []ledger.Entry{
-				ledger.Debit(ledger.AccountAvailable, amt),
-				ledger.Credit(ledger.AccountPayout, amt),
+			Lines: []wallet.Entry{
+				wallet.Debit(wallet.Business(p.BusinessID), wallet.KindAvailable, amt),
+				wallet.Credit(wallet.Platform(), wallet.KindPayoutClearing, amt),
 			},
 		}); err != nil {
 			return err
@@ -402,13 +383,17 @@ func (s *service) executeOne(ctx context.Context, p db.Payout) error {
 	if err != nil {
 		return err
 	}
-	bankCode, accountNumber, accountName := "", "", ""
+	bankCode, accountNumber, accountName, destID := "", "", "", ""
 	if found {
 		bankCode, accountNumber, accountName = acct.BankCode, acct.AccountNumber, acct.AccountName
+		if acct.ProviderDestinationID != nil {
+			destID = *acct.ProviderDestinationID // Bachs pd_...; nil (→ "") for Payshiga/Paystack (sprint 016)
+		}
 	}
 	res, terr := prov.Transfer(ctx, providers.TransferReq{
 		Reference: p.IdempotencyKey, Amount: amt, BankCode: bankCode,
 		AccountNumber: accountNumber, AccountName: accountName, Narration: "Servd payout",
+		ProviderDestinationID: destID,
 	})
 	if terr != nil || res.Status == "failed" {
 		reason := "transfer failed"
@@ -434,14 +419,15 @@ func (s *service) executeOne(ctx context.Context, p db.Payout) error {
 // reverseFailed reverses the hold and marks the payout failed, one tx.
 func (s *service) reverseFailed(ctx context.Context, p db.Payout, amt money.Money, reason string) error {
 	if err := s.repo.Tx(ctx, func(tr TxRepository) error {
-		// reverse the hold: put the money back into available (credit it) and drain the payout sink
-		// (debit it) — the exact mirror of the hold, under a distinct idempotency key.
-		if _, err := ledger.Post(ctx, tr.Tx(), ledger.Spec{
-			BusinessID: p.BusinessID, Kind: ledger.KindReversal, IdempotencyKey: "payout-rev:" + p.IdempotencyKey,
+		// reverse the hold: put the money back into the business available (credit it) and drain the
+		// payout_clearing float (debit it) — the exact mirror of the hold, so failed funds return to
+		// available immediately (sprint 015 §7c). Distinct idempotency key from the hold.
+		if _, err := wallet.Post(ctx, tr.Tx(), wallet.Spec{
+			BusinessID: p.BusinessID, Kind: wallet.JKindReversal, IdempotencyKey: "payout-rev:" + p.IdempotencyKey,
 			Memo: "payout reversal " + p.ID.String(),
-			Lines: []ledger.Entry{
-				ledger.Credit(ledger.AccountAvailable, amt),
-				ledger.Debit(ledger.AccountPayout, amt),
+			Lines: []wallet.Entry{
+				wallet.Credit(wallet.Business(p.BusinessID), wallet.KindAvailable, amt),
+				wallet.Debit(wallet.Platform(), wallet.KindPayoutClearing, amt),
 			},
 		}); err != nil {
 			return err
@@ -469,11 +455,79 @@ func (s *service) markCompleted(ctx context.Context, p db.Payout, providerRef, r
 		return err
 	}
 	return s.repo.Tx(ctx, func(tr TxRepository) error {
+		// Second leg (sprint 015 §7c): the money has now left the system. Drain Servd's payout_clearing
+		// float to external, so the clearing balance nets to zero for this payout. Idempotent on its own
+		// key, so a VerifyProcessing re-settle of the same payout is a no-op. Platform-only post (no
+		// business wallet involved) — BusinessID stays set for scoped attribution.
+		amt := money.New(p.AmountMinor, money.Currency(p.Currency))
+		if _, err := wallet.Post(ctx, tr.Tx(), wallet.Spec{
+			BusinessID: p.BusinessID, Kind: wallet.JKindPayout, IdempotencyKey: "payout-sent:" + p.IdempotencyKey,
+			Memo: "payout sent " + p.ID.String(),
+			Lines: []wallet.Entry{
+				wallet.Debit(wallet.Platform(), wallet.KindPayoutClearing, amt),
+				wallet.Credit(wallet.Platform(), wallet.KindExternal, amt),
+			},
+		}); err != nil {
+			return err
+		}
 		bid := p.BusinessID
 		return tr.Enqueue(ctx, EventPayoutCompleted, &bid, nil, payoutEventPayload{
 			PayoutID: p.ID.String(), Status: StatusCompleted, AmountMinor: p.AmountMinor, Currency: p.Currency,
 		})
 	})
+}
+
+// RunAutoPayouts creates + auto-approves a payout for every business with automatic payouts switched on
+// whose available balance clears its configured minimum (sprint 015 §8). Each created payout rides the
+// SAME request → approve → execute path as a manual one — RunAutoPayouts is just a machine requester
+// that also approves (the business opted in via the scheme). Idempotency comes from the balance itself:
+// once a payout holds the funds, the next tick sees a smaller available and won't re-create. A single
+// business failing is logged and the loop continues. Returns how many payouts it created.
+func (s *service) RunAutoPayouts(ctx context.Context, batch int32) (int, error) {
+	cands, err := s.balances.ListAutoPayouts(ctx, money.NGN)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for i, c := range cands {
+		if int32(i) >= batch {
+			break
+		}
+		minAmt := c.Policy.MinAmountMinor
+		if minAmt < 1 {
+			minAmt = 1
+		}
+		if c.Spendable.Amount() < minAmt {
+			continue // not enough cleared to pay out yet
+		}
+		acctID, perr := uuid.Parse(strings.TrimSpace(c.Policy.AccountID))
+		if perr != nil {
+			logging.FromContext(ctx, s.log).Warn("auto-payout: bad account id in scheme",
+				"business", c.BusinessID.String(), "accountId", c.Policy.AccountID)
+			continue
+		}
+		// Request the full spendable balance to the configured account.
+		res := s.Request(ctx, c.BusinessID, RequestReq{AccountID: acctID.String(), AmountMinor: c.Spendable.Amount()})
+		if !res.IsOk() {
+			logging.FromContext(ctx, s.log).Warn("auto-payout: request rejected",
+				"business", c.BusinessID.String(), "code", res.Failure().Code.Identity)
+			continue
+		}
+		pid, perr := uuid.Parse(res.Value().ID)
+		if perr != nil {
+			continue
+		}
+		// Auto-approve it (the business enabled automatic payouts, so the system approves on its behalf;
+		// approvedBy is the business's own id as the system actor). The worker's RunApproved then executes.
+		ap := s.ApprovePayout(ctx, c.BusinessID, pid, c.BusinessID)
+		if !ap.IsOk() {
+			logging.FromContext(ctx, s.log).Warn("auto-payout: approve failed",
+				"business", c.BusinessID.String(), "payout", pid.String(), "code", ap.Failure().Code.Identity)
+			continue
+		}
+		n++
+	}
+	return n, nil
 }
 
 // VerifyProcessing re-checks the provider for processing payouts and settles them (RFC §6h —
@@ -559,13 +613,8 @@ func (s *service) SetPin(ctx context.Context, businessID uuid.UUID, req SetPinRe
 	if !isFourDigits(req.NewPin) {
 		return fail[PinView](CodePinInvalid)
 	}
-	cur, set, err := s.repo.GetPin(ctx, businessID)
-	if err != nil {
-		return persist[PinView]("get pin", err)
-	}
-	if set && !auth.VerifySecret(req.CurrentPin, cur.PinHash) {
-		return fail[PinView](CodePinWrong)
-	}
+	// Changing an existing PIN is authorised at the route by the pinref guard (purpose payout.pin-change);
+	// the service only validates the shape of the new PIN and stores it.
 	hash, err := auth.HashSecret(req.NewPin)
 	if err != nil {
 		return persist[PinView]("hash pin", err)
@@ -575,4 +624,55 @@ func (s *service) SetPin(ctx context.Context, businessID uuid.UUID, req SetPinRe
 		return persist[PinView]("save pin", err)
 	}
 	return httpx.Ok(pinView(saved, true), CodePinSaved)
+}
+
+// HasPin reports whether the business has set a payout PIN (the pinref guard's lookup).
+func (s *service) HasPin(ctx context.Context, businessID string) (bool, error) {
+	id, err := uuid.Parse(businessID)
+	if err != nil {
+		return false, err
+	}
+	_, set, err := s.repo.GetPin(ctx, id)
+	return set, err
+}
+
+// VerifyPin is the ONE place a PIN is checked (C-08 T0): a wrong PIN counts toward the lockout (5 / 15 min),
+// a correct one clears it and mints a short-lived, single-use reference bound to this business/user/session and
+// the requested purpose. The reference — never the PIN — is what protected routes take.
+func (s *service) VerifyPin(ctx context.Context, businessID, userID, sessionID uuid.UUID, req VerifyPinReq) httpx.ServiceResult[PinRefView] {
+	if s.pins == nil {
+		return httpx.Err[PinRefView](httpx.NewFailure(CodePersist).WithDiagnostic("pin store not configured"))
+	}
+	if !pinref.ValidPurpose(req.Purpose) {
+		return failFields[PinRefView](CodeValidation, map[string]string{"purpose": "unknown purpose"})
+	}
+	biz, user := businessID.String(), userID.String()
+	if locked, _, err := s.pins.Locked(ctx, biz, user); err != nil {
+		return persist[PinRefView]("pin lock check", err)
+	} else if locked {
+		return httpx.Err[PinRefView](httpx.NewFailure(pinref.CodeLocked))
+	}
+	cur, set, err := s.repo.GetPin(ctx, businessID)
+	if err != nil {
+		return persist[PinRefView]("get pin", err)
+	}
+	if !set {
+		return httpx.Err[PinRefView](httpx.NewFailure(pinref.CodeNotSet))
+	}
+	if !isFourDigits(req.Pin) || !auth.VerifySecret(req.Pin, cur.PinHash) {
+		locked, _, ferr := s.pins.Fail(ctx, biz, user)
+		if ferr != nil {
+			return persist[PinRefView]("pin fail count", ferr)
+		}
+		if locked {
+			return httpx.Err[PinRefView](httpx.NewFailure(pinref.CodeLocked))
+		}
+		return fail[PinRefView](CodePinWrong)
+	}
+	_ = s.pins.Reset(ctx, biz, user)
+	ref, err := s.pins.Issue(ctx, pinref.Scope{BusinessID: biz, UserID: user, SessionID: sessionID.String(), Purpose: req.Purpose})
+	if err != nil {
+		return persist[PinRefView]("issue pin ref", err)
+	}
+	return httpx.Ok(PinRefView{PinRef: ref, ExpiresInSeconds: int(s.pins.TTL.Seconds())}, CodePinVerified)
 }

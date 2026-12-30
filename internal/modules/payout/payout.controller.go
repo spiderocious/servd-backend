@@ -12,13 +12,17 @@ type controller struct {
 	svc       controllerService
 	ru        *httpx.ResponseUtil
 	principal PrincipalFunc
+	sessionID func(c *gin.Context) string
 }
 
 // PrincipalFunc pulls (businessID, branchScope, userID) off the gin context.
 type PrincipalFunc func(c *gin.Context) (businessID, branchScope, userID string, ok bool)
 
-func newController(svc controllerService, ru *httpx.ResponseUtil, pf PrincipalFunc) *controller {
-	return &controller{svc: svc, ru: ru, principal: pf}
+func newController(svc controllerService, ru *httpx.ResponseUtil, pf PrincipalFunc, sid func(c *gin.Context) string) *controller {
+	if sid == nil {
+		sid = func(*gin.Context) string { return "" }
+	}
+	return &controller{svc: svc, ru: ru, principal: pf, sessionID: sid}
 }
 
 // bizUser returns both the business and the acting user (the user is the approver for approve/reject).
@@ -159,10 +163,7 @@ func (ct *controller) approve(c *gin.Context) {
 	if !ok {
 		return
 	}
-	// The body is optional (older clients send none): it only carries the payout PIN.
-	var body ApproveReq
-	_ = c.ShouldBindJSON(&body)
-	httpx.Result(ct.ru, c, ct.svc.ApprovePayoutWithPin(c.Request.Context(), biz, id, user, body.Pin))
+	httpx.Result(ct.ru, c, ct.svc.ApprovePayout(c.Request.Context(), biz, id, user))
 }
 
 func (ct *controller) reject(c *gin.Context) {
@@ -219,4 +220,18 @@ func (ct *controller) setPin(c *gin.Context) {
 		return
 	}
 	httpx.Result(ct.ru, c, ct.svc.SetPin(c.Request.Context(), biz, req))
+}
+
+// verifyPin exchanges a PIN for a purpose-bound, single-use reference (the only route a PIN is ever sent to).
+func (ct *controller) verifyPin(c *gin.Context) {
+	biz, user, ok := ct.bizUser(c)
+	if !ok {
+		return
+	}
+	var req VerifyPinReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	sid, _ := uuid.Parse(ct.sessionID(c))
+	httpx.Result(ct.ru, c, ct.svc.VerifyPin(c.Request.Context(), biz, user, sid, req))
 }

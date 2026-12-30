@@ -36,6 +36,11 @@ var (
 	// Servd stored for this payment. We refuse to capture (fulfilling the wrong total is the exact
 	// hazard the provider docs warn about) — the payment is held for review, not marked paid.
 	CodeAmountMismatch = codes.New("SV-PAY-ERR-0024", "payment.amount_mismatch", codes.SevConflict, http.StatusConflict)
+	// CodeRefundChargeRefMissing: a Bachs payment can only be refunded once its charge id ("ch_...",
+	// stored in charge_ref) has been captured on verify/webhook. Refunding before that would send the
+	// wrong identifier (the checkout_id), so we fail cleanly instead — the refund can be retried once the
+	// charge settles and the charge_ref lands. Sprint 016.
+	CodeRefundChargeRefMissing = codes.New("SV-PAY-ERR-0025", "payment.refund_charge_ref_missing", codes.SevConflict, http.StatusConflict)
 
 	// webhook
 	CodeWebhookBadSig = codes.New("SV-PAY-ERR-0030", "payment.webhook_bad_signature", codes.SevForbidden, http.StatusUnauthorized)

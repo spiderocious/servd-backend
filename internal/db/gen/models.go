@@ -230,6 +230,7 @@ type Invoice struct {
 	PlanCode       *string
 	PlanName       *string
 	Cycle          *string
+	ChargeKind     *string
 }
 
 type Item struct {
@@ -252,17 +253,9 @@ type Item struct {
 	UpdatedAt      time.Time
 }
 
-type LedgerAccount struct {
-	ID         uuid.UUID
-	BusinessID uuid.UUID
-	Kind       string
-	Currency   string
-	CreatedAt  time.Time
-}
-
-type LedgerJournal struct {
+type Journal struct {
 	ID             uuid.UUID
-	BusinessID     uuid.UUID
+	BusinessID     pgtype.UUID
 	Kind           string
 	IdempotencyKey string
 	Currency       string
@@ -272,10 +265,10 @@ type LedgerJournal struct {
 	CreatedAt      time.Time
 }
 
-type LedgerLine struct {
+type Line struct {
 	ID          uuid.UUID
 	JournalID   uuid.UUID
-	AccountID   uuid.UUID
+	WalletID    uuid.UUID
 	Direction   string
 	AmountMinor int64
 	CreatedAt   time.Time
@@ -387,6 +380,7 @@ type Payment struct {
 	CardLast4      *string
 	BankName       *string
 	UssdCode       *string
+	ChargeRef      *string
 }
 
 type Payout struct {
@@ -408,16 +402,17 @@ type Payout struct {
 }
 
 type PayoutAccount struct {
-	ID            uuid.UUID
-	BusinessID    uuid.UUID
-	BankCode      string
-	AccountNumber string
-	AccountName   string
-	Verified      bool
-	IsDefault     bool
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	UsableFrom    time.Time
+	ID                    uuid.UUID
+	BusinessID            uuid.UUID
+	BankCode              string
+	AccountNumber         string
+	AccountName           string
+	Verified              bool
+	IsDefault             bool
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+	UsableFrom            time.Time
+	ProviderDestinationID *string
 }
 
 type PayoutPin struct {
@@ -546,6 +541,9 @@ type Subscription struct {
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 	BillingEmail      *string
+	Purpose           string
+	CardCustomerRef   *string
+	RemainderMinor    int64
 }
 
 type SupportRequest struct {
@@ -683,4 +681,20 @@ type VariationSet struct {
 	BusinessID  uuid.UUID
 	Name        string
 	CreatedAt   time.Time
+}
+
+type Wallet struct {
+	ID             uuid.UUID
+	OwnerType      string
+	OwnerID        pgtype.UUID
+	Kind           string
+	Type           string
+	Currency       string
+	ServdAccountNo string
+	Scheme         string
+	Limits         string
+	Status         string
+	Metadata       string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }

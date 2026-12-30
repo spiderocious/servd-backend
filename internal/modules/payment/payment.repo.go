@@ -64,6 +64,9 @@ func (r *pgRepo) GetPaymentByProviderRef(ctx context.Context, provider, provider
 func (r *pgRepo) SetProviderRef(ctx context.Context, id uuid.UUID, providerRef string, hostedURL *string) error {
 	return r.q.SetPaymentProviderRef(ctx, db.SetPaymentProviderRefParams{ProviderRef: &providerRef, HostedUrl: hostedURL, ID: id})
 }
+func (r *pgRepo) SetChargeRef(ctx context.Context, id uuid.UUID, chargeRef string) error {
+	return r.q.SetPaymentChargeRef(ctx, db.SetPaymentChargeRefParams{ChargeRef: &chargeRef, ID: id})
+}
 func (r *pgRepo) ListForOrder(ctx context.Context, orderID uuid.UUID) ([]db.Payment, error) {
 	return r.q.ListPaymentsForOrder(ctx, pgtype.UUID{Bytes: orderID, Valid: true})
 }
@@ -110,7 +113,9 @@ func (r *txRepo) LockPaymentForUpdate(ctx context.Context, businessID, paymentID
 }
 
 func (r *txRepo) SumRefundedMinor(ctx context.Context, paymentID uuid.UUID) (int64, error) {
-	return r.q.SumRefundedMinorForPayment(ctx, pgtype.UUID{Bytes: paymentID, Valid: true})
+	// Sprint 015: cumulative already-refunded minor now reads the wallet ledger (debit lines on the
+	// business pending/available across the payment's refund journals), replacing the old ledger query.
+	return r.q.SumRefundedMinorForWalletPayment(ctx, pgtype.UUID{Bytes: paymentID, Valid: true})
 }
 
 func (r *txRepo) CreatePayment(ctx context.Context, p db.CreatePaymentParams) (db.Payment, error) {
@@ -130,6 +135,10 @@ func (r *txRepo) MarkSuccessful(ctx context.Context, id uuid.UUID, providerRef *
 		return db.Payment{}, false, nil // already not pending (idempotent replay)
 	}
 	return p, err == nil, err
+}
+
+func (r *txRepo) SetChargeRef(ctx context.Context, id uuid.UUID, chargeRef string) error {
+	return r.q.SetPaymentChargeRef(ctx, db.SetPaymentChargeRefParams{ChargeRef: &chargeRef, ID: id})
 }
 
 // blankToNilP maps an empty string to a nil *string so a COALESCE in SQL keeps any existing value.

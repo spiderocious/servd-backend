@@ -70,6 +70,39 @@ func (f *fakeRepo) GetForBusiness(ctx context.Context, businessID uuid.UUID) (db
 	s, ok := f.subs[businessID]
 	return s, ok, nil
 }
+func (f *fakeRepo) GetForBusinessPurpose(ctx context.Context, businessID uuid.UUID, purpose string) (db.Subscription, bool, error) {
+	s, ok := f.subs[businessID]
+	if ok && s.Purpose != "" && s.Purpose != purpose {
+		return db.Subscription{}, false, nil
+	}
+	return s, ok, nil
+}
+func (f *fakeRepo) Activate(ctx context.Context, id uuid.UUID, authRef, customerRef string, remainderMinor int64, periodEnd time.Time) (db.Subscription, bool, error) {
+	for bid, s := range f.subs {
+		if s.ID == id && s.Status == StatusPendingSetup {
+			s.Status = StatusActive
+			s.CardAuthRef = &authRef
+			if customerRef != "" {
+				s.CardCustomerRef = &customerRef
+			}
+			s.RemainderMinor = remainderMinor
+			s.CurrentPeriodEnd = &periodEnd
+			f.subs[bid] = s
+			return s, true, nil
+		}
+	}
+	return db.Subscription{}, false, nil
+}
+func (f *fakeRepo) SetRemainder(ctx context.Context, id uuid.UUID, remainderMinor int64) (db.Subscription, error) {
+	for bid, s := range f.subs {
+		if s.ID == id {
+			s.RemainderMinor = remainderMinor
+			f.subs[bid] = s
+			return s, nil
+		}
+	}
+	return db.Subscription{}, nil
+}
 func (f *fakeRepo) GetSubscription(ctx context.Context, id uuid.UUID) (db.Subscription, bool, error) {
 	for _, s := range f.subs {
 		if s.ID == id {
@@ -82,6 +115,7 @@ func (f *fakeRepo) CreateSubscription(ctx context.Context, p db.CreateSubscripti
 	s := db.Subscription{
 		ID: uuid.New(), BusinessID: p.BusinessID, PlanID: p.PlanID, Cycle: p.Cycle, Status: p.Status,
 		Provider: p.Provider, CardAuthRef: p.CardAuthRef, TrialEndsAt: p.TrialEndsAt, CurrentPeriodEnd: p.CurrentPeriodEnd,
+		Purpose: p.Purpose, CardCustomerRef: p.CardCustomerRef, RemainderMinor: p.RemainderMinor,
 	}
 	f.subs[p.BusinessID] = s
 	return s, nil
@@ -93,9 +127,12 @@ func (f *fakeRepo) SetPlan(ctx context.Context, businessID, id, planID uuid.UUID
 	f.subs[businessID] = s
 	return s, nil
 }
-func (f *fakeRepo) SetCardAuth(ctx context.Context, businessID, id uuid.UUID, authRef, provider string) (db.Subscription, error) {
+func (f *fakeRepo) SetCardAuth(ctx context.Context, businessID, id uuid.UUID, authRef, customerRef, provider string) (db.Subscription, error) {
 	s := f.subs[businessID]
 	s.CardAuthRef, s.Provider = &authRef, provider
+	if customerRef != "" {
+		s.CardCustomerRef = &customerRef
+	}
 	f.subs[businessID] = s
 	return s, nil
 }
@@ -151,6 +188,10 @@ func (f *fakeRepo) GetInvoice(ctx context.Context, businessID, id uuid.UUID) (db
 type fakeTx struct{ f *fakeRepo }
 
 func (t *fakeTx) Tx() pgx.Tx { return nil }
+func (t *fakeTx) Activate(ctx context.Context, id uuid.UUID, authRef, customerRef string, remainderMinor int64, pe time.Time) (db.Subscription, bool, error) {
+	return db.Subscription{}, true, nil
+}
+func (t *fakeTx) ZeroRemainder(ctx context.Context, id uuid.UUID) error { return nil }
 func (t *fakeTx) Renew(ctx context.Context, id uuid.UUID, pe time.Time) (db.Subscription, error) {
 	return db.Subscription{}, nil
 }
@@ -177,6 +218,10 @@ func (t *fakeTx) Enqueue(ctx context.Context, kind string, _, _ *uuid.UUID, _ an
 type fakeProvider struct{}
 
 func (fakeProvider) Payment(ctx context.Context) (providers.PaymentProvider, error) {
+	return providers.NewMockPayment(slog.New(slog.NewTextHandler(io.Discard, nil))), nil
+}
+
+func (fakeProvider) PaymentNamed(ctx context.Context, name string) (providers.PaymentProvider, error) {
 	return providers.NewMockPayment(slog.New(slog.NewTextHandler(io.Discard, nil))), nil
 }
 
@@ -244,7 +289,7 @@ func TestGetBilling_NoSubscription(t *testing.T) {
 func TestGetBilling_OK(t *testing.T) {
 	f := newFakeRepo()
 	biz := uuid.New()
-	f.seed(biz, "starter", StatusTrialing, CycleMonthly, false)
+	f.seed(biz, "starter", StatusPendingSetup, CycleMonthly, false)
 	res := newSvc(f).GetBilling(context.Background(), biz)
 	assertOk(t, res, CodeBillingDetail)
 	v := res.Value()
@@ -263,7 +308,7 @@ func TestGetBilling_OK(t *testing.T) {
 func TestSetBillingContact_SetAndClear(t *testing.T) {
 	f := newFakeRepo()
 	biz := uuid.New()
-	f.seed(biz, "starter", StatusTrialing, CycleMonthly, false)
+	f.seed(biz, "starter", StatusPendingSetup, CycleMonthly, false)
 	svc := newSvc(f)
 
 	set := svc.SetBillingContact(context.Background(), biz, SetBillingContactReq{Email: "billing@diner.test"})
@@ -284,7 +329,7 @@ func TestSetBillingContact_SetAndClear(t *testing.T) {
 func TestSetBillingContact_ValidationAndNotFound(t *testing.T) {
 	f := newFakeRepo()
 	biz := uuid.New()
-	f.seed(biz, "starter", StatusTrialing, CycleMonthly, false)
+	f.seed(biz, "starter", StatusPendingSetup, CycleMonthly, false)
 	svc := newSvc(f)
 
 	assertFail(t, svc.SetBillingContact(context.Background(), biz, SetBillingContactReq{Email: "not-an-email"}), CodeValidation)
@@ -309,7 +354,7 @@ func TestChangePlan(t *testing.T) {
 
 	t.Run("trialing may change without a card yet", func(t *testing.T) {
 		f := newFakeRepo()
-		f.seed(biz, "starter", StatusTrialing, CycleMonthly, false)
+		f.seed(biz, "starter", StatusPendingSetup, CycleMonthly, false)
 		assertOk(t, newSvc(f).ChangePlan(ctx, biz, ChangePlanReq{PlanCode: "pro", Cycle: CycleMonthly}), CodePlanChanged)
 	})
 
@@ -357,7 +402,7 @@ func TestInitiateCardSetup(t *testing.T) {
 
 	t.Run("returns a hosted url for a real subscription", func(t *testing.T) {
 		f := newFakeRepo()
-		f.seed(biz, "starter", StatusTrialing, CycleMonthly, false)
+		f.seed(biz, "starter", StatusPendingSetup, CycleMonthly, false)
 		res := newSvc(f).InitiateCardSetup(ctx, biz, "owner@shop.com")
 		if !res.IsOk() {
 			t.Fatalf("initiate card setup failed: %s / %s", res.Failure().Code.Identity, res.Failure().Diagnostic)
@@ -398,7 +443,7 @@ func TestPauseResumeStateMachine(t *testing.T) {
 
 	t.Run("can't pause a trialing sub", func(t *testing.T) {
 		f := newFakeRepo()
-		f.seed(biz, "pro", StatusTrialing, CycleMonthly, true)
+		f.seed(biz, "pro", StatusPendingSetup, CycleMonthly, true)
 		assertFail(t, newSvc(f).Pause(ctx, biz, PauseReq{Months: 1}), CodeNotPausable)
 	})
 
@@ -464,7 +509,7 @@ func TestFeatureGate_TrialGetsFullAccess(t *testing.T) {
 	biz := uuid.New()
 	f := newFakeRepo()
 	svc := newSvc(f)
-	f.seed(biz, "starter", StatusTrialing, CycleMonthly, false)
+	f.seed(biz, "starter", StatusPendingSetup, CycleMonthly, false)
 	end := svc.now().Add(24 * time.Hour)
 	sub := f.subs[biz]
 	sub.TrialEndsAt = &end
@@ -505,7 +550,7 @@ func TestEnsureTrialingIdempotent(t *testing.T) {
 		t.Fatalf("ensure trialing: %v", err)
 	}
 	got := f.subs[biz]
-	if got.Status != StatusTrialing {
+	if got.Status != StatusPendingSetup {
 		t.Fatalf("status = %s, want trialing", got.Status)
 	}
 	if got.TrialEndsAt == nil || !got.TrialEndsAt.Equal(fixed.AddDate(0, 0, 14)) {

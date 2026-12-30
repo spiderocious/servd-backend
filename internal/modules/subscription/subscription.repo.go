@@ -23,6 +23,15 @@ func NewRepo(pool *pgxpool.Pool) Repository { return &pgRepo{pool: pool, q: db.N
 
 func noRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
 
+// optStr maps "" → nil for a nullable text column (sprint 016: card_customer_ref is NULL for one-slot
+// providers).
+func optStr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 func (r *pgRepo) Tx(ctx context.Context, fn func(TxRepository) error) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -64,6 +73,13 @@ func (r *pgRepo) GetForBusiness(ctx context.Context, businessID uuid.UUID) (db.S
 	}
 	return s, err == nil, err
 }
+func (r *pgRepo) GetForBusinessPurpose(ctx context.Context, businessID uuid.UUID, purpose string) (db.Subscription, bool, error) {
+	s, err := r.q.GetSubscriptionForBusinessPurpose(ctx, db.GetSubscriptionForBusinessPurposeParams{BusinessID: businessID, Purpose: purpose})
+	if noRows(err) {
+		return db.Subscription{}, false, nil
+	}
+	return s, err == nil, err
+}
 func (r *pgRepo) GetSubscription(ctx context.Context, id uuid.UUID) (db.Subscription, bool, error) {
 	s, err := r.q.GetSubscription(ctx, id)
 	if noRows(err) {
@@ -77,8 +93,23 @@ func (r *pgRepo) CreateSubscription(ctx context.Context, p db.CreateSubscription
 func (r *pgRepo) SetPlan(ctx context.Context, businessID, id, planID uuid.UUID, cycle string) (db.Subscription, error) {
 	return r.q.SetSubscriptionPlan(ctx, db.SetSubscriptionPlanParams{PlanID: planID, Cycle: cycle, ID: id, BusinessID: businessID})
 }
-func (r *pgRepo) SetCardAuth(ctx context.Context, businessID, id uuid.UUID, authRef, provider string) (db.Subscription, error) {
-	return r.q.SetSubscriptionCardAuth(ctx, db.SetSubscriptionCardAuthParams{CardAuthRef: &authRef, Provider: provider, ID: id, BusinessID: businessID})
+func (r *pgRepo) SetCardAuth(ctx context.Context, businessID, id uuid.UUID, authRef, customerRef, provider string) (db.Subscription, error) {
+	return r.q.SetSubscriptionCardAuth(ctx, db.SetSubscriptionCardAuthParams{
+		CardAuthRef: &authRef, CardCustomerRef: optStr(customerRef), Provider: provider, ID: id, BusinessID: businessID,
+	})
+}
+func (r *pgRepo) Activate(ctx context.Context, id uuid.UUID, authRef, customerRef string, remainderMinor int64, periodEnd time.Time) (db.Subscription, bool, error) {
+	s, err := r.q.ActivateSubscription(ctx, db.ActivateSubscriptionParams{
+		CardAuthRef: &authRef, CardCustomerRef: optStr(customerRef), RemainderMinor: remainderMinor,
+		CurrentPeriodEnd: &periodEnd, ID: id,
+	})
+	if noRows(err) {
+		return db.Subscription{}, false, nil // not pending_setup — already activated/cancelled
+	}
+	return s, err == nil, err
+}
+func (r *pgRepo) SetRemainder(ctx context.Context, id uuid.UUID, remainderMinor int64) (db.Subscription, error) {
+	return r.q.SetSubscriptionRemainder(ctx, db.SetSubscriptionRemainderParams{RemainderMinor: remainderMinor, ID: id})
 }
 func (r *pgRepo) Pause(ctx context.Context, businessID, id uuid.UUID, until *time.Time) (db.Subscription, bool, error) {
 	s, err := r.q.PauseSubscription(ctx, db.PauseSubscriptionParams{PausedUntil: until, ID: id, BusinessID: businessID})
@@ -133,8 +164,22 @@ type txRepo struct {
 
 func (r *txRepo) Tx() pgx.Tx { return r.tx }
 
+func (r *txRepo) Activate(ctx context.Context, id uuid.UUID, authRef, customerRef string, remainderMinor int64, pe time.Time) (db.Subscription, bool, error) {
+	s, err := r.q.ActivateSubscription(ctx, db.ActivateSubscriptionParams{
+		CardAuthRef: optStr(authRef), CardCustomerRef: optStr(customerRef), RemainderMinor: remainderMinor,
+		CurrentPeriodEnd: &pe, ID: id,
+	})
+	if noRows(err) {
+		return db.Subscription{}, false, nil // not pending_setup — idempotent no-op
+	}
+	return s, err == nil, err
+}
 func (r *txRepo) Renew(ctx context.Context, id uuid.UUID, pe time.Time) (db.Subscription, error) {
 	return r.q.RenewSubscription(ctx, db.RenewSubscriptionParams{CurrentPeriodEnd: &pe, ID: id})
+}
+func (r *txRepo) ZeroRemainder(ctx context.Context, id uuid.UUID) error {
+	_, err := r.q.SetSubscriptionRemainder(ctx, db.SetSubscriptionRemainderParams{RemainderMinor: 0, ID: id})
+	return err
 }
 func (r *txRepo) MarkPastDue(ctx context.Context, id uuid.UUID) (db.Subscription, error) {
 	return r.q.MarkSubscriptionPastDue(ctx, id)

@@ -1,0 +1,5 @@
+-- Reverse of 000032.
+DROP TABLE IF EXISTS lines;
+DROP TABLE IF EXISTS journals;
+DROP TABLE IF EXISTS wallets;
+DROP SEQUENCE IF EXISTS wallet_account_seq;

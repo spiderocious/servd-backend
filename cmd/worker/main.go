@@ -20,9 +20,9 @@ import (
 	"servd/backend/internal/modules/payment"
 	"servd/backend/internal/modules/payout"
 	"servd/backend/internal/modules/subscription"
+	"servd/backend/internal/modules/wallet"
 	"servd/backend/internal/platform/config"
 	"servd/backend/internal/platform/exportjob"
-	"servd/backend/internal/platform/ledger"
 	"servd/backend/internal/platform/logging"
 	"servd/backend/internal/platform/metrics"
 	"servd/backend/internal/platform/mongo"
@@ -106,7 +106,7 @@ func run() error {
 
 	// Ledger-imbalance probe (RFC §6d.iii): the servd_ledger_imbalance gauge must always read 0; any
 	// non-zero value is a sev-1 alarm. The worker recomputes it on a slow tick from the live ledger.
-	go reportLedgerImbalance(ctx, ledger.NewReader(pg.Pool()), log)
+	go reportLedgerImbalance(ctx, wallet.NewReader(pg.Pool()), log)
 
 	// Provider registry for the money-movement schedulers (RFC §6e, §6h). Same global selection as
 	// the api process, resolved at call time from the config store.
@@ -119,8 +119,19 @@ func run() error {
 
 	// Payout execution + verification (RFC §6h): execute approved payouts via the provider Transfer
 	// (debiting available in the same tx), then verify-before-retry the ones still processing.
-	payoutSvc := payout.NewService(payout.NewRepo(pg.Pool()), registry, ledger.NewReader(pg.Pool()), payout.StaticBanks{}, log)
+	payoutSvc := payout.NewService(payout.NewRepo(pg.Pool()), registry, wallet.NewReader(pg.Pool()), payout.StaticBanks{}, log)
 	go runPayouts(ctx, payoutSvc, log)
+
+	// Settlement sweep (sprint 015 §8): clear matured card funds from each business `pending` wallet to
+	// its `available` wallet, so "In settlement" money becomes withdrawable after its clearing window
+	// (card T+1 by default). A stopped worker ⇒ card money never clears to available; the sweep is on
+	// the money-availability critical path, like payouts/renewals.
+	sweeper := wallet.NewSweeper(pg.Pool(), cfg.Wallet.CardClearingWindow, log)
+	go runSettlementSweep(ctx, sweeper, log)
+
+	// Automatic payouts (sprint 015 §8/§9): for every business that turned auto-payout on, create +
+	// auto-approve a payout of its cleared balance, which then rides the normal payout execution above.
+	go runAutoPayouts(ctx, payoutSvc, log)
 
 	// Payment reconcile (poll-first, RFC §6): the PRIMARY settle channel for order payments — verify
 	// pending charges against the provider on a schedule (the on-demand "I've paid" poll + a backstop
@@ -243,6 +254,54 @@ func runPayouts(ctx context.Context, svc payout.Service, log *slog.Logger) {
 				log.Warn("payout verify tick failed", "err", err.Error())
 			} else if n > 0 {
 				log.Info("payouts settled on verify", "count", n)
+			}
+		}
+	}
+}
+
+// runSettlementSweep ticks every 60s, clearing matured card funds from each business `pending` wallet
+// to its `available` wallet (sprint 015 §8). 60s keeps a cleared sale withdrawable within a minute of
+// its window elapsing, which is far finer than the window itself (T+1). The PendingToSweep query nets
+// out prior sweeps, so a tick with nothing matured is a cheap no-op. Errors are logged; the loop lives.
+func runSettlementSweep(ctx context.Context, sw *wallet.Sweeper, log *slog.Logger) {
+	t := time.NewTicker(60 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := sw.RunSweep(ctx, 200)
+			if err != nil {
+				log.Warn("settlement sweep tick failed", "err", err.Error())
+				continue
+			}
+			if n > 0 {
+				log.Info("wallets settled pending→available", "count", n)
+			}
+		}
+	}
+}
+
+// runAutoPayouts ticks every 1h, creating + auto-approving a payout for every business that turned
+// automatic payouts on whose cleared balance clears its minimum (sprint 015 §8). Hourly is fine — the
+// feature is "send my balance daily at ~6am"; the per-business scheme carries the preferred time, and a
+// created payout rides the normal execution loop. Errors per business are handled inside the service.
+func runAutoPayouts(ctx context.Context, svc payout.Service, log *slog.Logger) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := svc.RunAutoPayouts(ctx, 200)
+			if err != nil {
+				log.Warn("auto-payout tick failed", "err", err.Error())
+				continue
+			}
+			if n > 0 {
+				log.Info("automatic payouts created", "count", n)
 			}
 		}
 	}
@@ -383,7 +442,7 @@ func reportAiSnapDepth(ctx context.Context, q *queue.Queue, log *slog.Logger) {
 // reportLedgerImbalance recomputes the ledger-imbalance count on a 30s tick and publishes it to the
 // gauge. A balanced ledger always reads 0; a non-zero reading means a journal's lines don't sum to
 // zero — data corruption, a sev-1 page. The probe is cheap (one grouped aggregate).
-func reportLedgerImbalance(ctx context.Context, r *ledger.Reader, log *slog.Logger) {
+func reportLedgerImbalance(ctx context.Context, r *wallet.Reader, log *slog.Logger) {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for {

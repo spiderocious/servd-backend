@@ -109,6 +109,24 @@ func (r *Registry) Payment(ctx context.Context) (PaymentProvider, error) {
 	return nil, fmt.Errorf("providers: no Payment impl registered for %q", name)
 }
 
+// PaymentNamed resolves a SPECIFIC registered PaymentProvider by name, regardless of which one is
+// currently globally active (sprint 016). The subscription renewal scheduler uses this so a recurring
+// charge always hits the provider the subscription's card was set up on — never whichever provider
+// happens to be active platform-wide. Errors (never panics) if the name isn't registered, e.g. a
+// provider whose API key was removed after a subscription was set up on it: the caller treats that as
+// a transient charge failure (dunning), not a crash. An empty name falls back to the active provider.
+func (r *Registry) PaymentNamed(ctx context.Context, name string) (PaymentProvider, error) {
+	if name == "" {
+		return r.Payment(ctx)
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if impl, ok := r.payment[name]; ok {
+		return impl, nil
+	}
+	return nil, fmt.Errorf("providers: no Payment impl registered for %q", name)
+}
+
 // Vision returns the active MenuVision impl (global selection).
 func (r *Registry) Vision(ctx context.Context) (MenuVision, error) {
 	name := r.cfg.GetString(ctx, KeyVision, "mock", nil, nil)

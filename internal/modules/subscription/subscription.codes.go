@@ -31,6 +31,10 @@ var (
 	CodeValidation = codes.New("SV-SUB-ERR-0001", "subscription.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 	CodeBadCycle   = codes.New("SV-SUB-ERR-0002", "subscription.bad_cycle", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 	CodeBadPause   = codes.New("SV-SUB-ERR-0003", "subscription.bad_pause_window", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	// CodeBillingEmailUndeliverable — the provider rejected the billing email because its domain can't
+	// receive mail, so receipts/payment notices would never arrive (sprint 016). A clean 422 on the
+	// email field, not a provider-down: the owner fixes their billing contact and retries.
+	CodeBillingEmailUndeliverable = codes.New("SV-SUB-ERR-0004", "subscription.billing_email_undeliverable", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 
 	// not found
 	CodePlanNotFound    = codes.New("SV-SUB-ERR-0010", "subscription.plan_not_found", codes.SevNotFound, http.StatusNotFound)

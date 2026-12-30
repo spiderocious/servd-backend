@@ -34,6 +34,7 @@ import (
 	tablemod "servd/backend/internal/modules/table"
 	"servd/backend/internal/modules/tax"
 	"servd/backend/internal/modules/upload"
+	"servd/backend/internal/modules/wallet"
 	"servd/backend/internal/platform/ai"
 	"servd/backend/internal/platform/audit"
 	"servd/backend/internal/platform/auth"
@@ -43,13 +44,13 @@ import (
 	"servd/backend/internal/platform/exportjob"
 	"servd/backend/internal/platform/geoip"
 	"servd/backend/internal/platform/httpx"
-	"servd/backend/internal/platform/ledger"
 	"servd/backend/internal/platform/metrics"
 	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/mongo"
 	"servd/backend/internal/platform/notify"
 	"servd/backend/internal/platform/otpdelivery"
 	"servd/backend/internal/platform/outbox"
+	"servd/backend/internal/platform/pinref"
 	"servd/backend/internal/platform/postgres"
 	"servd/backend/internal/platform/providers"
 	"servd/backend/internal/platform/queue"
@@ -463,6 +464,9 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	s.subSvc = subscriptionMod.Service
 	// Start the 14-day trial when a new business signs up (one-way seam; identity holds only a func).
 	identityMod.SetOnboardingHook(subscriptionMod.Service.EnsureTrialing)
+	// Route card-setup-completion webhooks (Bachs payment_method.saved) from the payment webhook
+	// endpoint to the subscription module, which owns card-on-file lifecycle (sprint 016).
+	paymentMod.SetCardSetupHook(subscriptionMod.Service.HandleCardSetupWebhook)
 
 	// Payout: restaurant withdrawals (RFC §6h). Name-enquiry + manager approval + provider Transfer,
 	// with the available→payout ledger move in the same tx as the status flip and a verify-before-
@@ -472,7 +476,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		RU:       ru,
 		Log:      log,
 		Provider: registry,
-		Balances: ledger.NewReader(pg.Pool()),
+		Balances: wallet.NewReader(pg.Pool()),
 		// The active provider's own bank list (cached in Redis, static NIP list as last-resort fallback).
 		Banks:         payout.ProviderBanks{Provider: registry, Redis: rc.Raw(), Log: log},
 		OTP:           otpStore,
@@ -484,6 +488,14 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		RequireActive: requireActiveBusiness,
 		// C-08: a newly added payout account can receive payouts after this cooldown (default 24h; "0" disables).
 		AccountCooldown: payoutAccountCooldown(),
+		// C-08 T0: PIN references (verify route + route guards) — Redis-backed, lockout 5 wrong / 15 min.
+		PinStore: pinref.New(rc.Raw()),
+		SessionID: func(c *gin.Context) string {
+			if p, ok := identity.CurrentPrincipal(c); ok {
+				return p.SessionID
+			}
+			return ""
+		},
 	})
 	if err := payoutMod.Init(ctx); err != nil {
 		return nil, err
@@ -590,7 +602,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	snapPhoneMod := snapphone.New(snapphone.Deps{
 		Redis: rc.Raw(), Presigner: uploadMod, RU: ru, Principal: menuPrincipal,
 		Auth: identityMod.Authenticator(), RequireOwner: identityMod.RequireOwner(),
-		PhoneBaseURL: getenvDefault("OWNER_BASE_URL", "https://app.getservd.io"),
+		PhoneBaseURL: getenvDefault("OWNER_BASE_URL", "https://owner.getservd.io"),
 	})
 	if err := snapPhoneMod.Init(); err != nil {
 		return nil, err
@@ -649,6 +661,33 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		return nil, err
 	}
 	adminMod.Register(v1)
+
+	// Wallet HTTP surface (sprint 015 §9/§10): the admin money console (Servd's own balances, a wallet
+	// directory by servd_account_number, a wallet's journal feed, an audited top-up from platform_funding,
+	// and freeze) + the owner Finance wallet read (available/pending). The posting engine + Reader are
+	// separate seams the money modules already use directly; this mounts only the read/admin routes. Admin
+	// routes reuse the admin module's auth + the admin:money permission; the owner route uses identity's
+	// authenticator. Built AFTER admin so its auth middleware is available.
+	walletMod := wallet.New(wallet.Deps{
+		Pool:              pg.Pool(),
+		RU:                ru,
+		Currency:          cfg.Currency,
+		Log:               log,
+		AdminAuth:         adminMod.Authenticator(),
+		RequireAdminMoney: adminMod.RequirePerm(auth.AdminPermMoney),
+		OwnerAuth:         identityMod.Authenticator(),
+		OwnerPrincipal: func(c *gin.Context) (string, bool) {
+			p, ok := identity.CurrentPrincipal(c)
+			if !ok {
+				return "", false
+			}
+			return p.BusinessID.String(), true
+		},
+	})
+	if err := walletMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	walletMod.Register(v1)
 
 	// --- realtime: one authenticated SSE endpoint (RFC §8a). A connected owner/staff client
 	// subscribes to its business stream and, when the token is branch-scoped, that branch too. The

@@ -5,7 +5,7 @@ import (
 	"errors"
 
 	db "servd/backend/internal/db/gen"
-	"servd/backend/internal/platform/ledger"
+	"servd/backend/internal/modules/wallet"
 	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/outbox"
 
@@ -143,14 +143,21 @@ type txRepo struct {
 func (r *txRepo) Tx() pgx.Tx { return r.tx }
 
 func (r *txRepo) LockBusinessLedger(ctx context.Context, businessID uuid.UUID) error {
-	return r.q.LockBusinessLedger(ctx, businessID.String())
+	// Sprint 015: lock the business AVAILABLE wallet (the one a payout draws from), so two concurrent
+	// holds for the same business serialise on it. Keyed by owner+kind+currency, so the lock holds even
+	// before the wallet row id is known (the payout draws from NGN available).
+	return r.q.LockOwnerWallet(ctx, db.LockOwnerWalletParams{
+		OwnerType: wallet.OwnerBusiness, OwnerID: businessID.String(), Kind: wallet.KindAvailable, Currency: string(money.NGN),
+	})
 }
 
 func (r *txRepo) AvailableInTx(ctx context.Context, businessID uuid.UUID, cur money.Currency) (money.Money, error) {
-	// The available account is credit-grown, so its signed (debit-positive) balance is ≤0; negate
-	// to present spendable funds — same convention as ledger.Reader.Available, but read in-tx.
-	bal, err := r.q.AvailableBalanceMinor(ctx, db.AvailableBalanceMinorParams{
-		BusinessID: businessID, Kind: ledger.AccountAvailable, Currency: string(cur),
+	// The available wallet is credit-grown, so its signed (debit-positive) balance is ≤0; negate to
+	// present spendable funds — same convention as wallet.Reader.Available, but read in-tx so the
+	// solvency check and the debit it guards see one snapshot.
+	bal, err := r.q.OwnerWalletBalanceInTx(ctx, db.OwnerWalletBalanceInTxParams{
+		OwnerType: wallet.OwnerBusiness, OwnerID: pgtype.UUID{Bytes: businessID, Valid: true},
+		Kind: wallet.KindAvailable, Currency: string(cur),
 	})
 	if err != nil {
 		return money.Zero(cur), err

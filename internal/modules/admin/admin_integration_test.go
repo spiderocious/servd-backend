@@ -53,7 +53,7 @@ func liveService(t *testing.T, h *testinfra.Harness) (*service, *auth.OTPStore, 
 	reg.RegisterPayment("payshiga", providers.NewMockPayment(testLog(t))) // a 2nd registered impl to switch to
 	reg.RegisterOtp("mock", providers.NewMockOtp(testLog(t)))
 	reg.RegisterEmail("resend", providers.NewMockEmail(testLog(t)))
-	reg.RegisterVision("mock", providers.NewMockVision(testLog(t)))
+	reg.RegisterAI("mock", providers.NewMockAI(testLog(t))) // sprint-008 RFC-002 folded vision into the AI seam
 
 	otp := auth.NewOTPStore(h.Redis.Raw())
 	issuer := auth.NewIssuer("test-admin-secret", 15*time.Minute, 24*time.Hour)

@@ -61,13 +61,6 @@ type ResolveReq struct {
 type RequestReq struct {
 	AccountID   string `json:"accountId"`
 	AmountMinor int64  `json:"amountMinor"`
-	// Pin is the owner's payout PIN — required once one is set (C-08).
-	Pin string `json:"pin"`
-}
-
-// ApproveReq optionally carries the payout PIN for an approval.
-type ApproveReq struct {
-	Pin string `json:"pin"`
 }
 
 // RejectReq carries an optional reason when a manager rejects a payout.
@@ -175,10 +168,22 @@ func toPayoutView(p db.Payout) PayoutView {
 	return v
 }
 
-// SetPinReq sets or changes the payout PIN. CurrentPin is required once a PIN exists.
+// SetPinReq sets or changes the payout PIN. Changing an existing PIN is authorised by a pinref (purpose
+// payout.pin-change) at the route, so the body carries only the new PIN.
 type SetPinReq struct {
-	CurrentPin string `json:"currentPin"`
-	NewPin     string `json:"newPin"`
+	NewPin string `json:"newPin"`
+}
+
+// VerifyPinReq is the single place a PIN is sent: it is exchanged for a short-lived reference for one purpose.
+type VerifyPinReq struct {
+	Pin     string `json:"pin"`
+	Purpose string `json:"purpose"`
+}
+
+// PinRefView is the reference a successful verify returns.
+type PinRefView struct {
+	PinRef           string `json:"pinRef"`
+	ExpiresInSeconds int    `json:"expiresInSeconds"`
 }
 
 // PinView is the PIN's status — never the PIN itself.

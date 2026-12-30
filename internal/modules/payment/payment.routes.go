@@ -8,6 +8,7 @@ import (
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
+	"servd/backend/internal/platform/providers"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -70,6 +71,12 @@ func New(d Deps) *Module {
 }
 
 func (m *Module) Init(ctx context.Context) error { return messages.MustHave(requiredMessageKeys()...) }
+
+// SetCardSetupHook wires the subscription module's card-setup-completion handler (sprint 016), called at
+// the composition root after both modules are built (payment is constructed first).
+func (m *Module) SetCardSetupHook(h func(ctx context.Context, ev providers.WebhookEvent) error) {
+	m.svc.WithCardSetupHook(h)
+}
 
 // AdminRefund is the admin money-ops seam (RFC §7d.iii): it runs the SAME ledger-safe Refund path
 // the staff controller uses, so an admin-issued refund posts the same balanced journal and emits

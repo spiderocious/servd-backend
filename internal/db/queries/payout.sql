@@ -5,9 +5,9 @@
 -- ===== payout accounts =====
 
 -- name: CreatePayoutAccount :one
-INSERT INTO payout_accounts (business_id, bank_code, account_number, account_name, verified, is_default, usable_from)
+INSERT INTO payout_accounts (business_id, bank_code, account_number, account_name, verified, is_default, usable_from, provider_destination_id)
 VALUES (sqlc.arg(business_id), sqlc.arg(bank_code), sqlc.arg(account_number), sqlc.arg(account_name),
-        sqlc.arg(verified), sqlc.arg(is_default), sqlc.arg(usable_from))
+        sqlc.arg(verified), sqlc.arg(is_default), sqlc.arg(usable_from), sqlc.narg(provider_destination_id))
 RETURNING *;
 
 -- name: GetPayoutAccount :one

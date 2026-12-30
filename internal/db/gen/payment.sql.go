@@ -20,7 +20,7 @@ INSERT INTO payments (ref, business_id, order_id, subscription_id, provider, pro
 VALUES ($1, $2, $3, $4,
         $5, $6, $7, $8,
         $9, $10, $11, $12, $13)
-RETURNING id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code
+RETURNING id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref
 `
 
 type CreatePaymentParams struct {
@@ -79,12 +79,13 @@ func (q *Queries) CreatePayment(ctx context.Context, arg CreatePaymentParams) (P
 		&i.CardLast4,
 		&i.BankName,
 		&i.UssdCode,
+		&i.ChargeRef,
 	)
 	return i, err
 }
 
 const getPayment = `-- name: GetPayment :one
-SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code FROM payments WHERE id = $1 AND business_id = $2
+SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref FROM payments WHERE id = $1 AND business_id = $2
 `
 
 type GetPaymentParams struct {
@@ -116,12 +117,13 @@ func (q *Queries) GetPayment(ctx context.Context, arg GetPaymentParams) (Payment
 		&i.CardLast4,
 		&i.BankName,
 		&i.UssdCode,
+		&i.ChargeRef,
 	)
 	return i, err
 }
 
 const getPaymentByID = `-- name: GetPaymentByID :one
-SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code FROM payments WHERE id = $1
+SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref FROM payments WHERE id = $1
 `
 
 // System reconcile fetch (NOT tenant-scoped): the worker reconcile pass and the on-demand verify
@@ -151,12 +153,13 @@ func (q *Queries) GetPaymentByID(ctx context.Context, id uuid.UUID) (Payment, er
 		&i.CardLast4,
 		&i.BankName,
 		&i.UssdCode,
+		&i.ChargeRef,
 	)
 	return i, err
 }
 
 const getPaymentByProviderRef = `-- name: GetPaymentByProviderRef :one
-SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code FROM payments WHERE provider = $1 AND provider_ref = $2
+SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref FROM payments WHERE provider = $1 AND provider_ref = $2
 `
 
 type GetPaymentByProviderRefParams struct {
@@ -188,12 +191,13 @@ func (q *Queries) GetPaymentByProviderRef(ctx context.Context, arg GetPaymentByP
 		&i.CardLast4,
 		&i.BankName,
 		&i.UssdCode,
+		&i.ChargeRef,
 	)
 	return i, err
 }
 
 const getPaymentByRef = `-- name: GetPaymentByRef :one
-SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code FROM payments WHERE ref = $1
+SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref FROM payments WHERE ref = $1
 `
 
 func (q *Queries) GetPaymentByRef(ctx context.Context, ref string) (Payment, error) {
@@ -220,12 +224,13 @@ func (q *Queries) GetPaymentByRef(ctx context.Context, ref string) (Payment, err
 		&i.CardLast4,
 		&i.BankName,
 		&i.UssdCode,
+		&i.ChargeRef,
 	)
 	return i, err
 }
 
 const getPaymentForUpdate = `-- name: GetPaymentForUpdate :one
-SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code FROM payments WHERE id = $1 AND business_id = $2 FOR UPDATE
+SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref FROM payments WHERE id = $1 AND business_id = $2 FOR UPDATE
 `
 
 type GetPaymentForUpdateParams struct {
@@ -260,6 +265,7 @@ func (q *Queries) GetPaymentForUpdate(ctx context.Context, arg GetPaymentForUpda
 		&i.CardLast4,
 		&i.BankName,
 		&i.UssdCode,
+		&i.ChargeRef,
 	)
 	return i, err
 }
@@ -342,7 +348,7 @@ func (q *Queries) ListOrderLinesForPayment(ctx context.Context, paymentID uuid.U
 }
 
 const listPaymentsForBranchBusiness = `-- name: ListPaymentsForBranchBusiness :many
-SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code FROM payments WHERE business_id = $1 ORDER BY created_at DESC LIMIT $2
+SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref FROM payments WHERE business_id = $1 ORDER BY created_at DESC LIMIT $2
 `
 
 type ListPaymentsForBranchBusinessParams struct {
@@ -380,6 +386,7 @@ func (q *Queries) ListPaymentsForBranchBusiness(ctx context.Context, arg ListPay
 			&i.CardLast4,
 			&i.BankName,
 			&i.UssdCode,
+			&i.ChargeRef,
 		); err != nil {
 			return nil, err
 		}
@@ -392,7 +399,7 @@ func (q *Queries) ListPaymentsForBranchBusiness(ctx context.Context, arg ListPay
 }
 
 const listPaymentsForOrder = `-- name: ListPaymentsForOrder :many
-SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code FROM payments WHERE order_id = $1 ORDER BY created_at
+SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref FROM payments WHERE order_id = $1 ORDER BY created_at
 `
 
 func (q *Queries) ListPaymentsForOrder(ctx context.Context, orderID pgtype.UUID) ([]Payment, error) {
@@ -425,6 +432,7 @@ func (q *Queries) ListPaymentsForOrder(ctx context.Context, orderID pgtype.UUID)
 			&i.CardLast4,
 			&i.BankName,
 			&i.UssdCode,
+			&i.ChargeRef,
 		); err != nil {
 			return nil, err
 		}
@@ -437,7 +445,7 @@ func (q *Queries) ListPaymentsForOrder(ctx context.Context, orderID pgtype.UUID)
 }
 
 const listPendingPaymentsToReconcile = `-- name: ListPendingPaymentsToReconcile :many
-SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code FROM payments
+SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref FROM payments
 WHERE status = 'pending' AND provider_ref IS NOT NULL AND created_at < $1
 ORDER BY created_at
 LIMIT $2
@@ -482,6 +490,7 @@ func (q *Queries) ListPendingPaymentsToReconcile(ctx context.Context, arg ListPe
 			&i.CardLast4,
 			&i.BankName,
 			&i.UssdCode,
+			&i.ChargeRef,
 		); err != nil {
 			return nil, err
 		}
@@ -496,7 +505,7 @@ func (q *Queries) ListPendingPaymentsToReconcile(ctx context.Context, arg ListPe
 const markPaymentFailed = `-- name: MarkPaymentFailed :one
 UPDATE payments SET status = 'failed'
 WHERE id = $1 AND status = 'pending'
-RETURNING id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code
+RETURNING id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref
 `
 
 func (q *Queries) MarkPaymentFailed(ctx context.Context, id uuid.UUID) (Payment, error) {
@@ -523,6 +532,7 @@ func (q *Queries) MarkPaymentFailed(ctx context.Context, id uuid.UUID) (Payment,
 		&i.CardLast4,
 		&i.BankName,
 		&i.UssdCode,
+		&i.ChargeRef,
 	)
 	return i, err
 }
@@ -535,7 +545,7 @@ UPDATE payments SET status = 'successful', provider_ref = COALESCE(provider_ref,
     bank_name  = COALESCE($5,  bank_name),
     ussd_code  = COALESCE($6,  ussd_code)
 WHERE id = $7 AND status = 'pending'
-RETURNING id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code
+RETURNING id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref
 `
 
 type MarkPaymentSuccessfulParams struct {
@@ -583,8 +593,26 @@ func (q *Queries) MarkPaymentSuccessful(ctx context.Context, arg MarkPaymentSucc
 		&i.CardLast4,
 		&i.BankName,
 		&i.UssdCode,
+		&i.ChargeRef,
 	)
 	return i, err
+}
+
+const setPaymentChargeRef = `-- name: SetPaymentChargeRef :exec
+UPDATE payments SET charge_ref = $1 WHERE id = $2
+`
+
+type SetPaymentChargeRefParams struct {
+	ChargeRef *string
+	ID        uuid.UUID
+}
+
+// The Bachs refund charge id ("ch_..."), captured on verify/webhook (sprint 016). Deliberately NOT
+// COALESCEd like provider_ref: this column has nothing earlier to protect, and a later event
+// overwriting it with the same value is harmless.
+func (q *Queries) SetPaymentChargeRef(ctx context.Context, arg SetPaymentChargeRefParams) error {
+	_, err := q.db.Exec(ctx, setPaymentChargeRef, arg.ChargeRef, arg.ID)
+	return err
 }
 
 const setPaymentProviderRef = `-- name: SetPaymentProviderRef :exec

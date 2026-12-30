@@ -12,6 +12,7 @@ import (
 // its HTTP status.
 var (
 	// success
+	CodePinVerified     = codes.New("SV-PO-OK-0015", "payout.pin_verified", codes.SevOK, http.StatusOK)
 	CodePinSaved        = codes.New("SV-PO-OK-0013", "payout.pin_saved", codes.SevOK, http.StatusOK)
 	CodePinStatus       = codes.New("SV-PO-OK-0014", "payout.pin_status", codes.SevOK, http.StatusOK)
 	CodeAccountAdded    = codes.New("SV-PO-OK-0001", "payout.account_added", codes.SevOK, http.StatusCreated)
@@ -71,6 +72,7 @@ func init() {
 		"payout.account_otp_sent":            "We emailed you a code to confirm this payout account.",
 		"payout.account_duplicate":           "That payout account has already been added.",
 		"payout.pin_saved":                   "Payout PIN saved.",
+		"payout.pin_verified":                "PIN confirmed.",
 		"payout.pin_status":                  "Payout PIN status.",
 		"payout.pin_invalid":                 "The PIN must be exactly 4 digits.",
 		"payout.pin_wrong":                   "That current PIN is incorrect.",
@@ -105,6 +107,6 @@ func requiredMessageKeys() []string {
 		"payout.name_unresolved", "payout.provider_error", "payout.persist",
 		"payout.account_otp_sent", "payout.account_duplicate", "payout.account_challenge_gone",
 		"payout.account_otp_wrong", "payout.account_otp_too_many", "payout.account_otp_resend_too_soon",
-		"payout.account_cooling_down", "payout.pin_saved", "payout.pin_status", "payout.pin_invalid", "payout.pin_wrong", "payout.pin_required",
+		"payout.account_cooling_down", "payout.pin_saved", "payout.pin_verified", "payout.pin_status", "payout.pin_invalid", "payout.pin_wrong", "payout.pin_required",
 	}
 }

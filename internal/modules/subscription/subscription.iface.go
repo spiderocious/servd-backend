@@ -23,10 +23,19 @@ type Repository interface {
 	GetPlanByCode(ctx context.Context, code string) (db.Plan, bool, error)
 
 	GetForBusiness(ctx context.Context, businessID uuid.UUID) (db.Subscription, bool, error)
+	// GetForBusinessPurpose resolves the subscription for a (business, purpose) — the multi-sub lookup
+	// (sprint 016). GetForBusiness is the platform_plan shortcut.
+	GetForBusinessPurpose(ctx context.Context, businessID uuid.UUID, purpose string) (db.Subscription, bool, error)
 	GetSubscription(ctx context.Context, id uuid.UUID) (db.Subscription, bool, error)
 	CreateSubscription(ctx context.Context, p db.CreateSubscriptionParams) (db.Subscription, error)
 	SetPlan(ctx context.Context, businessID, id, planID uuid.UUID, cycle string) (db.Subscription, error)
-	SetCardAuth(ctx context.Context, businessID, id uuid.UUID, authRef, provider string) (db.Subscription, error)
+	// SetCardAuth stores the reusable card identifiers (authRef + optional customerRef) + provider.
+	SetCardAuth(ctx context.Context, businessID, id uuid.UUID, authRef, customerRef, provider string) (db.Subscription, error)
+	// Activate flips a pending_setup subscription to active once its card + ChargeNow have landed,
+	// setting the card ids, the remainder still owed, and the first period end (sprint 016).
+	Activate(ctx context.Context, id uuid.UUID, authRef, customerRef string, remainderMinor int64, periodEnd time.Time) (db.Subscription, bool, error)
+	// SetRemainder sets/zeroes the remainder after the first cycle collects it (sprint 016).
+	SetRemainder(ctx context.Context, id uuid.UUID, remainderMinor int64) (db.Subscription, error)
 	Pause(ctx context.Context, businessID, id uuid.UUID, until *time.Time) (db.Subscription, bool, error)
 	Resume(ctx context.Context, businessID, id uuid.UUID) (db.Subscription, bool, error)
 	ScheduleCancel(ctx context.Context, businessID, id uuid.UUID) (db.Subscription, error)
@@ -42,7 +51,12 @@ type Repository interface {
 // same transaction, plus the renewal state transitions and the outbox enqueue.
 type TxRepository interface {
 	Tx() pgx.Tx
+	// Activate flips a pending_setup subscription to active inside the tx (sprint 016). ok=false when it
+	// was no longer pending_setup (idempotent on a duplicate webhook).
+	Activate(ctx context.Context, id uuid.UUID, authRef, customerRef string, remainderMinor int64, periodEnd time.Time) (db.Subscription, bool, error)
 	Renew(ctx context.Context, id uuid.UUID, periodEnd time.Time) (db.Subscription, error)
+	// ZeroRemainder clears a subscription's first-cycle remainder once it's collected (sprint 016).
+	ZeroRemainder(ctx context.Context, id uuid.UUID) error
 	MarkPastDue(ctx context.Context, id uuid.UUID) (db.Subscription, error)
 	CancelNow(ctx context.Context, id uuid.UUID) (db.Subscription, error)
 	CreateInvoice(ctx context.Context, p db.CreateInvoiceParams) (db.Invoice, error)
@@ -54,6 +68,9 @@ type TxRepository interface {
 // ChargeAuthorization against the stored card (RFC §6e — Servd-owned recurring).
 type Provider interface {
 	Payment(ctx context.Context) (providers.PaymentProvider, error)
+	// PaymentNamed resolves a SPECIFIC provider by name (sprint 016). renewOne uses it to charge the
+	// provider the subscription's card was set up on, not the globally active one. Empty name ⇒ active.
+	PaymentNamed(ctx context.Context, name string) (providers.PaymentProvider, error)
 }
 
 // Service is the seam other modules depend on — chiefly the FEATURE GATE (RFC §3f.iv: the plan
@@ -63,11 +80,16 @@ type Service interface {
 	FeatureEnabled(ctx context.Context, businessID uuid.UUID, feature string) (bool, error)
 	// LimitFor returns the business's plan limit for a key (e.g. "staff"); -1 means unlimited.
 	LimitFor(ctx context.Context, businessID uuid.UUID, key string) (int64, error)
-	// EnsureTrialing creates a 14-day trialing subscription on the Starter plan for a new business,
-	// if it has none (idempotent). Called from signup at the composition root.
+	// EnsureTrialing creates a pending_setup subscription with a 14-day grace window on the Starter plan
+	// for a new business, if it has none (idempotent). Called from signup at the composition root.
 	EnsureTrialing(ctx context.Context, businessID uuid.UUID) error
 	// RunDueRenewals is the worker's entry point: charge + advance every due subscription.
 	RunDueRenewals(ctx context.Context, batch int32) (int, error)
+	// Start begins a subscription for any purpose (sprint 016). See the service impl.
+	Start(ctx context.Context, businessID uuid.UUID, req StartSubscriptionReq) httpx.ServiceResult[StartSubscriptionResult]
+	// HandleCardSetupWebhook activates a pending_setup subscription on a provider card-setup completion
+	// event (Bachs payment_method.saved). Verified-signature events only.
+	HandleCardSetupWebhook(ctx context.Context, ev providers.WebhookEvent) error
 }
 
 // controllerService is the owner-facing surface the controllers call.
@@ -78,6 +100,7 @@ type controllerService interface {
 	SetBillingContact(ctx context.Context, businessID uuid.UUID, req SetBillingContactReq) httpx.ServiceResult[BillingView] // #12
 	SetCard(ctx context.Context, businessID uuid.UUID, req SetCardReq) httpx.ServiceResult[BillingView]
 	InitiateCardSetup(ctx context.Context, businessID uuid.UUID, email string) httpx.ServiceResult[CardSetupView]
+	Start(ctx context.Context, businessID uuid.UUID, req StartSubscriptionReq) httpx.ServiceResult[StartSubscriptionResult]
 	Cancel(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[BillingView]
 	Pause(ctx context.Context, businessID uuid.UUID, req PauseReq) httpx.ServiceResult[BillingView]
 	Resume(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[BillingView]

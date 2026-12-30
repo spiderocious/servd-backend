@@ -14,11 +14,33 @@ const (
 	CycleQuarterly = "quarterly"
 	CycleAnnual    = "annual"
 
-	StatusTrialing  = "trialing"
-	StatusActive    = "active"
-	StatusPastDue   = "past_due"
-	StatusPaused    = "paused"
-	StatusCancelled = "cancelled"
+	// Status model (sprint 016). 'trialing' is GONE as a module-assigned status — the module has no
+	// trial concept; a "trial" is a consumer's choice of ChargeNow < TotalAmount. A subscription is:
+	//   pending_setup — created, hosted checkout open, card + ChargeNow not yet landed (no entitlement
+	//                   unless a trial_ends_at grace window is set — see entitlement logic);
+	//   active        — card established + ChargeNow collected (regardless of whether ChargeNow was the
+	//                   full TotalAmount or a fraction — the module doesn't distinguish);
+	//   past_due      — a charge (setup or renewal) failed; dunning applies;
+	//   paused/cancelled — unchanged.
+	StatusPendingSetup = "pending_setup"
+	StatusActive       = "active"
+	StatusPastDue      = "past_due"
+	StatusPaused       = "paused"
+	StatusCancelled    = "cancelled"
+)
+
+// Purposes (sprint 016) — what a subscription is FOR. A free, namespaced string; a new consumer adds a
+// constant here (or in its own module) with no migration.
+const (
+	PurposePlatformPlan = "platform_plan"
+)
+
+// Subscription-charge kinds recorded on an invoice (sprint 016 billing history). The money still flows
+// through one wallet journal; this is the per-attempt audit label.
+const (
+	ChargeKindSetup  = "setup"
+	ChargeKindPeriod = "period"
+	ChargeKindRetry  = "retry"
 )
 
 // trialDays is the card-required free trial length (RFC §3g.v — 14 days with card, first charge at
@@ -48,8 +70,32 @@ type SetBillingContactReq struct {
 // obtained by the client via a provider tokenization flow (the hosted add-card page from
 // InitiateCardSetup, FLAG-02); we only ever store the reference, never the PAN/CVV.
 type SetCardReq struct {
-	AuthRef  string `json:"authRef"`
-	Provider string `json:"provider"`
+	AuthRef     string `json:"authRef"`
+	Provider    string `json:"provider"`
+	CustomerRef string `json:"customerRef"` // provider customer id (Bachs cust_...); empty for one-slot providers (sprint 016)
+}
+
+// StartSubscriptionReq is the general "start a subscription for ANY purpose" input (sprint 016). The
+// module charges ChargeNow immediately (for real) and remembers TotalAmount-ChargeNow as still owed,
+// collected at the next cycle boundary. The module has NO trial concept — ChargeNow==TotalAmount is an
+// ordinary paid subscription; ChargeNow<TotalAmount is the consumer's own notion of e.g. a trial fee.
+type StartSubscriptionReq struct {
+	Purpose     string      `json:"purpose"`     // e.g. "platform_plan"; free namespaced string
+	PlanCode    string      `json:"planCode"`    // the plan this subscription is for (platform_plan today)
+	Cycle       string      `json:"cycle"`       // monthly | quarterly | annual
+	ChargeNow   money.Money  `json:"-"`           // debit now, for real (<= TotalAmount)
+	TotalAmount money.Money  `json:"-"`           // full price; TotalAmount-ChargeNow is the remainder
+	Email       string      `json:"email"`       // for the hosted checkout
+	Reference   string      `json:"reference"`   // caller's correlation id
+}
+
+// StartSubscriptionResult is what Start returns: the subscription id, where to send the payer to add a
+// card (+ pay ChargeNow), and the status ("pending_setup" until the hosted page completes, "active"
+// once ChargeNow landed synchronously — e.g. the mock).
+type StartSubscriptionResult struct {
+	SubscriptionID string `json:"subscriptionId"`
+	HostedURL      string `json:"hostedUrl"`
+	Status         string `json:"status"`
 }
 
 // CardSetupView is where to send the owner to add a card (FLAG-02). The frontend launches HostedURL;

@@ -16,7 +16,8 @@ import (
 	"time"
 
 	db "servd/backend/internal/db/gen"
-	"servd/backend/internal/platform/ledger"
+	"servd/backend/internal/modules/wallet"
+	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/providers"
 	"servd/backend/internal/platform/testinfra"
 
@@ -28,6 +29,12 @@ var testLog = slog.New(slog.NewTextHandler(io.Discard, nil))
 type staticProvider struct{ p providers.PaymentProvider }
 
 func (s staticProvider) Payment(ctx context.Context) (providers.PaymentProvider, error) {
+	return s.p, nil
+}
+
+// PaymentNamed returns the same mock regardless of name — these tests run one provider at a time, and
+// the pinning fix is exercised by name-mismatch behaviour in dedicated cases.
+func (s staticProvider) PaymentNamed(ctx context.Context, name string) (providers.PaymentProvider, error) {
 	return s.p, nil
 }
 
@@ -63,9 +70,13 @@ func makeDueSub(t *testing.T, h *testinfra.Harness, svc *service, biz uuid.UUID,
 		r := "mockauth_test"
 		cardRef = &r
 	}
+	// A due subscription must be ACTIVE (or past_due) now that 'trialing' is gone and ListDue selects
+	// only active/past_due (sprint 016). The renewal scheduler picks it up because current_period_end is
+	// already past. purpose defaults to platform_plan.
 	sub, err := svc.repo.CreateSubscription(ctx, db.CreateSubscriptionParams{
-		BusinessID: biz, PlanID: plan.ID, Cycle: CycleMonthly, Status: StatusTrialing,
+		BusinessID: biz, PlanID: plan.ID, Cycle: CycleMonthly, Status: StatusActive,
 		Provider: "mock", CardAuthRef: cardRef, TrialEndsAt: &past, CurrentPeriodEnd: &past,
+		Purpose: PurposePlatformPlan,
 	})
 	if err != nil {
 		t.Fatalf("create sub: %v", err)
@@ -123,14 +134,24 @@ func TestIntegration_Renewal_ChargesAdvancesAndPostsBalancedLedger(t *testing.T)
 	}
 
 	// the ledger stays balanced and a subscription_charge journal exists
-	r := ledger.NewReader(h.Pool)
+	r := wallet.NewReader(h.Pool)
 	if im, _ := r.ImbalanceCount(ctx); im != 0 {
 		t.Fatalf("ledger imbalance=%d want 0", im)
 	}
 	var chargeJournals int
-	h.Pool.QueryRow(ctx, `SELECT count(*) FROM ledger_journals WHERE kind='subscription_charge' AND business_id=$1`, biz).Scan(&chargeJournals)
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM journals WHERE kind='subscription_charge' AND business_id=$1`, biz).Scan(&chargeJournals)
 	if chargeJournals != 1 {
 		t.Fatalf("subscription_charge journals=%d want 1", chargeJournals)
+	}
+
+	// THE sprint-015 bug fix (RFC §3f): a subscription charge is Servd billing the RESTAURANT — the money
+	// must land in the platform subscription_revenue wallet and must NEVER touch the business's own
+	// available balance (the old code wrongly credited business available / platform_fee). Assert both.
+	if sr, _ := r.OwnerBalance(ctx, wallet.Platform(), wallet.KindSubscriptionRevenue, money.NGN); sr.Amount() <= 0 {
+		t.Fatalf("platform subscription_revenue=%d, want the charged amount (>0)", sr.Amount())
+	}
+	if av, _ := r.Available(ctx, biz, money.NGN); av.Amount() != 0 {
+		t.Fatalf("business available=%d after a subscription charge, want 0 — a renewal must not touch the restaurant's balance", av.Amount())
 	}
 
 	// renewed + invoice.paid events enqueued
@@ -172,11 +193,11 @@ func TestIntegration_Renewal_FailedChargeGoesPastDue(t *testing.T) {
 		t.Fatalf("invoice status=%s want failed", invStatus)
 	}
 	var chargeJournals int
-	h.Pool.QueryRow(ctx, `SELECT count(*) FROM ledger_journals WHERE kind='subscription_charge' AND business_id=$1`, biz).Scan(&chargeJournals)
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM journals WHERE kind='subscription_charge' AND business_id=$1`, biz).Scan(&chargeJournals)
 	if chargeJournals != 0 {
 		t.Fatalf("charge journals=%d want 0 on a failed charge", chargeJournals)
 	}
-	if im, _ := ledger.NewReader(h.Pool).ImbalanceCount(ctx); im != 0 {
+	if im, _ := wallet.NewReader(h.Pool).ImbalanceCount(ctx); im != 0 {
 		t.Fatalf("ledger imbalance=%d want 0", im)
 	}
 }
@@ -202,11 +223,11 @@ func TestIntegration_Renewal_PendingChargeDefersNotFinalizes(t *testing.T) {
 	// no invoice (neither paid nor failed) and no charge journal — nothing was finalized.
 	var invCount, chargeJournals int
 	h.Pool.QueryRow(ctx, `SELECT count(*) FROM invoices WHERE subscription_id=$1`, sub.ID).Scan(&invCount)
-	h.Pool.QueryRow(ctx, `SELECT count(*) FROM ledger_journals WHERE kind='subscription_charge' AND business_id=$1`, biz).Scan(&chargeJournals)
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM journals WHERE kind='subscription_charge' AND business_id=$1`, biz).Scan(&chargeJournals)
 	if invCount != 0 || chargeJournals != 0 {
 		t.Fatalf("pending charge must write no invoice/journal: invoices=%d journals=%d", invCount, chargeJournals)
 	}
-	if im, _ := ledger.NewReader(h.Pool).ImbalanceCount(ctx); im != 0 {
+	if im, _ := wallet.NewReader(h.Pool).ImbalanceCount(ctx); im != 0 {
 		t.Fatalf("ledger imbalance=%d want 0", im)
 	}
 }
@@ -268,8 +289,8 @@ func TestIntegration_EnsureTrialing_SeedsStarterTrial(t *testing.T) {
 	h.Pool.QueryRow(ctx, `
 		SELECT s.status, p.code FROM subscriptions s JOIN plans p ON p.id=s.plan_id WHERE s.business_id=$1`, biz).
 		Scan(&status, &planCode)
-	if status != StatusTrialing || planCode != "starter" {
-		t.Fatalf("status=%s plan=%s want trialing/starter", status, planCode)
+	if status != StatusPendingSetup || planCode != "starter" {
+		t.Fatalf("status=%s plan=%s want pending_setup/starter", status, planCode)
 	}
 	// idempotent: a second call doesn't add a second subscription (unique index would also guard it)
 	if err := svc.EnsureTrialing(ctx, biz); err != nil {

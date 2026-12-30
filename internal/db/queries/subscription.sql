@@ -17,17 +17,24 @@ SELECT * FROM plans WHERE code = $1;
 
 -- name: CreateSubscription :one
 INSERT INTO subscriptions (business_id, plan_id, cycle, status, provider, card_auth_ref,
-                           trial_ends_at, current_period_end)
+                           trial_ends_at, current_period_end, purpose, card_customer_ref,
+                           remainder_minor)
 VALUES (sqlc.arg(business_id), sqlc.arg(plan_id), sqlc.arg(cycle), sqlc.arg(status),
         sqlc.arg(provider), sqlc.narg(card_auth_ref), sqlc.narg(trial_ends_at),
-        sqlc.narg(current_period_end))
+        sqlc.narg(current_period_end), sqlc.arg(purpose), sqlc.narg(card_customer_ref),
+        sqlc.arg(remainder_minor))
 RETURNING *;
 
 -- name: GetSubscription :one
 SELECT * FROM subscriptions WHERE id = sqlc.arg(id);
 
 -- name: GetSubscriptionForBusiness :one
-SELECT * FROM subscriptions WHERE business_id = sqlc.arg(business_id);
+-- The platform_plan subscription (the first consumer). Kept for existing callers that want "the one
+-- SaaS subscription"; multi-purpose callers use GetSubscriptionForBusinessPurpose.
+SELECT * FROM subscriptions WHERE business_id = sqlc.arg(business_id) AND purpose = 'platform_plan';
+
+-- name: GetSubscriptionForBusinessPurpose :one
+SELECT * FROM subscriptions WHERE business_id = sqlc.arg(business_id) AND purpose = sqlc.arg(purpose);
 
 -- name: SetSubscriptionPlan :one
 -- Switching plan/cycle also clears any scheduled cancellation (FLAG-18): picking a new plan is an
@@ -42,10 +49,37 @@ WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
 RETURNING *;
 
 -- name: SetSubscriptionCardAuth :one
+-- Stores the reusable card identifiers. card_customer_ref is the provider customer id (Bachs cust_...),
+-- NULL for one-slot providers. Sprint 016.
 UPDATE subscriptions
-SET card_auth_ref = sqlc.arg(card_auth_ref), provider = sqlc.arg(provider), updated_at = now()
+SET card_auth_ref = sqlc.arg(card_auth_ref), card_customer_ref = sqlc.narg(card_customer_ref),
+    provider = sqlc.arg(provider), updated_at = now()
 WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
 RETURNING *;
+
+-- name: ActivateSubscription :one
+-- Flip a pending_setup subscription to active once its card + ChargeNow have landed (sprint 016). Sets
+-- the card identifiers and the first period end in the same write. Guarded on pending_setup so a late
+-- duplicate webhook can't re-activate a cancelled/active row. Keyed by id alone (the webhook handler
+-- has no business scope on the inbound call; id came from our own pending record).
+UPDATE subscriptions
+SET status = 'active', card_auth_ref = sqlc.arg(card_auth_ref),
+    card_customer_ref = sqlc.narg(card_customer_ref), remainder_minor = sqlc.arg(remainder_minor),
+    current_period_end = sqlc.arg(current_period_end), failed_charges = 0, updated_at = now()
+WHERE id = sqlc.arg(id) AND status = 'pending_setup'
+RETURNING *;
+
+-- name: SetSubscriptionRemainder :one
+-- Zero (or set) the remainder after it's collected at the first cycle boundary (sprint 016).
+UPDATE subscriptions
+SET remainder_minor = sqlc.arg(remainder_minor), updated_at = now()
+WHERE id = sqlc.arg(id)
+RETURNING *;
+
+-- name: GetSubscriptionByReference :one
+-- Resolve a pending subscription from the reference we minted at Start (echoed on the provider's
+-- card-setup webhook). Used by the payment_method.saved handler to find which subscription to activate.
+SELECT * FROM subscriptions WHERE id = sqlc.arg(id);
 
 -- name: SetSubscriptionStatus :one
 UPDATE subscriptions
@@ -93,9 +127,11 @@ WHERE id = sqlc.arg(id)
 RETURNING *;
 
 -- name: ListDueSubscriptions :many
--- The renewal scheduler's selector: trialing/active/past_due whose period/trial has elapsed.
+-- The renewal scheduler's selector: active/past_due whose period has elapsed (sprint 016 — 'trialing'
+-- is gone; a pending_setup sub is never "due" because it has no card yet). pending_setup carries a
+-- trial_ends_at grace window but is advanced by card-setup completion, not the renewal ticker.
 SELECT * FROM subscriptions
-WHERE status IN ('trialing', 'active', 'past_due')
+WHERE status IN ('active', 'past_due')
   AND current_period_end IS NOT NULL
   AND current_period_end <= sqlc.arg(now)
 ORDER BY current_period_end
@@ -105,10 +141,11 @@ LIMIT sqlc.arg(lim);
 
 -- name: CreateInvoice :one
 INSERT INTO invoices (subscription_id, business_id, amount_minor, currency, period_start,
-                      period_end, status, payment_id, plan_code, plan_name, cycle)
+                      period_end, status, payment_id, plan_code, plan_name, cycle, charge_kind)
 VALUES (sqlc.arg(subscription_id), sqlc.arg(business_id), sqlc.arg(amount_minor),
         sqlc.arg(currency), sqlc.arg(period_start), sqlc.arg(period_end), sqlc.arg(status),
-        sqlc.narg(payment_id), sqlc.narg(plan_code), sqlc.narg(plan_name), sqlc.narg(cycle))
+        sqlc.narg(payment_id), sqlc.narg(plan_code), sqlc.narg(plan_name), sqlc.narg(cycle),
+        sqlc.narg(charge_kind))
 RETURNING *;
 
 -- name: UpdateBillingEmail :one

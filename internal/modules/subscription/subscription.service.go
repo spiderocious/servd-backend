@@ -7,9 +7,9 @@ import (
 	"time"
 
 	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/modules/wallet"
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
-	"servd/backend/internal/platform/ledger"
 	"servd/backend/internal/platform/logging"
 	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/providers"
@@ -41,6 +41,18 @@ func refOrProviderRef(ourRef, providerRef string) string {
 }
 
 func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
+
+// cardSetupFailure maps a known, actionable provider error from CreateCardSetup to a clean typed
+// failure (sprint 016). Today the one actionable case is a billing email the provider won't accept
+// because its domain can't receive mail — a 422 on the email field, not a provider-down. Returns nil
+// when the error isn't one we specially handle (the caller falls back to provider-down).
+func cardSetupFailure[T any](err error) *httpx.ServiceResult[T] {
+	if providers.ProviderErrorCode(err) == "EMAIL_NOT_DELIVERABLE" {
+		r := httpx.Err[T](httpx.NewFailure(CodeBillingEmailUndeliverable).WithFields(map[string]string{"email": "cannot receive mail"}))
+		return &r
+	}
+	return nil
+}
 func failFields[T any](c codes.Code, f map[string]string) httpx.ServiceResult[T] {
 	return httpx.Err[T](httpx.NewFailure(c).WithFields(f))
 }
@@ -156,8 +168,8 @@ func (s *service) ChangePlan(ctx context.Context, businessID uuid.UUID, req Chan
 	if sub.PlanID == newPlan.ID && sub.Cycle == cycle {
 		return fail[BillingView](CodeAlreadyOnPlan)
 	}
-	// a paid plan needs a card on file (trial is the one grace window without a charge yet).
-	if (sub.CardAuthRef == nil || *sub.CardAuthRef == "") && sub.Status != StatusTrialing {
+	// a paid plan needs a card on file (pending_setup is the one grace window before the card lands).
+	if (sub.CardAuthRef == nil || *sub.CardAuthRef == "") && sub.Status != StatusPendingSetup {
 		return fail[BillingView](CodeNoCardOnFile)
 	}
 
@@ -195,7 +207,7 @@ func (s *service) SetCard(ctx context.Context, businessID uuid.UUID, req SetCard
 	if prov == "" {
 		prov = sub.Provider
 	}
-	updated, err := s.repo.SetCardAuth(ctx, businessID, sub.ID, authRef, prov)
+	updated, err := s.repo.SetCardAuth(ctx, businessID, sub.ID, authRef, strings.TrimSpace(req.CustomerRef), prov)
 	if err != nil {
 		return persist[BillingView]("set card", err)
 	}
@@ -209,7 +221,8 @@ func (s *service) SetCard(ctx context.Context, businessID uuid.UUID, req SetCard
 // never touch the frontend or backend), and the provider yields a reusable auth token that is then
 // stored via SetCard (synchronously here for the dev mock; via a card-setup webhook for real PSPs).
 func (s *service) InitiateCardSetup(ctx context.Context, businessID uuid.UUID, email string) httpx.ServiceResult[CardSetupView] {
-	if _, _, found, err := s.load(ctx, businessID); err != nil {
+	sub, plan, found, err := s.load(ctx, businessID)
+	if err != nil {
 		return httpx.Err[CardSetupView](httpx.NewFailure(CodePersist).WithDiagnostic("load subscription: " + err.Error()))
 	} else if !found {
 		return httpx.Err[CardSetupView](httpx.NewFailure(CodeSubNotFound))
@@ -218,13 +231,27 @@ func (s *service) InitiateCardSetup(ctx context.Context, businessID uuid.UUID, e
 	if err != nil {
 		return httpx.Err[CardSetupView](httpx.NewFailure(CodeProviderDown).WithDiagnostic("select provider: " + err.Error()))
 	}
+	// A card-on-file is established by charging the first bill now (sprint 016): some providers (Bachs)
+	// have no zero-amount NGN card-save, so the card is saved WHILE paying the plan's current price. The
+	// subscription's ChargeNow == the full period price here (an ordinary paid subscription — no
+	// deferred remainder); providers that tokenize for free simply treat it as the first charge.
 	ref := "setup-" + businessID.String() + "-" + s.now().UTC().Format("20060102150405")
 	res, err := prov.CreateCardSetup(ctx, providers.CardSetupReq{
-		Reference: ref, Email: strings.TrimSpace(email),
-		Metadata: map[string]string{"businessId": businessID.String()},
+		Reference: ref, Email: strings.TrimSpace(email), ChargeNow: priceForCycle(plan, sub.Cycle),
+		Metadata: map[string]string{"businessId": businessID.String(), "subscriptionId": sub.ID.String()},
 	})
 	if err != nil {
+		if f := cardSetupFailure[CardSetupView](err); f != nil {
+			return *f
+		}
 		return httpx.Err[CardSetupView](httpx.NewFailure(CodeProviderDown).WithDiagnostic("card setup: " + err.Error()))
+	}
+	// Stash the synchronously-known customer id (Bachs cust_...) so the payment_method.saved webhook only
+	// needs to add the pm_... when the owner completes the hosted checkout.
+	if res.CustomerRef != "" {
+		if _, serr := s.repo.SetCardAuth(ctx, businessID, sub.ID, res.AuthRef, res.CustomerRef, prov.Name()); serr != nil {
+			return httpx.Err[CardSetupView](httpx.NewFailure(CodePersist).WithDiagnostic("stash customer ref: " + serr.Error()))
+		}
 	}
 	return httpx.Ok(CardSetupView{
 		HostedURL: res.HostedURL, Reference: res.Reference, AuthRef: res.AuthRef,
@@ -346,8 +373,13 @@ func (s *service) entitlementPlan(ctx context.Context, businessID uuid.UUID) (db
 	if err != nil || !found {
 		return db.Plan{}, false, err
 	}
-	trialActive := sub.Status == StatusTrialing && (sub.TrialEndsAt == nil || s.now().Before(*sub.TrialEndsAt))
-	if trialActive {
+	// The grace window (sprint 016): a pending_setup subscription whose consumer-chosen trial_ends_at is
+	// still in the future is entitled to the top-tier plan (identity's "14-day trial" is expressed this
+	// way now — a pending_setup sub with a trial_ends_at — not by a 'trialing' module status). Once the
+	// card lands the sub flips to active and uses its own plan; if the window lapses before that, it
+	// falls back to its own plan too.
+	graceActive := sub.Status == StatusPendingSetup && sub.TrialEndsAt != nil && s.now().Before(*sub.TrialEndsAt)
+	if graceActive {
 		if top, ok, err := s.repo.GetPlanByCode(ctx, trialEntitlementPlan); err != nil {
 			return db.Plan{}, false, err
 		} else if ok {
@@ -385,8 +417,12 @@ func (s *service) LimitFor(ctx context.Context, businessID uuid.UUID, key string
 // EnsureTrialing gives a brand-new business a 14-day trialing subscription on Starter, once. The
 // trial has a card-required flow at signup, but EnsureTrialing itself only creates the record — the
 // card is attached via SetCard. Idempotent: a business that already has a subscription is a no-op.
+// EnsureTrialing is identity's onboarding hook (kept name + signature for the composition root). It is
+// a thin CONSUMER of the general module: a new business with no platform_plan subscription gets one in
+// pending_setup with a 14-day trial_ends_at grace window (identity's "trial" is just this choice of
+// ChargeNow=0 until the window ends — the module itself has no trial concept, sprint 016). Idempotent.
 func (s *service) EnsureTrialing(ctx context.Context, businessID uuid.UUID) error {
-	if _, found, err := s.repo.GetForBusiness(ctx, businessID); err != nil {
+	if _, found, err := s.repo.GetForBusinessPurpose(ctx, businessID, PurposePlatformPlan); err != nil {
 		return err
 	} else if found {
 		return nil
@@ -400,10 +436,165 @@ func (s *service) EnsureTrialing(ctx context.Context, businessID uuid.UUID) erro
 	}
 	trialEnds := s.now().AddDate(0, 0, trialDays)
 	_, err = s.repo.CreateSubscription(ctx, db.CreateSubscriptionParams{
-		BusinessID: businessID, PlanID: plan.ID, Cycle: CycleMonthly, Status: StatusTrialing,
-		Provider: "mock", TrialEndsAt: &trialEnds, CurrentPeriodEnd: &trialEnds,
+		BusinessID: businessID, PlanID: plan.ID, Cycle: CycleMonthly, Status: StatusPendingSetup,
+		Provider: "mock", Purpose: PurposePlatformPlan, TrialEndsAt: &trialEnds,
+		CurrentPeriodEnd: &trialEnds, RemainderMinor: 0,
 	})
 	return err
+}
+
+// Start begins a subscription for ANY purpose (sprint 016). It creates the row in pending_setup, opens a
+// provider card-setup checkout charging ChargeNow (for real), and returns where to send the payer. The
+// subscription flips to active when the card + ChargeNow land — synchronously for a provider that
+// tokenizes + charges inline (the mock), or via the payment_method.saved webhook (Bachs). The module has
+// NO trial concept: ChargeNow==TotalAmount is an ordinary paid subscription; ChargeNow<TotalAmount leaves
+// a remainder collected at the next cycle. Reference correlates the provider webhook back to this row.
+func (s *service) Start(ctx context.Context, businessID uuid.UUID, req StartSubscriptionReq) httpx.ServiceResult[StartSubscriptionResult] {
+	purpose := strings.TrimSpace(req.Purpose)
+	if purpose == "" {
+		purpose = PurposePlatformPlan
+	}
+	if !validCycle(req.Cycle) {
+		return failFields[StartSubscriptionResult](CodeValidation, map[string]string{"cycle": "invalid"})
+	}
+	if req.ChargeNow.Amount() < 0 || req.TotalAmount.Amount() <= 0 {
+		return failFields[StartSubscriptionResult](CodeValidation, map[string]string{"amount": "invalid"})
+	}
+	if req.ChargeNow.Amount() > req.TotalAmount.Amount() {
+		// a consumer bug — never silently accept a ChargeNow that exceeds the full price.
+		return failFields[StartSubscriptionResult](CodeValidation, map[string]string{"chargeNow": "exceeds totalAmount"})
+	}
+	plan, found, err := s.repo.GetPlanByCode(ctx, strings.TrimSpace(req.PlanCode))
+	if err != nil {
+		return persist[StartSubscriptionResult]("load plan", err)
+	}
+	if !found {
+		return failFields[StartSubscriptionResult](CodeValidation, map[string]string{"planCode": "unknown"})
+	}
+	// one subscription per (business, purpose): if one already exists, this is a no-op conflict the
+	// caller handles (e.g. identity's hook uses EnsureTrialing, not Start, for the idempotent case).
+	if _, exists, err := s.repo.GetForBusinessPurpose(ctx, businessID, purpose); err != nil {
+		return persist[StartSubscriptionResult]("check existing", err)
+	} else if exists {
+		return fail[StartSubscriptionResult](CodeAlreadyOnPlan)
+	}
+
+	prov, err := s.provider.Payment(ctx)
+	if err != nil {
+		return httpx.Err[StartSubscriptionResult](httpx.NewFailure(CodeProviderDown).WithDiagnostic("select provider: " + err.Error()))
+	}
+	remainder := req.TotalAmount.Amount() - req.ChargeNow.Amount()
+
+	// create the pending_setup row first, so its id is the reference the provider echoes back.
+	created, err := s.repo.CreateSubscription(ctx, db.CreateSubscriptionParams{
+		BusinessID: businessID, PlanID: plan.ID, Cycle: req.Cycle, Status: StatusPendingSetup,
+		Provider: prov.Name(), Purpose: purpose, RemainderMinor: remainder,
+	})
+	if err != nil {
+		return persist[StartSubscriptionResult]("create subscription", err)
+	}
+	ref := created.ID.String()
+
+	setup, err := prov.CreateCardSetup(ctx, providers.CardSetupReq{
+		Reference: ref, Email: strings.TrimSpace(req.Email), ChargeNow: req.ChargeNow,
+		Metadata: map[string]string{"businessId": businessID.String(), "subscriptionId": ref, "purpose": purpose},
+	})
+	if err != nil {
+		if f := cardSetupFailure[StartSubscriptionResult](err); f != nil {
+			return *f
+		}
+		return httpx.Err[StartSubscriptionResult](httpx.NewFailure(CodeProviderDown).WithDiagnostic("card setup: " + err.Error()))
+	}
+
+	status := StatusPendingSetup
+	// A provider that tokenizes + charges synchronously (the mock) reports "charged" + an AuthRef now —
+	// activate immediately. Bachs reports "pending" with no AuthRef (the pm_... arrives via webhook), so
+	// the row stays pending_setup until payment_method.saved fires.
+	if setup.ChargeStatus == "charged" && setup.AuthRef != "" {
+		if err := s.activateFromSetup(ctx, created, setup, req.ChargeNow, remainder); err != nil {
+			return persist[StartSubscriptionResult]("activate", err)
+		}
+		status = StatusActive
+	} else if setup.CustomerRef != "" {
+		// stash the synchronously-known customer id now (Bachs) so the webhook only needs to add the pm_...
+		if _, err := s.repo.SetCardAuth(ctx, businessID, created.ID, "", setup.CustomerRef, prov.Name()); err != nil {
+			return persist[StartSubscriptionResult]("stash customer ref", err)
+		}
+	}
+	return httpx.Ok(StartSubscriptionResult{
+		SubscriptionID: ref, HostedURL: setup.HostedURL, Status: status,
+	}, CodeCardAuthSet)
+}
+
+// activateFromSetup flips a just-created pending_setup subscription to active after a synchronous
+// ChargeNow (mock path), posting the setup charge to the wallet and writing the setup invoice in one tx.
+func (s *service) activateFromSetup(ctx context.Context, sub db.Subscription, setup providers.CardSetupResult, chargeNow money.Money, remainder int64) error {
+	plan, _, _ := s.repo.GetPlan(ctx, sub.PlanID)
+	end := periodEnd(s.now(), sub.Cycle)
+	return s.repo.Tx(ctx, func(tr TxRepository) error {
+		if _, ok, err := tr.Activate(ctx, sub.ID, setup.AuthRef, setup.CustomerRef, remainder, end); err != nil {
+			return err
+		} else if !ok {
+			return nil // already activated (idempotent)
+		}
+		if chargeNow.Amount() > 0 {
+			if err := s.postSubscriptionCharge(ctx, tr, sub, plan, chargeNow, ChargeKindSetup, s.now(), end); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// HandleCardSetupWebhook activates a pending_setup subscription when its card-setup completes at the
+// provider (Bachs payment_method.saved). The event carries the subscription id (our reference) + the
+// pm_... (AuthRef) + the cust_... (CustomerRef). It confirms the ChargeNow charge landed and flips the
+// row to active, posting the setup charge + writing the setup invoice. Idempotent: a duplicate delivery
+// finds the row already active and does nothing. Verified-signature events only (the controller checks).
+func (s *service) HandleCardSetupWebhook(ctx context.Context, ev providers.WebhookEvent) error {
+	subID, err := uuid.Parse(strings.TrimSpace(ev.Reference))
+	if err != nil {
+		return nil // not one of ours / malformed reference — ignore, don't error the webhook
+	}
+	sub, found, err := s.repo.GetSubscription(ctx, subID)
+	if err != nil {
+		return err
+	}
+	if !found || sub.Status != StatusPendingSetup {
+		return nil // unknown or already activated — idempotent no-op
+	}
+	authRef := ev.ProviderID // the pm_... the handler receives on the card-setup event
+	custRef := ""
+	if sub.CardCustomerRef != nil {
+		custRef = *sub.CardCustomerRef // stashed synchronously at Start
+	}
+	plan, _, _ := s.repo.GetPlan(ctx, sub.PlanID)
+	// The setup charge already happened at the provider (the hosted checkout); here we record it in the
+	// books + activate. ChargeNow = what the hosted checkout collected. The event carries it when
+	// present; otherwise it's (plan price for the cycle) - remainder, the platform_plan case.
+	full := priceForCycle(plan, sub.Cycle)
+	charge := money.New(full.Amount()-sub.RemainderMinor, full.Currency())
+	if !ev.Amount.IsZero() {
+		charge = ev.Amount
+	}
+	end := periodEnd(s.now(), sub.Cycle)
+	return s.repo.Tx(ctx, func(tr TxRepository) error {
+		if _, ok, err := tr.Activate(ctx, sub.ID, authRef, custRef, sub.RemainderMinor, end); err != nil {
+			return err
+		} else if !ok {
+			return nil
+		}
+		if charge.Amount() > 0 {
+			if err := s.postSubscriptionCharge(ctx, tr, sub, plan, charge, ChargeKindSetup, s.now(), end); err != nil {
+				return err
+			}
+		}
+		bid := sub.BusinessID
+		return tr.Enqueue(ctx, EventSubRenewed, &bid, nil, subEventPayload{
+			SubscriptionID: sub.ID.String(), Status: StatusActive, PlanCode: plan.Code,
+			CurrentPeriodEnd: iso(end),
+		})
+	})
 }
 
 // ============================ renewal scheduler (worker) ============================
@@ -440,32 +631,45 @@ func (s *service) renewOne(ctx context.Context, sub db.Subscription) error {
 	if !pfound {
 		return nil
 	}
+	// The amount to charge THIS cycle: the full period price, PLUS any remainder still owed from a
+	// ChargeNow < TotalAmount setup (collected on the first cycle, then zeroed). Sprint 016.
 	price := priceForCycle(plan, sub.Cycle)
+	chargeAmt := price
+	if sub.RemainderMinor > 0 {
+		chargeAmt = money.New(price.Amount()+sub.RemainderMinor, price.Currency())
+	}
 	periodStart := s.now()
 	if sub.CurrentPeriodEnd != nil {
 		periodStart = *sub.CurrentPeriodEnd
 	}
 	newEnd := periodEnd(periodStart, sub.Cycle)
 
-	// No card yet (trial ending without a card attached) → straight to past_due, no charge attempt.
+	// No card yet (grace window ending without a card attached) → straight to past_due, no charge attempt.
 	if sub.CardAuthRef == nil || *sub.CardAuthRef == "" {
-		return s.markChargeFailed(ctx, sub, plan, price, periodStart, newEnd, "no card on file")
+		return s.markChargeFailed(ctx, sub, plan, chargeAmt, periodStart, newEnd, "no card on file")
 	}
 
-	prov, err := s.provider.Payment(ctx)
+	// Charge the provider the subscription's CARD was set up on (sprint 016 pinning fix) — never the
+	// globally active provider. If that provider is no longer registered (its key was pulled), fail this
+	// renewal cleanly into dunning, not a crash or a wrong-provider charge.
+	prov, err := s.provider.PaymentNamed(ctx, sub.Provider)
 	if err != nil {
-		return err
+		return s.markChargeFailed(ctx, sub, plan, chargeAmt, periodStart, newEnd, "provider unavailable: "+err.Error())
+	}
+	custRef := ""
+	if sub.CardCustomerRef != nil {
+		custRef = *sub.CardCustomerRef
 	}
 	ref := "sub-" + sub.ID.String() + "-" + periodStart.UTC().Format("20060102")
 	res, err := prov.ChargeAuthorization(ctx, providers.AuthChargeReq{
-		Reference: ref, AuthRef: *sub.CardAuthRef, Amount: price,
+		Reference: ref, AuthRef: *sub.CardAuthRef, CustomerRef: custRef, Amount: chargeAmt,
 	})
 	if err != nil || res.Status == "failed" {
 		reason := "charge failed"
 		if err != nil {
 			reason = err.Error()
 		}
-		return s.markChargeFailed(ctx, sub, plan, price, periodStart, newEnd, reason)
+		return s.markChargeFailed(ctx, sub, plan, chargeAmt, periodStart, newEnd, reason)
 	}
 
 	// Poll-first: never finalize a renewal before the charge is CONFIRMED successful. Some PSPs
@@ -482,27 +686,42 @@ func (s *service) renewOne(ctx context.Context, sub db.Subscription) error {
 		}
 	}
 
-	// success: advance + paid invoice + ledger post, idempotent on the period ref.
+	// success: advance + paid invoice + ledger post, idempotent on the period ref. chargeAmt includes any
+	// first-cycle remainder; the invoice is tagged 'period' for billing history (sprint 016).
 	return s.repo.Tx(ctx, func(tr TxRepository) error {
 		renewed, err := tr.Renew(ctx, sub.ID, newEnd)
 		if err != nil {
 			return err
 		}
+		// Collect-the-remainder is a one-time event on the first cycle after setup: once this renewal
+		// (which charged price + remainder) commits, the remainder is paid off — zero it so later cycles
+		// charge only the period price.
+		if sub.RemainderMinor > 0 {
+			if err := tr.ZeroRemainder(ctx, sub.ID); err != nil {
+				return err
+			}
+		}
+		kind := ChargeKindPeriod
 		inv, err := tr.CreateInvoice(ctx, db.CreateInvoiceParams{
-			SubscriptionID: sub.ID, BusinessID: sub.BusinessID, AmountMinor: price.Amount(),
-			Currency: string(price.Currency()), PeriodStart: periodStart, PeriodEnd: newEnd, Status: "paid",
-			PlanCode: &plan.Code, PlanName: &plan.Name, Cycle: &sub.Cycle, // #13 snapshot
+			SubscriptionID: sub.ID, BusinessID: sub.BusinessID, AmountMinor: chargeAmt.Amount(),
+			Currency: string(chargeAmt.Currency()), PeriodStart: periodStart, PeriodEnd: newEnd, Status: "paid",
+			PlanCode: &plan.Code, PlanName: &plan.Name, Cycle: &sub.Cycle, ChargeKind: &kind, // #13 snapshot + sprint 016 kind
 		})
 		if err != nil {
 			return err
 		}
-		// ledger: the business pays Servd — debit available, credit platform_fee (our revenue).
-		if _, err := ledger.Post(ctx, tr.Tx(), ledger.Spec{
-			BusinessID: sub.BusinessID, Kind: ledger.KindSubscriptionCharge,
+		// The subscription fee is charged to the owner's CARD (external), not taken from the restaurant's
+		// withdrawable sales balance (sprint 015 §7b — this fixes a real bug where the old post debited the
+		// business `available`, quietly shrinking payout funds). It moves external → Servd's
+		// subscription_revenue, touching NO business wallet. Platform-scoped post: BusinessID stays set so
+		// the journal is still attributable to the tenant for scoped reads, but both wallet lines are
+		// Servd's/external.
+		if _, err := wallet.Post(ctx, tr.Tx(), wallet.Spec{
+			BusinessID: sub.BusinessID, Kind: wallet.JKindSubscriptionCharge,
 			IdempotencyKey: "sub:" + ref, Memo: "subscription " + plan.Code + " " + sub.Cycle,
-			Lines: []ledger.Entry{
-				ledger.Debit(ledger.AccountAvailable, price),
-				ledger.Credit(ledger.AccountPlatformFee, price),
+			Lines: []wallet.Entry{
+				wallet.Debit(wallet.Platform(), wallet.KindExternal, chargeAmt),
+				wallet.Credit(wallet.Platform(), wallet.KindSubscriptionRevenue, chargeAmt),
 			},
 		}); err != nil {
 			return err
@@ -510,7 +729,7 @@ func (s *service) renewOne(ctx context.Context, sub db.Subscription) error {
 		bid := sub.BusinessID
 		if err := tr.Enqueue(ctx, EventInvoicePaid, &bid, nil, invoiceEventPayload{
 			InvoiceID: inv.ID.String(), SubscriptionID: sub.ID.String(), Status: "paid",
-			AmountMinor: price.Amount(), Currency: string(price.Currency()),
+			AmountMinor: chargeAmt.Amount(), Currency: string(chargeAmt.Currency()),
 		}); err != nil {
 			return err
 		}
@@ -518,6 +737,38 @@ func (s *service) renewOne(ctx context.Context, sub db.Subscription) error {
 			SubscriptionID: sub.ID.String(), Status: renewed.Status, PlanCode: plan.Code,
 			CurrentPeriodEnd: iso(newEnd),
 		})
+	})
+}
+
+// postSubscriptionCharge writes one subscription-charge invoice (tagged with its kind) + the matching
+// wallet journal (external → subscription_revenue), inside the caller's tx (sprint 016). Shared by the
+// setup charge (Start / card-setup webhook) and could back renewal too; renewOne keeps its own inline
+// post for now (identical shape). Idempotent on the journal key the caller embeds in chargeKind+period.
+func (s *service) postSubscriptionCharge(ctx context.Context, tr TxRepository, sub db.Subscription, plan db.Plan, amt money.Money, chargeKind string, periodStart, periodEndAt time.Time) error {
+	kind := chargeKind
+	inv, err := tr.CreateInvoice(ctx, db.CreateInvoiceParams{
+		SubscriptionID: sub.ID, BusinessID: sub.BusinessID, AmountMinor: amt.Amount(),
+		Currency: string(amt.Currency()), PeriodStart: periodStart, PeriodEnd: periodEndAt, Status: "paid",
+		PlanCode: &plan.Code, PlanName: &plan.Name, Cycle: &sub.Cycle, ChargeKind: &kind,
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := wallet.Post(ctx, tr.Tx(), wallet.Spec{
+		BusinessID: sub.BusinessID, Kind: wallet.JKindSubscriptionCharge,
+		IdempotencyKey: "sub:" + chargeKind + ":" + sub.ID.String() + ":" + periodStart.UTC().Format("20060102150405"),
+		Memo:           "subscription " + chargeKind + " " + plan.Code + " " + sub.Cycle,
+		Lines: []wallet.Entry{
+			wallet.Debit(wallet.Platform(), wallet.KindExternal, amt),
+			wallet.Credit(wallet.Platform(), wallet.KindSubscriptionRevenue, amt),
+		},
+	}); err != nil {
+		return err
+	}
+	bid := sub.BusinessID
+	return tr.Enqueue(ctx, EventInvoicePaid, &bid, nil, invoiceEventPayload{
+		InvoiceID: inv.ID.String(), SubscriptionID: sub.ID.String(), Status: "paid",
+		AmountMinor: amt.Amount(), Currency: string(amt.Currency()),
 	})
 }
 

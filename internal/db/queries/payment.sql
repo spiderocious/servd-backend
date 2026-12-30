@@ -28,6 +28,12 @@ SELECT * FROM payments WHERE provider = sqlc.arg(provider) AND provider_ref = sq
 UPDATE payments SET provider_ref = sqlc.arg(provider_ref), hosted_url = sqlc.narg(hosted_url)
 WHERE id = sqlc.arg(id);
 
+-- name: SetPaymentChargeRef :exec
+-- The Bachs refund charge id ("ch_..."), captured on verify/webhook (sprint 016). Deliberately NOT
+-- COALESCEd like provider_ref: this column has nothing earlier to protect, and a later event
+-- overwriting it with the same value is harmless.
+UPDATE payments SET charge_ref = sqlc.arg(charge_ref) WHERE id = sqlc.arg(id);
+
 -- name: MarkPaymentSuccessful :one
 -- #18: also persists the method detail the provider reported (card brand/last-4, sending bank, USSD
 -- code). COALESCE keeps any value already stored if a later replay carries none, so the detail is

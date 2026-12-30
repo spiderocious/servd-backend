@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	db "servd/backend/internal/db/gen"
-	"servd/backend/internal/platform/ledger"
+	"servd/backend/internal/modules/wallet"
 	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/providers"
 	"servd/backend/internal/platform/testinfra"
@@ -60,12 +60,12 @@ func seedAvailable(t *testing.T, h *testinfra.Harness, biz uuid.UUID, minor int6
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 	amt := money.New(minor, money.NGN)
-	if _, err := ledger.Post(ctx, tx, ledger.Spec{
-		BusinessID: biz, Kind: ledger.KindOrderCapture, IdempotencyKey: "seed:" + uuid.NewString(),
+	if _, err := wallet.Post(ctx, tx, wallet.Spec{
+		BusinessID: biz, Kind: wallet.JKindOrderCapture, IdempotencyKey: "seed:" + uuid.NewString(),
 		Memo: "seed available",
-		Lines: []ledger.Entry{
-			ledger.Debit(ledger.AccountReceivable, amt),
-			ledger.Credit(ledger.AccountAvailable, amt),
+		Lines: []wallet.Entry{
+			wallet.Debit(wallet.Platform(), wallet.KindExternal, amt),
+			wallet.Credit(wallet.Business(biz), wallet.KindAvailable, amt),
 		},
 	}); err != nil {
 		t.Fatalf("seed available post: %v", err)
@@ -92,7 +92,7 @@ func seedAccount(t *testing.T, svc *service, biz uuid.UUID, makeDefault bool) Ac
 func liveService(h *testinfra.Harness, out providers.Outcome) *service {
 	mock := providers.NewMockPayment(testLog)
 	mock.Script(out)
-	return NewService(NewRepo(h.Pool), staticProvider{p: mock}, ledger.NewReader(h.Pool), StaticBanks{}, testLog)
+	return NewService(NewRepo(h.Pool), staticProvider{p: mock}, wallet.NewReader(h.Pool), StaticBanks{}, testLog)
 }
 
 // requestApproved walks a payout through add-account → request → approve, returning its id. The
@@ -141,7 +141,7 @@ func TestIntegration_Payout_ExecutesAndHoldsLedgerBalanced(t *testing.T) {
 	}
 
 	// ledger balanced; available reduced by the payout; a payout journal exists
-	r := ledger.NewReader(h.Pool)
+	r := wallet.NewReader(h.Pool)
 	if im, _ := r.ImbalanceCount(ctx); im != 0 {
 		t.Fatalf("ledger imbalance=%d want 0", im)
 	}
@@ -149,10 +149,18 @@ func TestIntegration_Payout_ExecutesAndHoldsLedgerBalanced(t *testing.T) {
 	if avail.Amount() != 600_000 {
 		t.Fatalf("available=%d want 600000 (1,000,000 - 400,000)", avail.Amount())
 	}
+	// A completed payout posts TWO payout-kind journals (sprint 015 §7c): the hold
+	// (available → payout_clearing) and the sent leg (payout_clearing → external) once the money has
+	// left the system. Both are idempotent on their own keys.
 	var payoutJournals int
-	h.Pool.QueryRow(ctx, `SELECT count(*) FROM ledger_journals WHERE kind='payout' AND business_id=$1`, biz).Scan(&payoutJournals)
-	if payoutJournals != 1 {
-		t.Fatalf("payout journals=%d want 1", payoutJournals)
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM journals WHERE kind='payout' AND business_id=$1`, biz).Scan(&payoutJournals)
+	if payoutJournals != 2 {
+		t.Fatalf("payout journals=%d want 2 (hold + sent)", payoutJournals)
+	}
+	// payout_clearing nets to zero after the sent leg drains it.
+	r2 := wallet.NewReader(h.Pool)
+	if pc, _ := r2.OwnerBalance(ctx, wallet.Platform(), wallet.KindPayoutClearing, money.NGN); pc.Amount() != 0 {
+		t.Fatalf("payout_clearing=%d want 0 after sent leg", pc.Amount())
 	}
 
 	// a second pass is idempotent (nothing left approved)
@@ -181,7 +189,7 @@ func TestIntegration_Payout_ProviderFailureReversesHold(t *testing.T) {
 		t.Fatalf("status=%s want failed", status)
 	}
 	// the hold was reversed: available is back to the full seeded amount, ledger balanced.
-	r := ledger.NewReader(h.Pool)
+	r := wallet.NewReader(h.Pool)
 	if im, _ := r.ImbalanceCount(ctx); im != 0 {
 		t.Fatalf("ledger imbalance=%d want 0", im)
 	}
@@ -191,8 +199,8 @@ func TestIntegration_Payout_ProviderFailureReversesHold(t *testing.T) {
 	}
 	// both the payout hold and its reversal journals exist (net zero on available)
 	var payoutJ, revJ int
-	h.Pool.QueryRow(ctx, `SELECT count(*) FROM ledger_journals WHERE kind='payout' AND business_id=$1`, biz).Scan(&payoutJ)
-	h.Pool.QueryRow(ctx, `SELECT count(*) FROM ledger_journals WHERE kind='reversal' AND business_id=$1`, biz).Scan(&revJ)
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM journals WHERE kind='payout' AND business_id=$1`, biz).Scan(&payoutJ)
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM journals WHERE kind='reversal' AND business_id=$1`, biz).Scan(&revJ)
 	if payoutJ != 1 || revJ != 1 {
 		t.Fatalf("journals payout=%d reversal=%d want 1/1", payoutJ, revJ)
 	}
@@ -231,7 +239,7 @@ func TestIntegration_Payout_VerifyProcessingSettles(t *testing.T) {
 	if status != StatusCompleted {
 		t.Fatalf("status=%s want completed after verify", status)
 	}
-	if im, _ := ledger.NewReader(h.Pool).ImbalanceCount(ctx); im != 0 {
+	if im, _ := wallet.NewReader(h.Pool).ImbalanceCount(ctx); im != 0 {
 		t.Fatalf("ledger imbalance=%d want 0", im)
 	}
 }
@@ -258,7 +266,7 @@ func TestIntegration_Payout_ConcurrentApproved_Overdraw(t *testing.T) {
 		t.Fatalf("run approved: %v", err)
 	}
 
-	r := ledger.NewReader(h.Pool)
+	r := wallet.NewReader(h.Pool)
 	avail, _ := r.Available(ctx, biz, money.NGN)
 	im, _ := r.ImbalanceCount(ctx)
 
@@ -308,7 +316,7 @@ func TestIntegration_Payout_ConcurrentWorkers_Overdraw(t *testing.T) {
 	}
 	wg.Wait()
 
-	r := ledger.NewReader(h.Pool)
+	r := wallet.NewReader(h.Pool)
 	avail, _ := r.Available(ctx, biz, money.NGN)
 	im, _ := r.ImbalanceCount(ctx)
 	var completed int

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/modules/wallet"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/providers"
@@ -66,9 +67,11 @@ type Provider interface {
 	Payment(ctx context.Context) (providers.PaymentProvider, error)
 }
 
-// Balances reads the business's available-to-pay-out balance from the ledger (RFC §6d.iv).
+// Balances reads the business's available-to-pay-out balance from the wallet ledger (RFC §6d.iv) and
+// lists the businesses with automatic payouts enabled (sprint 015 §8). The wallet.Reader satisfies it.
 type Balances interface {
 	Available(ctx context.Context, businessID uuid.UUID, cur money.Currency) (money.Money, error)
+	ListAutoPayouts(ctx context.Context, cur money.Currency) ([]wallet.AutoPayoutCandidate, error)
 }
 
 // Banks lists the supported NGN banks for the name-enquiry UI (GET /ref/banks).
@@ -83,6 +86,10 @@ type Service interface {
 	RunApproved(ctx context.Context, batch int32) (int, error)
 	// VerifyProcessing re-checks provider state for processing payouts (verify-before-retry).
 	VerifyProcessing(ctx context.Context, batch int32) (int, error)
+	// RunAutoPayouts creates (and auto-approves) a payout for every business with automatic payouts
+	// enabled whose available balance clears its minimum (sprint 015 §8). Called on a daily tick by the
+	// worker; the created payouts flow through the SAME approve→execute path as manual ones.
+	RunAutoPayouts(ctx context.Context, batch int32) (int, error)
 	// RequeuePayout flips a FAILED payout back to approved so the worker re-executes it. Returns an
 	// error (not a ServiceResult) because the caller is the admin module, not an HTTP controller.
 	RequeuePayout(ctx context.Context, businessID, id uuid.UUID) error
@@ -101,10 +108,10 @@ type controllerService interface {
 	Balance(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[BalanceView]
 	PinStatus(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[PinView]
 	SetPin(ctx context.Context, businessID uuid.UUID, req SetPinReq) httpx.ServiceResult[PinView]
+	VerifyPin(ctx context.Context, businessID, userID, sessionID uuid.UUID, req VerifyPinReq) httpx.ServiceResult[PinRefView]
 
 	Request(ctx context.Context, businessID uuid.UUID, req RequestReq) httpx.ServiceResult[PayoutView]
 	ApprovePayout(ctx context.Context, businessID, id, approvedBy uuid.UUID) httpx.ServiceResult[PayoutView]
-	ApprovePayoutWithPin(ctx context.Context, businessID, id, approvedBy uuid.UUID, pin string) httpx.ServiceResult[PayoutView]
 	RejectPayout(ctx context.Context, businessID, id, approvedBy uuid.UUID, req RejectReq) httpx.ServiceResult[PayoutView]
 	ListPayouts(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]PayoutView]
 	GetPayout(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[PayoutView]

@@ -15,9 +15,11 @@ type Querier interface {
 	// First-wins accept: only transitions a still-waiting call. A second accept affects 0 rows, which
 	// the service reads as "already taken".
 	AcceptCall(ctx context.Context, arg AcceptCallParams) (Call, error)
-	// Signed balance of an account: debits add, credits subtract. The caller interprets the sign per
-	// account kind. NULL (no lines) coalesces to 0.
-	AccountBalanceMinor(ctx context.Context, accountID uuid.UUID) (int64, error)
+	// Flip a pending_setup subscription to active once its card + ChargeNow have landed (sprint 016). Sets
+	// the card identifiers and the first period end in the same write. Guarded on pending_setup so a late
+	// duplicate webhook can't re-activate a cancelled/active row. Keyed by id alone (the webhook handler
+	// has no business scope on the inbound call; id came from our own pending record).
+	ActivateSubscription(ctx context.Context, arg ActivateSubscriptionParams) (Subscription, error)
 	// #11: add one branch to a staffer's set. ON CONFLICT keeps the write idempotent.
 	AddUserBranch(ctx context.Context, arg AddUserBranchParams) error
 	// Single-business drill-in for the console: profile + subscription + plan.
@@ -30,18 +32,11 @@ type Querier interface {
 	AdminPlatformCounts(ctx context.Context) (AdminPlatformCountsRow, error)
 	ApprovePayout(ctx context.Context, arg ApprovePayoutParams) (Payout, error)
 	AssignTableMenuGroup(ctx context.Context, arg AssignTableMenuGroupParams) error
-	// Signed balance of a business's account of a kind, computed in the CALLER's transaction (so a
-	// solvency check and the debit it guards see the same snapshot). Credit-grown accounts (available)
-	// come back ≤0 under the debit-positive convention; the caller negates to get spendable funds.
-	// Pair with LockBusinessLedger in the same tx to serialise concurrent holds for one business.
-	AvailableBalanceMinor(ctx context.Context, arg AvailableBalanceMinorParams) (int64, error)
 	// GAP 11: break_minutes carries the planned break length (nullable = open-ended) so the client can
 	// render a real countdown, not just "on break since …".
 	BreakShift(ctx context.Context, arg BreakShiftParams) (Shift, error)
 	BumpPinFail(ctx context.Context, userID uuid.UUID) (BumpPinFailRow, error)
 	BumpPrepTarget(ctx context.Context, arg BumpPrepTargetParams) (Order, error)
-	// All of a business's account balances in one read (the Finance/Payouts views).
-	BusinessBalancesByKind(ctx context.Context, businessID uuid.UUID) ([]BusinessBalancesByKindRow, error)
 	CallReasonLabel(ctx context.Context, id uuid.UUID) (string, error)
 	// The accepting waiter's name, for the guest modal ("Tunde is on the way").
 	CallStaffName(ctx context.Context, id uuid.UUID) (string, error)
@@ -101,8 +96,6 @@ type Querier interface {
 	// ===== invoices =====
 	CreateInvoice(ctx context.Context, arg CreateInvoiceParams) (Invoice, error)
 	CreateItem(ctx context.Context, arg CreateItemParams) (Item, error)
-	CreateJournal(ctx context.Context, arg CreateJournalParams) (LedgerJournal, error)
-	CreateLine(ctx context.Context, arg CreateLineParams) (LedgerLine, error)
 	CreateMenuGroup(ctx context.Context, arg CreateMenuGroupParams) (MenuGroup, error)
 	// ===== orders =====
 	CreateOrder(ctx context.Context, arg CreateOrderParams) (Order, error)
@@ -137,6 +130,8 @@ type Querier interface {
 	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
 	CreateVariation(ctx context.Context, arg CreateVariationParams) (Variation, error)
 	CreateVariationSet(ctx context.Context, arg CreateVariationSetParams) (VariationSet, error)
+	CreateWalletJournal(ctx context.Context, arg CreateWalletJournalParams) (Journal, error)
+	CreateWalletLine(ctx context.Context, arg CreateWalletLineParams) (Line, error)
 	// The user's live shift (on|break) if any — the "Me" screen's current state.
 	CurrentShiftForUser(ctx context.Context, userID uuid.UUID) (Shift, error)
 	DeactivateCallReason(ctx context.Context, id uuid.UUID) error
@@ -162,11 +157,6 @@ type Querier interface {
 	EndShift(ctx context.Context, arg EndShiftParams) (Shift, error)
 	// Platform queries: outbox, idempotency keys, runtime config store.
 	EnqueueOutbox(ctx context.Context, arg EnqueueOutboxParams) (OutboxEvent, error)
-	// Ledger queries (RFC §3f.ii, §6d). All money moves here via balanced journal posts. Balances are
-	// SUM-over-lines views, never a stored/updated column.
-	// Idempotently get-or-create a business account of a kind (the post path calls this for each line's
-	// account). ON CONFLICT returns the existing row.
-	EnsureAccount(ctx context.Context, arg EnsureAccountParams) (LedgerAccount, error)
 	// Guarded approved→failed transition used by the execution solvency check (BUG-06): when the hold
 	// would overdraw `available`, the payout is failed WITHOUT posting a ledger hold, inside the same
 	// tx as the solvency read (under the business advisory lock). The status guard makes it a no-op on
@@ -175,7 +165,6 @@ type Querier interface {
 	FailApprovedPayout(ctx context.Context, arg FailApprovedPayoutParams) (Payout, error)
 	FetchPendingOutbox(ctx context.Context, limit int32) ([]OutboxEvent, error)
 	FindUserByEmailAnyBusiness(ctx context.Context, lower string) (User, error)
-	GetAccountByKind(ctx context.Context, arg GetAccountByKindParams) (LedgerAccount, error)
 	// ===== QR tokens (one active token per table, baked into the QR) =====
 	GetActiveTokenForTable(ctx context.Context, tableID uuid.UUID) (TableToken, error)
 	GetAdminUser(ctx context.Context, id uuid.UUID) (AdminUser, error)
@@ -193,6 +182,8 @@ type Querier interface {
 	// only the low-RPS money/payout routes read it (optionally cached), so a suspended tenant can't
 	// settle cash or withdraw within the ≤15m access-token window after suspension.
 	GetBusinessStatus(ctx context.Context, id uuid.UUID) (string, error)
+	// Fetch a concrete-owner wallet (business/branch) by owner+kind+currency.
+	GetBusinessWallet(ctx context.Context, arg GetBusinessWalletParams) (Wallet, error)
 	GetCall(ctx context.Context, arg GetCallParams) (Call, error)
 	// Guest read by id (no tenant key — the id is the unguessable handle the guest holds).
 	GetCallPublic(ctx context.Context, id uuid.UUID) (Call, error)
@@ -215,7 +206,6 @@ type Querier interface {
 	GetIdempotency(ctx context.Context, arg GetIdempotencyParams) (IdempotencyKey, error)
 	GetInvoice(ctx context.Context, arg GetInvoiceParams) (Invoice, error)
 	GetItem(ctx context.Context, arg GetItemParams) (Item, error)
-	GetJournalByKey(ctx context.Context, arg GetJournalByKeyParams) (LedgerJournal, error)
 	GetMenuGroup(ctx context.Context, arg GetMenuGroupParams) (MenuGroup, error)
 	// #28 onboarding / setup-progress ---------------------------------------------------------------
 	GetOnboarding(ctx context.Context, businessID uuid.UUID) (Onboarding, error)
@@ -244,13 +234,21 @@ type Querier interface {
 	GetPayoutPin(ctx context.Context, businessID uuid.UUID) (PayoutPin, error)
 	GetPlan(ctx context.Context, id uuid.UUID) (Plan, error)
 	GetPlanByCode(ctx context.Context, code string) (Plan, error)
+	// Fetch a platform singleton (owner_id IS NULL) by kind+currency.
+	GetPlatformWallet(ctx context.Context, arg GetPlatformWalletParams) (Wallet, error)
 	GetRole(ctx context.Context, arg GetRoleParams) (Role, error)
 	GetSessionByRefresh(ctx context.Context, refreshHash string) (Session, error)
 	GetShift(ctx context.Context, arg GetShiftParams) (Shift, error)
 	GetSide(ctx context.Context, id uuid.UUID) (Side, error)
 	GetStation(ctx context.Context, arg GetStationParams) (Station, error)
 	GetSubscription(ctx context.Context, id uuid.UUID) (Subscription, error)
+	// Resolve a pending subscription from the reference we minted at Start (echoed on the provider's
+	// card-setup webhook). Used by the payment_method.saved handler to find which subscription to activate.
+	GetSubscriptionByReference(ctx context.Context, id uuid.UUID) (Subscription, error)
+	// The platform_plan subscription (the first consumer). Kept for existing callers that want "the one
+	// SaaS subscription"; multi-purpose callers use GetSubscriptionForBusinessPurpose.
 	GetSubscriptionForBusiness(ctx context.Context, businessID uuid.UUID) (Subscription, error)
+	GetSubscriptionForBusinessPurpose(ctx context.Context, arg GetSubscriptionForBusinessPurposeParams) (Subscription, error)
 	GetTable(ctx context.Context, arg GetTableParams) (Table, error)
 	GetTableSession(ctx context.Context, arg GetTableSessionParams) (TableSession, error)
 	GetTaxRule(ctx context.Context, arg GetTaxRuleParams) (TaxRule, error)
@@ -259,11 +257,17 @@ type Querier interface {
 	GetUser(ctx context.Context, arg GetUserParams) (User, error)
 	GetUserByEmail(ctx context.Context, arg GetUserByEmailParams) (User, error)
 	GetVariation(ctx context.Context, id uuid.UUID) (Variation, error)
-	// Count of journals whose lines DON'T sum to zero (debits≠credits). Must always be 0; the worker
-	// publishes this to the imbalance gauge (RFC §6d.iii).
-	GlobalImbalanceCount(ctx context.Context) (int64, error)
+	GetWalletByAccountNo(ctx context.Context, servdAccountNo string) (Wallet, error)
+	GetWalletByID(ctx context.Context, id uuid.UUID) (Wallet, error)
+	// ===== journals + lines (the post path) =====
+	// Idempotency for a business-scoped post: a prior journal with this (business, key) wins.
+	GetWalletJournalByBizKey(ctx context.Context, arg GetWalletJournalByBizKeyParams) (Journal, error)
+	// Idempotency for a platform-only post (business_id IS NULL): a prior journal with this key wins.
+	GetWalletJournalByPlatformKey(ctx context.Context, idempotencyKey string) (Journal, error)
 	// #19: one apportioned refund line.
 	InsertRefundLine(ctx context.Context, arg InsertRefundLineParams) error
+	// Create a wallet with its minted servd_account_no. The caller computes the number (band + seq + Luhn).
+	InsertWallet(ctx context.Context, arg InsertWalletParams) (Wallet, error)
 	// Most recent guest call for a table, to enforce the 1-per-2-min throttle regardless of status.
 	LastGuestCallForTable(ctx context.Context, tableID pgtype.UUID) (Call, error)
 	// Subscription / plan / invoice queries (RFC §3f.iii-v, §6e). Plans are server-owned (seeded by
@@ -282,6 +286,11 @@ type Querier interface {
 	// The payout worker's selector: approved payouts awaiting execution.
 	ListApprovedPayouts(ctx context.Context, lim int32) ([]Payout, error)
 	ListAreas(ctx context.Context, branchID uuid.UUID) ([]Area, error)
+	// Business available wallets whose scheme turns automatic payouts ON (sprint 015 §8/§9). The worker
+	// reads these, and for each creates a payout through the normal payout path for the sweepable balance.
+	// Returns the wallet + its scheme so the caller can read the account/min-amount; filtering on
+	// enabled=true is done in SQL so a disabled wallet never reaches the worker.
+	ListAutoPayoutWallets(ctx context.Context) ([]ListAutoPayoutWalletsRow, error)
 	// ===== availability (the 86-board) =====
 	// Current availability overlay for a branch scope (branch-specific + all-branch states).
 	ListAvailabilityForBranch(ctx context.Context, arg ListAvailabilityForBranchParams) ([]AvailabilityState, error)
@@ -295,7 +304,9 @@ type Querier interface {
 	ListConfigByKey(ctx context.Context, key string) ([]ConfigEntry, error)
 	ListCurrencies(ctx context.Context) ([]Currency, error)
 	ListDevices(ctx context.Context, branchID uuid.UUID) ([]Device, error)
-	// The renewal scheduler's selector: trialing/active/past_due whose period/trial has elapsed.
+	// The renewal scheduler's selector: active/past_due whose period has elapsed (sprint 016 — 'trialing'
+	// is gone; a pending_setup sub is never "due" because it has no card yet). pending_setup carries a
+	// trial_ends_at grace window but is advanced by card-setup completion, not the renewal ticker.
 	ListDueSubscriptions(ctx context.Context, arg ListDueSubscriptionsParams) ([]Subscription, error)
 	ListExchangeRates(ctx context.Context) ([]ExchangeRate, error)
 	// A business's recent exports, newest first. producer = '' lists all; otherwise narrows to one.
@@ -307,7 +318,7 @@ type Querier interface {
 	ListItems(ctx context.Context, menuGroupID uuid.UUID) ([]Item, error)
 	// Items for the guest: not hidden, in a visible category, within the live group.
 	ListItemsForGuest(ctx context.Context, menuGroupID uuid.UUID) ([]Item, error)
-	ListLinesForJournal(ctx context.Context, journalID uuid.UUID) ([]LedgerLine, error)
+	ListLinesForWalletJournal(ctx context.Context, journalID uuid.UUID) ([]Line, error)
 	// Candidate live groups for a branch (all-branch groups + this branch's groups), ordered.
 	ListLiveMenuGroupsForBranch(ctx context.Context, arg ListLiveMenuGroupsForBranchParams) ([]MenuGroup, error)
 	ListMenuGroupIDsForTable(ctx context.Context, tableID uuid.UUID) ([]uuid.UUID, error)
@@ -352,6 +363,8 @@ type Querier interface {
 	// Reference data queries (RFC §3j), served by the config module. Call reasons resolve the active
 	// set as: a business's own rows if it has any, else the platform defaults (business_id IS NULL).
 	ListPlatformCallReasons(ctx context.Context) ([]CallReason, error)
+	// All of Servd's own wallets (the admin money overview).
+	ListPlatformWallets(ctx context.Context) ([]Wallet, error)
 	// Verify-before-retry: processing payouts whose provider state must be re-checked.
 	ListProcessingPayouts(ctx context.Context, lim int32) ([]Payout, error)
 	// Tenant-scoped on business_id + branch_id (rule §6), matching ListTicketsForBranch (BUG-02).
@@ -398,11 +411,19 @@ type Querier interface {
 	ListVariationsForGroup(ctx context.Context, menuGroupID uuid.UUID) ([]Variation, error)
 	ListVisibleCategories(ctx context.Context, menuGroupID uuid.UUID) ([]Category, error)
 	ListWaitingCallsForBranch(ctx context.Context, branchID uuid.UUID) ([]Call, error)
-	// Transaction-scoped advisory lock keyed on a business id. Taken at the top of a payout hold tx so
-	// two concurrent holds for the SAME business serialise: the second waits for the first to commit,
-	// then reads the post-debit available balance — closing the TOCTOU that let two approved payouts
-	// each pass a stale solvency check and overdraw `available` negative (BUG-06). Released at tx end.
-	LockBusinessLedger(ctx context.Context, businessID string) error
+	// The admin wallet-detail feed: every line that touched a wallet, newest first, with its journal's
+	// kind/memo/ref and a per-line signed delta (positive = into the wallet in presentation terms depends
+	// on the kind; the caller renders). Keyset by created_at+id for stable pagination.
+	ListWalletJournalFeed(ctx context.Context, arg ListWalletJournalFeedParams) ([]ListWalletJournalFeedRow, error)
+	// Every wallet an owner holds (the owner's Finance view; a business reads its available/pending/cash).
+	ListWalletsForOwner(ctx context.Context, arg ListWalletsForOwnerParams) ([]Wallet, error)
+	// Advisory lock on an owner's wallet of a kind (by a deterministic key), so the payout solvency check
+	// and its debit serialise even before the wallet row id is known. Keyed on owner+kind+currency text.
+	LockOwnerWallet(ctx context.Context, arg LockOwnerWalletParams) error
+	// Transaction-scoped advisory lock keyed on a wallet id, so two concurrent holds on the same wallet
+	// serialise (the overdraw guard). Mirrors the old LockBusinessLedger; keyed on the wallet not the
+	// business, so holds on different wallets of one business don't contend needlessly.
+	LockWallet(ctx context.Context, walletID string) error
 	MarkExportJobFailed(ctx context.Context, arg MarkExportJobFailedParams) error
 	MarkExportJobProcessing(ctx context.Context, id uuid.UUID) error
 	// Guarded: a job cancelled mid-render must not be flipped back to ready.
@@ -423,13 +444,33 @@ type Querier interface {
 	MoveSessionOrders(ctx context.Context, arg MoveSessionOrdersParams) error
 	// The user's next upcoming scheduled shift (for the "next shift" hint on the Me screen).
 	NextScheduledShiftForUser(ctx context.Context, userID uuid.UUID) (Shift, error)
+	// Wallet queries (sprint 015). The wallet module owns the generalised double-entry ledger: every
+	// money move is a balanced journal post between wallets. Balances are SUM-over-lines views, never a
+	// stored column. owner_id is nullable (platform singletons), so the get-or-create uses NULLS NOT
+	// DISTINCT semantics via two queries (one for a concrete owner, one for the platform singleton).
+	// The 8-digit running number inside a minted account number. Called once per new wallet.
+	NextWalletAccountSeq(ctx context.Context) (int64, error)
 	// Ordering + ticket + table-session queries (RFC §3d). The service enforces the state machines;
 	// these are the typed data access. Money is minor units + currency; tax_lines is frozen jsonb.
 	// ===== table sessions =====
 	OpenTableSession(ctx context.Context, arg OpenTableSessionParams) (TableSession, error)
+	// Signed in-tx balance of an owner's wallet of a kind, by (owner_type, owner_id, kind, currency) —
+	// the direct replacement for the old AvailableBalanceMinor the payout solvency check uses, so it
+	// needn't resolve a wallet id first. Credit-grown kinds come back ≤0; the caller negates. 0 when the
+	// wallet doesn't exist yet.
+	OwnerWalletBalanceInTx(ctx context.Context, arg OwnerWalletBalanceInTxParams) (int64, error)
 	// Return an accepted|waiting call to the pool (back to waiting, clear who holds it).
 	PassCall(ctx context.Context, arg PassCallParams) (Call, error)
 	PauseSubscription(ctx context.Context, arg PauseSubscriptionParams) (Subscription, error)
+	// ===== settlement sweep (sprint 015 §8) =====
+	// Business 'pending' wallets that have matured card funds to clear to 'available'. The sweepable
+	// amount per wallet = (all CREDITS into pending whose journal is older than the cutoff) minus (ALL
+	// DEBITS ever taken out of pending — prior sweeps + refunds). Flooring the difference at > 0 gives
+	// "money that has sat in pending past its window and hasn't already left". Because every debit (sweep
+	// or refund) is subtracted, a wallet can never be swept twice for the same money even though the
+	// credit side filters on the cutoff. cutoff = now - the card clearing window; the worker posts a
+	// settlement journal (Debit pending / Credit available) for each row, idempotent per sweep window.
+	PendingToSweep(ctx context.Context, arg PendingToSweepParams) ([]PendingToSweepRow, error)
 	// Admin console reactivate — clears the suspension metadata.
 	ReactivateBusiness(ctx context.Context, id uuid.UUID) error
 	RecordPass(ctx context.Context, arg RecordPassParams) error
@@ -534,6 +575,10 @@ type Querier interface {
 	// #1 change password: upsert the password hash only (leaves totp/pin untouched). A credentials row
 	// may not exist yet (owner/staff sign in by OTP, no password) — so ON CONFLICT upserts.
 	SetPassword(ctx context.Context, arg SetPasswordParams) error
+	// The Bachs refund charge id ("ch_..."), captured on verify/webhook (sprint 016). Deliberately NOT
+	// COALESCEd like provider_ref: this column has nothing earlier to protect, and a later event
+	// overwriting it with the same value is harmless.
+	SetPaymentChargeRef(ctx context.Context, arg SetPaymentChargeRefParams) error
 	SetPaymentProviderRef(ctx context.Context, arg SetPaymentProviderRefParams) error
 	SetPaymentRefundStatus(ctx context.Context, arg SetPaymentRefundStatusParams) error
 	SetPayoutAccountDefault(ctx context.Context, arg SetPayoutAccountDefaultParams) (PayoutAccount, error)
@@ -541,6 +586,8 @@ type Querier interface {
 	SetPinHash(ctx context.Context, arg SetPinHashParams) error
 	SetSessionOwner(ctx context.Context, arg SetSessionOwnerParams) error
 	SetSessionSeatedCount(ctx context.Context, arg SetSessionSeatedCountParams) error
+	// Stores the reusable card identifiers. card_customer_ref is the provider customer id (Bachs cust_...),
+	// NULL for one-slot providers. Sprint 016.
 	SetSubscriptionCardAuth(ctx context.Context, arg SetSubscriptionCardAuthParams) (Subscription, error)
 	// Switching plan/cycle also clears any scheduled cancellation (FLAG-18): picking a new plan is an
 	// unambiguous "I'm keeping this subscription" signal, and there is no separate uncancel endpoint, so
@@ -548,6 +595,8 @@ type Querier interface {
 	// cancel at period end with no way to undo it. current_period_end is left untouched — the next
 	// renewal advances it; a plan change does not re-bill mid-period.
 	SetSubscriptionPlan(ctx context.Context, arg SetSubscriptionPlanParams) (Subscription, error)
+	// Zero (or set) the remainder after it's collected at the first cycle boundary (sprint 016).
+	SetSubscriptionRemainder(ctx context.Context, arg SetSubscriptionRemainderParams) (Subscription, error)
 	SetSubscriptionStatus(ctx context.Context, arg SetSubscriptionStatusParams) (Subscription, error)
 	SetTableStatus(ctx context.Context, arg SetTableStatusParams) error
 	SetTaxRuleActive(ctx context.Context, arg SetTaxRuleActiveParams) error
@@ -555,6 +604,10 @@ type Querier interface {
 	// Route a ticket to a station (GAP 7). The FK (ON DELETE SET NULL) guarantees a real station or NULL.
 	SetTicketStation(ctx context.Context, arg SetTicketStationParams) error
 	SetTicketStatus(ctx context.Context, arg SetTicketStatusParams) (Ticket, error)
+	// Replace a wallet's scheme jsonb (e.g. the owner turning on auto-payout). Whole-document set.
+	SetWalletScheme(ctx context.Context, arg SetWalletSchemeParams) (Wallet, error)
+	// Freeze / unfreeze a wallet (admin). Does not touch history.
+	SetWalletStatus(ctx context.Context, arg SetWalletStatusParams) (Wallet, error)
 	// Owner gap (c): soft-delete. Marks the business 'deleted' + records when/why; NO row purge. Only an
 	// active or suspended business can be deleted (a second delete is a no-op → 0 rows affected, which
 	// the service maps to already-deleted). The money-path suspension gate then locks it out (status !=
@@ -569,11 +622,10 @@ type Querier interface {
 	StartAdhocShift(ctx context.Context, arg StartAdhocShiftParams) (Shift, error)
 	// Sign in: a scheduled shift goes on (keeps its id), carrying its planned areas as tonight's areas.
 	StartShift(ctx context.Context, arg StartShiftParams) (Shift, error)
-	// Total already-refunded minor units for a payment: the sum of DEBIT lines on the business's
-	// `available` account across that payment's refund journals. Used by the refund path to reject a
-	// cumulative over-refund (BUG-03) instead of relying on an amount-folded idempotency key. Runs in
-	// the refund tx, after the payment row is locked, so it sees all prior committed refunds.
-	SumRefundedMinorForPayment(ctx context.Context, paymentID pgtype.UUID) (int64, error)
+	// Total already-refunded minor units for a payment: sum of DEBIT lines on the BUSINESS pending/available
+	// across that payment's refund journals. Used by the refund path to reject a cumulative over-refund.
+	// (Refund debits whichever of pending/available currently holds the net; both are the restaurant's.)
+	SumRefundedMinorForWalletPayment(ctx context.Context, paymentID pgtype.UUID) (int64, error)
 	// Admin console suspend (RFC §7d.i). Records who/why/when; businesses.status stays source of truth.
 	SuspendBusiness(ctx context.Context, arg SuspendBusinessParams) error
 	// ===== custom slug (the readable short-link code) =====
@@ -625,6 +677,16 @@ type Querier interface {
 	UpsertConfigEntry(ctx context.Context, arg UpsertConfigEntryParams) (ConfigEntry, error)
 	UpsertCredentials(ctx context.Context, arg UpsertCredentialsParams) (Credential, error)
 	UpsertPayoutPin(ctx context.Context, arg UpsertPayoutPinParams) (PayoutPin, error)
+	// ===== balances (SUM-over-lines) =====
+	// Signed balance of ONE wallet: debit adds, credit subtracts. NULL (no lines) → 0. The caller
+	// interprets the sign per wallet kind (a credit-grown 'available' comes back <=0; negate to present).
+	WalletBalanceMinor(ctx context.Context, walletID uuid.UUID) (int64, error)
+	// Balance of a wallet computed in the CALLER's tx (so a solvency check and the debit it guards see one
+	// snapshot). Pair with LockWallet in the same tx to serialise concurrent holds on one wallet.
+	WalletBalanceMinorInTx(ctx context.Context, walletID uuid.UUID) (int64, error)
+	// Count of journals whose lines don't sum to zero (debits != credits). Must always be 0; the worker
+	// publishes it to the servd_wallet_imbalance gauge. The invariant that keeps the books honest.
+	WalletImbalanceCount(ctx context.Context) (int64, error)
 }
 
 var _ Querier = (*Queries)(nil)

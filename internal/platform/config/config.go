@@ -105,6 +105,17 @@ type Config struct {
 	// security control: an EMPTY list fails closed (every authorize request is rejected), so a deploy
 	// that forgets to set it cannot silently reflect arbitrary redirects.
 	AuthRedirectAllowedOrigins []string
+
+	// Wallet holds the settlement tuning (sprint 015). Not secret; env-tunable so the card clearing
+	// window can be matched to the live processor's settlement cycle without a code change.
+	Wallet WalletConfig
+}
+
+// WalletConfig configures the wallet settlement sweep (sprint 015 §8). CardClearingWindow is how long a
+// card sale's net sits in `pending` before the worker clears it to `available` (default 24h = T+1).
+// From WALLET_CARD_CLEARING_WINDOW. Transfer + cash never enter pending, so they have no window here.
+type WalletConfig struct {
+	CardClearingWindow time.Duration
 }
 
 // AIConfig configures the AI capability (sprint-008 RFC-002). AI work goes through AIService → the
@@ -259,6 +270,9 @@ func Load() (Config, error) {
 			AnthropicModel:   strings.TrimSpace(os.Getenv("ANTHROPIC_MODEL")),
 			AnthropicBaseURL: strings.TrimSpace(os.Getenv("ANTHROPIC_BASE_URL")),
 			MaxAttempts:      intenv("AI_MAX_ATTEMPTS", 3),
+		},
+		Wallet: WalletConfig{
+			CardClearingWindow: dur("WALLET_CARD_CLEARING_WINDOW", 24*time.Hour),
 		},
 	}
 

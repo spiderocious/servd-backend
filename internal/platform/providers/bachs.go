@@ -129,6 +129,18 @@ type bachsCheckoutResp struct {
 	Amount      string `json:"amount"`    // decimal string (present on retrieve)
 	Currency    string `json:"currency"`  // ISO code (present on retrieve)
 	Reference   string `json:"reference"` // our order reference
+	// charge carries the real charge/payment id on a retrieved checkout. VERIFIED LIVE: the refund key
+	// ("ch_...") lives at charge.payment_id, NOT a top-level charge_id (research/sandbox-verified/
+	// checkout-customer-charge.md). We read it into ChargeResult.ChargeID so the refund path uses the
+	// right identifier.
+	Charge struct {
+		PaymentID string `json:"payment_id"`
+		Status    string `json:"status"`
+	} `json:"charge"`
+	// customer echoes the cust_... id on a retrieved checkout (used when establishing a reusable card).
+	Customer struct {
+		ID string `json:"id"`
+	} `json:"customer"`
 	// #18 method detail on a completed checkout. [VERIFY exact field names vs a real retrieve payload;
 	// unknown shape ⇒ Auth stays nil (no fabrication).]
 	PaymentMethod struct {
@@ -180,6 +192,7 @@ func (b *bachs) VerifyCharge(ctx context.Context, ref string) (ChargeResult, err
 	res := ChargeResult{
 		ProviderRef: refOr(out.CheckoutID, ref),
 		Status:      mapBachsCheckoutStatus(out.Status),
+		ChargeID:    out.Charge.PaymentID, // the "ch_..." refund key (sprint 016); empty if not yet present
 	}
 	// Surface the verified amount so the reconcile guard can match it against the stored order total
 	// before fulfilling (docs: "match amount+currency before fulfilling"). Only on a settled checkout
@@ -210,17 +223,114 @@ func mapBachsCheckoutStatus(s string) string {
 	}
 }
 
-// ChargeAuthorization has no faithful Bachs mapping: Bachs creates a subscription via a recurring-
-// product checkout, not a charge against a stored authorization. Fail closed rather than invent an
-// endpoint — Servd's subscription engine uses Payshiga/Paystack for card-on-file recurring charges.
+// ChargeAuthorization charges a saved card off-session (sprint 016) — the primitive Servd's own
+// subscription engine recurs on. VERIFIED LIVE (full-e2e-run.md A4): POST /v1/charges with the
+// customer + payment_method ids settles an arbitrary NGN amount. Poll-first — the charge may come back
+// "open"/"processing" and settle shortly, so the caller re-verifies via GET /v1/payments/{ch_...}. Both
+// CustomerRef (cust_...) and AuthRef (the pm_... payment method) are required here; a Bachs recurring
+// charge keys on the (customer, payment_method) pair, not a single token.
 func (b *bachs) ChargeAuthorization(ctx context.Context, req AuthChargeReq) (ChargeResult, error) {
-	return ChargeResult{}, fmt.Errorf("bachs: ChargeAuthorization unsupported (recurring is a recurring-product checkout, not a stored-auth charge)")
+	if strings.TrimSpace(req.CustomerRef) == "" || strings.TrimSpace(req.AuthRef) == "" {
+		return ChargeResult{}, fmt.Errorf("bachs: ChargeAuthorization needs both customer and payment_method ids")
+	}
+	amt, err := minorToDecimalString(req.Amount)
+	if err != nil {
+		return ChargeResult{}, fmt.Errorf("bachs: charge amount: %w", err)
+	}
+	body := map[string]any{
+		"customer":       req.CustomerRef,
+		"payment_method": req.AuthRef,
+		"amount":         amt,
+		"currency":       string(req.Amount.Currency()),
+		"reference":      req.Reference,
+	}
+	var out struct {
+		PaymentID string `json:"payment_id"` // the "ch_..." id
+		Status    string `json:"status"`     // open | processing | succeeded | failed
+		Amount    string `json:"amount"`
+		Currency  string `json:"currency"`
+	}
+	if err := b.http.do(ctx, "POST", "/v1/charges", body, &out); err != nil {
+		return ChargeResult{}, err
+	}
+	res := ChargeResult{
+		ProviderRef: out.PaymentID,
+		Status:      mapBachsChargeStatus(out.Status),
+		ChargeID:    out.PaymentID, // direct charge: the payment id IS the refund key
+	}
+	if res.Status == "successful" && out.Amount != "" {
+		cur := money.Currency(out.Currency)
+		if cur == "" {
+			cur = req.Amount.Currency()
+		}
+		if m, perr := decimalStringToMinor(out.Amount, cur); perr == nil {
+			res.Amount = m
+		}
+	}
+	return res, nil
 }
 
-// CreateCardSetup likewise has no faithful mapping (no add-card-without-charge primitive; a reusable
-// card is established by the recurring checkout's customer). Fail closed.
+// CreateCardSetup establishes a reusable card by charging req.ChargeNow through a save-while-pay hosted
+// checkout (sprint 016). Bachs has no zero-amount NGN card-save, so the module always charges a real
+// ChargeNow here (decision §2). Two steps, both VERIFIED LIVE (full-e2e-run.md A3, checkout-customer-
+// charge.md): (1) POST /v1/customers mints the cust_... SYNCHRONOUSLY — we have CustomerRef before the
+// checkout exists; (2) POST /v1/checkout-sessions with that customer + save_payment_method:true +
+// pricing=ChargeNow returns the hosted URL. The pm_... (AuthRef) is NOT synchronous — it arrives via the
+// payment_method.saved webhook once the owner completes the hosted checkout, so AuthRef is empty here and
+// ChargeStatus is "pending" until that webhook (or a later retrieve) confirms the charge landed.
 func (b *bachs) CreateCardSetup(ctx context.Context, req CardSetupReq) (CardSetupResult, error) {
-	return CardSetupResult{}, fmt.Errorf("bachs: CreateCardSetup unsupported (card reuse is via a recurring-product checkout's customer)")
+	if req.ChargeNow.Amount() <= 0 {
+		return CardSetupResult{}, fmt.Errorf("bachs: CreateCardSetup needs a positive ChargeNow (no zero-amount NGN card save)")
+	}
+	// 1) mint the customer (synchronous).
+	custBody := map[string]any{"email": req.Email}
+	if n, ok := req.Metadata["name"]; ok && n != "" {
+		custBody["name"] = n
+	}
+	var cust struct {
+		CustomerID string `json:"customer_id"`
+	}
+	if err := b.http.do(ctx, "POST", "/v1/customers", custBody, &cust); err != nil {
+		return CardSetupResult{}, fmt.Errorf("bachs: create customer: %w", err)
+	}
+	// 2) open a save-while-pay checkout charging ChargeNow.
+	amt, err := minorToDecimalString(req.ChargeNow)
+	if err != nil {
+		return CardSetupResult{}, fmt.Errorf("bachs: card-setup amount: %w", err)
+	}
+	coBody := map[string]any{
+		"pricing":             map[string]any{"currency": string(req.ChargeNow.Currency()), "amount": amt},
+		"customer":            map[string]any{"customer_id": cust.CustomerID},
+		"save_payment_method": true,
+		"reference":           req.Reference,
+		"metadata":            req.Metadata,
+	}
+	if b.successURL != "" {
+		coBody["success_url"] = b.successURL
+	}
+	var out bachsCheckoutResp
+	if err := b.http.do(ctx, "POST", "/v1/checkout-sessions", coBody, &out); err != nil {
+		return CardSetupResult{}, fmt.Errorf("bachs: card-setup checkout: %w", err)
+	}
+	return CardSetupResult{
+		HostedURL:    out.CheckoutURL,
+		Reference:    refOr(out.CheckoutID, req.Reference),
+		CustomerRef:  cust.CustomerID, // synchronous — stored now, no webhook wait
+		AuthRef:      "",              // pm_... arrives via payment_method.saved webhook
+		ChargeStatus: "pending",       // confirmed charged once the hosted checkout completes
+	}, nil
+}
+
+// mapBachsChargeStatus maps POST /v1/charges + GET /v1/payments statuses onto our charge vocabulary.
+func mapBachsChargeStatus(s string) string {
+	switch strings.ToLower(s) {
+	case "succeeded", "completed", "success":
+		return "successful"
+	case "failed", "cancelled", "canceled":
+		return "failed"
+	default:
+		return "pending" // open | processing | requires_* → keep polling
+	}
 }
 
 // --- refunds ---
@@ -228,8 +338,21 @@ func (b *bachs) CreateCardSetup(ctx context.Context, req CardSetupReq) (CardSetu
 // Refund issues a refund against the charge. The SDK does not cover refunds (so the documented API is
 // the path); we send the amount as a decimal string when partial, omit it for a full refund. [VERIFY
 // the exact refund endpoint + request shape against the API reference.]
+// Refund issues a refund against a CHARGE (sprint 016). VERIFIED LIVE (full-e2e-run.md A2): the request
+// is {charge_id, reference (REQUIRED), amount? (omit for full)} and the response is {refund_id, charge_id,
+// status: "processing"|"succeeded"|"failed", ...}. Three things the caller must get right, all confirmed:
+//   - charge_id must be the "ch_..." charge id (payments.charge_ref), NOT the "chk_..." checkout_id that
+//     lives in provider_ref — the payment service passes the right one via RefundReq.ProviderRef now.
+//   - reference is required and must be unique per attempt — the payment service mints a per-refund UUID.
+//   - the response id field is refund_id (not id), and "processing" is a valid (non-terminal) success.
 func (b *bachs) Refund(ctx context.Context, req RefundReq) (RefundResult, error) {
-	body := map[string]any{"charge_id": req.ProviderRef}
+	if strings.TrimSpace(req.ProviderRef) == "" {
+		return RefundResult{}, fmt.Errorf("bachs: refund needs a charge id")
+	}
+	if strings.TrimSpace(req.Reference) == "" {
+		return RefundResult{}, fmt.Errorf("bachs: refund needs a unique reference")
+	}
+	body := map[string]any{"charge_id": req.ProviderRef, "reference": req.Reference}
 	if req.Amount.Amount() > 0 {
 		amt, err := minorToDecimalString(req.Amount)
 		if err != nil {
@@ -238,35 +361,178 @@ func (b *bachs) Refund(ctx context.Context, req RefundReq) (RefundResult, error)
 		body["amount"] = amt
 	}
 	var out struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
+		RefundID string `json:"refund_id"`
+		ChargeID string `json:"charge_id"`
+		Status   string `json:"status"`
 	}
-	if err := b.http.do(ctx, "POST", "/v1/refunds", body, &out); err != nil { // VERIFY path
+	if err := b.http.do(ctx, "POST", "/v1/refunds", body, &out); err != nil {
 		return RefundResult{}, err
 	}
-	st := "successful"
-	if out.Status != "" && !strings.EqualFold(out.Status, "succeeded") && !strings.EqualFold(out.Status, "completed") {
-		st = strings.ToLower(out.Status)
+	return RefundResult{ProviderRef: refOr(out.RefundID, req.ProviderRef), Status: mapBachsRefundStatus(out.Status)}, nil
+}
+
+// mapBachsRefundStatus: a refund is accepted asynchronously ("processing") then settles. We treat
+// processing/succeeded as a non-failure (the money is on its way; the books already reversed), and only
+// an explicit failed/cancelled as a failure so the caller re-reverses the journal.
+func mapBachsRefundStatus(s string) string {
+	switch strings.ToLower(s) {
+	case "failed", "cancelled", "canceled", "declined":
+		return "failed"
+	case "", "processing", "pending", "succeeded", "success", "completed":
+		return "successful"
+	default:
+		return "successful"
 	}
-	return RefundResult{ProviderRef: refOr(out.ID, req.ProviderRef), Status: st}, nil
 }
 
-// --- payouts / transfers ---
-// Bachs payouts are a Connect/marketplace concern outside this integration's scope. Fail closed so a
-// misconfiguration can never silently route a Servd payout through Bachs.
+// --- payouts / transfers (sprint 016) ---
+// Plain Bachs Payouts — NOT Connect/marketplace (research/pages/connect-vs-plain-payouts.md). The model:
+// register a payout DESTINATION once (POST /v1/payouts/destinations → "pd_..."), then transfer to it
+// (POST /v1/payouts {destination, amount, reference}); re-check state via GET /v1/payouts/{id}. All
+// VERIFIED LIVE (full-e2e-run.md A5, account-name-resolution.md): destinations come back
+// status:"approved"/is_usable:true with the resolved account_name in the SAME response.
 
+// ListBanks → GET /v1/reference/banks?country=NG. The codes are what destinations/transfers accept.
 func (b *bachs) ListBanks(ctx context.Context, currency string) ([]Bank, error) {
-	return nil, fmt.Errorf("bachs: ListBanks unsupported")
+	country := bachsCountryForCurrency(currency)
+	// VERIFIED LIVE (sandbox, 2026-12-30): GET /v1/reference/banks?country=NG returns
+	// {"country":"NG","banks":[{"name":..,"code":..}]} — field names are name/code (NOT bank_name/
+	// bank_code), 254 NGN banks.
+	var out struct {
+		Banks []struct {
+			Code string `json:"code"`
+			Name string `json:"name"`
+		} `json:"banks"`
+	}
+	if err := b.http.do(ctx, "GET", "/v1/reference/banks?country="+country, nil, &out); err != nil {
+		return nil, err
+	}
+	banks := make([]Bank, 0, len(out.Banks))
+	for _, x := range out.Banks {
+		if x.Code != "" {
+			banks = append(banks, Bank{Code: x.Code, Name: x.Name})
+		}
+	}
+	return banks, nil
 }
 
+// ResolveAccount for Bachs is best-effort: Bachs has no resolve-WITHOUT-create name-enquiry (the real
+// resolution happens inside EnsureDestination's create response). So this validates the NUBAN shape and
+// reports Resolved=true for a well-formed 10-digit number, leaving the authoritative name-resolution to
+// EnsureDestination. A real behaviour difference vs Payshiga/Paystack, by design (sprint 016 RFC §2d).
 func (b *bachs) ResolveAccount(ctx context.Context, q AccountQuery) (AccountName, error) {
-	return AccountName{Resolved: false}, fmt.Errorf("bachs: ResolveAccount unsupported")
+	acct := strings.TrimSpace(q.AccountNumber)
+	if len(acct) != 10 {
+		return AccountName{Resolved: false}, nil
+	}
+	return AccountName{Resolved: true}, nil // name is resolved at EnsureDestination time
 }
+
+// EnsureDestination registers a payout destination and reads back the resolved name in one call.
+// VERIFIED LIVE: account_name + status:"approved" + is_usable:true arrive in the create response.
+func (b *bachs) EnsureDestination(ctx context.Context, q DestinationQuery) (Destination, error) {
+	body := map[string]any{
+		"type":           "bank_account",
+		"bank_code":      q.BankCode,
+		"account_number": q.AccountNumber,
+		"currency":       bachsCurrencyOrNGN(q.Currency),
+	}
+	var out bachsDestinationResp
+	if err := b.http.do(ctx, "POST", "/v1/payouts/destinations", body, &out); err != nil {
+		return Destination{}, err
+	}
+	return Destination{
+		ProviderDestinationID: out.ID,
+		AccountName:           out.AccountName,
+		Usable:                out.IsUsable || strings.EqualFold(out.Status, "approved"),
+	}, nil
+}
+
+// Transfer pays to a pre-registered destination (POST /v1/payouts). Bachs ignores raw bank fields when a
+// destination id is given; we require one (a Bachs payout is always to a destination object).
 func (b *bachs) Transfer(ctx context.Context, req TransferReq) (TransferResult, error) {
-	return TransferResult{}, fmt.Errorf("bachs: Transfer unsupported")
+	if strings.TrimSpace(req.ProviderDestinationID) == "" {
+		return TransferResult{}, fmt.Errorf("bachs: Transfer needs a registered destination id")
+	}
+	amt, err := minorToDecimalString(req.Amount)
+	if err != nil {
+		return TransferResult{}, fmt.Errorf("bachs: transfer amount: %w", err)
+	}
+	body := map[string]any{
+		"destination": req.ProviderDestinationID,
+		"amount":      amt,
+		"currency":    string(req.Amount.Currency()),
+		"reference":   req.Reference,
+		"narration":   req.Narration,
+	}
+	var out bachsPayoutResp
+	if err := b.http.do(ctx, "POST", "/v1/payouts", body, &out); err != nil {
+		return TransferResult{}, err
+	}
+	return bachsPayoutResult(out), nil
 }
+
+// VerifyTransfer re-checks a payout's state (GET /v1/payouts/{id}) for verify-before-retry.
 func (b *bachs) VerifyTransfer(ctx context.Context, providerRef string) (TransferResult, error) {
-	return TransferResult{}, fmt.Errorf("bachs: VerifyTransfer unsupported")
+	var out bachsPayoutResp
+	if err := b.http.do(ctx, "GET", "/v1/payouts/"+providerRef, nil, &out); err != nil {
+		return TransferResult{}, err
+	}
+	return bachsPayoutResult(out), nil
+}
+
+// bachsDestinationResp is the POST /v1/payouts/destinations response (sprint 016, verified live).
+type bachsDestinationResp struct {
+	ID          string `json:"id"`           // "pd_..."
+	AccountName string `json:"account_name"` // resolved holder name (null-as-empty if key lacks scope)
+	Status      string `json:"status"`       // "approved" | "pending_review" | ...
+	IsUsable    bool   `json:"is_usable"`
+}
+
+// bachsPayoutResp is the POST /v1/payouts + GET /v1/payouts/{id} response.
+type bachsPayoutResp struct {
+	ID         string `json:"id"`
+	Status     string `json:"status"` // pending | processing | completed | failed
+	ReceiptURL string `json:"receipt_url"`
+	FailReason string `json:"failure_reason"`
+}
+
+func bachsPayoutResult(out bachsPayoutResp) TransferResult {
+	return TransferResult{
+		ProviderRef: out.ID,
+		Status:      mapBachsPayoutStatus(out.Status),
+		ReceiptURL:  out.ReceiptURL,
+		FailReason:  out.FailReason,
+	}
+}
+
+// mapBachsPayoutStatus maps Bachs payout statuses onto our transfer vocabulary.
+func mapBachsPayoutStatus(s string) string {
+	switch strings.ToLower(s) {
+	case "completed", "success", "succeeded", "paid":
+		return "completed"
+	case "failed", "cancelled", "canceled", "reversed":
+		return "failed"
+	default:
+		return "processing" // pending | processing | queued → keep polling
+	}
+}
+
+// bachsCountryForCurrency maps a currency to the country param ListBanks needs (NGN→NG today).
+func bachsCountryForCurrency(currency string) string {
+	switch strings.ToUpper(strings.TrimSpace(currency)) {
+	case "NGN", "":
+		return "NG"
+	default:
+		return strings.ToUpper(strings.TrimSpace(currency))
+	}
+}
+
+func bachsCurrencyOrNGN(c string) string {
+	if strings.TrimSpace(c) == "" {
+		return "NGN"
+	}
+	return c
 }
 
 // --- webhook ---
@@ -294,10 +560,29 @@ func (b *bachs) VerifyWebhook(ctx context.Context, raw []byte, headers map[strin
 		Data struct {
 			CheckoutID string `json:"checkout_id"`
 			ChargeID   string `json:"charge_id"`
-			Reference  string `json:"reference"`
-			Status     string `json:"status"`
-			Amount     string `json:"amount"`
-			Currency   string `json:"currency"`
+			// Some events carry the charge id nested under charge.payment_id (the same shape the
+			// retrieved checkout uses) rather than a top-level charge_id. Read both; refOr prefers the
+			// top-level charge_id when present. [VERIFY which shape a real payment_method.saved /
+			// collection.succeeded delivery uses — see RFC §3b; both are read so either works.]
+			Charge struct {
+				PaymentID string `json:"payment_id"`
+			} `json:"charge"`
+			Reference string `json:"reference"`
+			Status    string `json:"status"`
+			Amount    string `json:"amount"`
+			Currency  string `json:"currency"`
+			// card-setup completion (payment_method.saved): the reusable pm_... id and the cust_... it
+			// belongs to. VERIFIED LIVE field names (checkout-customer-charge.md): data.payment_method_id
+			// + data.customer.customer_id. metadata echoes what we sent at CreateCardSetup (incl. the
+			// subscription id as subscriptionId) so the handler can correlate even without a top-level
+			// reference on this event.
+			PaymentMethodID string `json:"payment_method_id"`
+			Customer        struct {
+				CustomerID string `json:"customer_id"`
+			} `json:"customer"`
+			Metadata struct {
+				SubscriptionID string `json:"subscriptionId"`
+			} `json:"metadata"`
 			// #18 method detail. [VERIFY: Bachs's exact field names for masked card / bank on a
 			// completed checkout — the common shape; confirm against a real payload. Unknown shape ⇒
 			// Auth stays nil, no fabrication.]
@@ -322,12 +607,26 @@ func (b *bachs) VerifyWebhook(ctx context.Context, raw []byte, headers map[strin
 			amt = m
 		}
 	}
+	kind := mapBachsEvent(body.Type)
 	ev := WebhookEvent{
-		Kind:       mapBachsEvent(body.Type),
-		Reference:  refOr(body.Data.Reference, body.Data.CheckoutID),
-		ProviderID: refOr(body.Data.CheckoutID, body.Data.ChargeID),
+		Kind:      kind,
+		Reference: refOr(body.Data.Reference, body.Data.CheckoutID),
+		// ProviderID stays the checkout_id (what we settle/verify on, stored in provider_ref). The
+		// charge id ("ch_...", the refund key) rides SEPARATELY on ChargeID now — sprint 016 split so the
+		// two ids never get confused (the old refOr folded both into one field, the refund bug's root).
+		ProviderID: body.Data.CheckoutID,
+		ChargeID:   refOr(body.Data.ChargeID, body.Data.Charge.PaymentID),
 		Amount:     amt,
 		Verified:   true,
+	}
+	// A card-setup completion carries different payload (sprint 016): ProviderID becomes the reusable
+	// pm_... (the subscription handler stores it as the card auth), Reference becomes the subscription id
+	// we put in metadata at CreateCardSetup (the correlation), and ChargeID carries the cust_... so the
+	// handler can confirm the customer it belongs to.
+	if kind == WebhookKindCardSetupComplete {
+		ev.ProviderID = body.Data.PaymentMethodID
+		ev.Reference = refOr(body.Data.Metadata.SubscriptionID, body.Data.Reference)
+		ev.ChargeID = body.Data.Customer.CustomerID
 	}
 	if d := (PaymentAuthDetail{CardBrand: strings.ToLower(body.Data.PaymentMethod.Brand), CardLast4: body.Data.PaymentMethod.Last4, BankName: body.Data.PaymentMethod.Bank, UssdCode: body.Data.PaymentMethod.USSD}); d != (PaymentAuthDetail{}) {
 		ev.Auth = &d
@@ -345,6 +644,8 @@ func mapBachsEvent(t string) string {
 		return "charge.success"
 	case "checkout.expired":
 		return "charge.failed"
+	case "payment_method.saved":
+		return WebhookKindCardSetupComplete // a reusable card was established (sprint 016)
 	default:
 		return t // collection.failed / collection.underpaid / others: non-terminal, poll on
 	}

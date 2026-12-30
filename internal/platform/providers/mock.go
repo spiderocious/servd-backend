@@ -143,10 +143,18 @@ func (m *MockPayment) CreateCardSetup(ctx context.Context, req CardSetupReq) (Ca
 	// The mock returns a hosted add-card page and a reusable auth token synchronously, so the whole
 	// add-card flow is exercisable in dev without a real PSP. The frontend launches HostedURL; a test
 	// can treat the AuthRef as the token the hosted page produced and store it via POST /owner/billing/card.
+	// CustomerRef mirrors Bachs's cust_... (synchronous); ChargeStatus reports the ChargeNow charge —
+	// "charged" when an amount was asked for (the mock tokenizes + charges synchronously), else "pending".
+	chargeStatus := "pending"
+	if req.ChargeNow.Amount() > 0 {
+		chargeStatus = "charged"
+	}
 	return CardSetupResult{
-		HostedURL: "https://mock.pay/setup/" + req.Reference,
-		Reference: "mock_" + req.Reference,
-		AuthRef:   "mockauth_" + req.Reference,
+		HostedURL:    "https://mock.pay/setup/" + req.Reference,
+		Reference:    "mock_" + req.Reference,
+		AuthRef:      "mockauth_" + req.Reference,
+		CustomerRef:  "mockcust_" + req.Reference,
+		ChargeStatus: chargeStatus,
 	}, nil
 }
 
@@ -178,6 +186,9 @@ func (m *MockPayment) VerifyCharge(ctx context.Context, ref string) (ChargeResul
 		}
 		res.Auth = m.verifyAuth // #18 scripted method detail (nil ⇒ none)
 		m.vamu.Unlock()
+		// A deterministic second identifier so the charge_ref capture path (Bachs's checkout_id vs
+		// charge_id split) is exercisable through the mock. Derived from the ref so it's stable.
+		res.ChargeID = "mockch_" + ref
 		return res, nil
 	}
 }
@@ -199,6 +210,7 @@ func (m *MockPayment) VerifyWebhook(ctx context.Context, raw []byte, headers map
 		Kind        string `json:"kind"`
 		Reference   string `json:"reference"`
 		ProviderID  string `json:"providerId"`
+		ChargeID    string `json:"chargeId"` // optional second id (refund key) a test can drive
 		AmountMinor int64  `json:"amountMinor"`
 		Currency    string `json:"currency"`
 		// optional method detail (#18) a test/demo can drive end-to-end
@@ -217,7 +229,7 @@ func (m *MockPayment) VerifyWebhook(ctx context.Context, raw []byte, headers map
 		cur = money.NGN
 	}
 	ev := WebhookEvent{
-		Kind: kind, Reference: body.Reference, ProviderID: body.ProviderID,
+		Kind: kind, Reference: body.Reference, ProviderID: body.ProviderID, ChargeID: body.ChargeID,
 		Amount: money.New(body.AmountMinor, cur), Verified: true,
 	}
 	if d := (PaymentAuthDetail{CardBrand: body.CardBrand, CardLast4: body.CardLast4, BankName: body.BankName, UssdCode: body.UssdCode}); d != (PaymentAuthDetail{}) {
@@ -239,6 +251,24 @@ func (m *MockPayment) ResolveAccount(ctx context.Context, q AccountQuery) (Accou
 // ListBanks serves the static NIP list (the mock has no upstream).
 func (m *MockPayment) ListBanks(ctx context.Context, currency string) ([]Bank, error) {
 	return StaticBanks(), nil
+}
+
+// EnsureDestination mirrors the real seam: a scripted failure means "couldn't resolve" (empty name),
+// otherwise it returns a deterministic resolved name plus a fake destination id so a test can assert
+// both the raw-detail path (empty id, like Payshiga/Paystack) and the destination-object path (Bachs)
+// through one mock. The mock emits a pd_ id so the destination-object branch is exercisable; a test
+// that wants the raw-detail path can simply ignore it.
+func (m *MockPayment) EnsureDestination(ctx context.Context, q DestinationQuery) (Destination, error) {
+	logging.FromContext(ctx, m.log).Info("mock ensure-destination",
+		"bank", q.BankCode, "account", mask(q.AccountNumber), "outcome", m.s.get())
+	if m.s.get() == OutcomeFailure {
+		return Destination{Usable: false}, nil
+	}
+	return Destination{
+		ProviderDestinationID: "mockpd_" + q.BankCode + "_" + q.AccountNumber,
+		AccountName:           "MOCK ACCOUNT " + q.AccountNumber,
+		Usable:                true,
+	}, nil
 }
 
 func (m *MockPayment) Transfer(ctx context.Context, req TransferReq) (TransferResult, error) {

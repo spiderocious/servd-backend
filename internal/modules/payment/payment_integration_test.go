@@ -13,7 +13,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"servd/backend/internal/platform/ledger"
+	"servd/backend/internal/modules/wallet"
 	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/providers"
 	"servd/backend/internal/platform/testinfra"
@@ -109,7 +109,7 @@ func TestIntegration_Cash_SettlesOrderAndPostsLedger(t *testing.T) {
 		t.Fatalf("order payment_state=%s want paid", pstate)
 	}
 	// a balanced cash journal exists and the ledger is balanced
-	r := ledger.NewReader(h.Pool)
+	r := wallet.NewReader(h.Pool)
 	if n, _ := r.ImbalanceCount(ctx); n != 0 {
 		t.Fatalf("ledger imbalance=%d want 0", n)
 	}
@@ -168,14 +168,14 @@ func TestIntegration_Webhook_CapturesAndIsIdempotent(t *testing.T) {
 	if pstatus != StatusSuccessful || ostate != "paid" {
 		t.Fatalf("payment=%s order=%s want successful/paid", pstatus, ostate)
 	}
-	if n, _ := ledger.NewReader(h.Pool).ImbalanceCount(ctx); n != 0 {
+	if n, _ := wallet.NewReader(h.Pool).ImbalanceCount(ctx); n != 0 {
 		t.Fatalf("ledger imbalance=%d want 0", n)
 	}
 
 	// replay the same webhook → idempotent: no second capture journal.
 	svc.HandleWebhook(ctx, "mock", body, nil)
 	var capJournals int
-	h.Pool.QueryRow(ctx, `SELECT count(*) FROM ledger_journals WHERE kind='order_capture'`).Scan(&capJournals)
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM journals WHERE kind='order_capture'`).Scan(&capJournals)
 	if capJournals != 1 {
 		t.Fatalf("expected exactly one capture journal after replay, got %d", capJournals)
 	}
@@ -242,7 +242,7 @@ func TestIntegration_PollFirst_ReconcileSettlesWithoutWebhook(t *testing.T) {
 	if pstatus != StatusSuccessful || ostate != "paid" {
 		t.Fatalf("poll settled payment=%s order=%s want successful/paid (no webhook)", pstatus, ostate)
 	}
-	if n, _ := ledger.NewReader(h.Pool).ImbalanceCount(ctx); n != 0 {
+	if n, _ := wallet.NewReader(h.Pool).ImbalanceCount(ctx); n != 0 {
 		t.Fatalf("ledger imbalance=%d want 0", n)
 	}
 }
@@ -270,7 +270,7 @@ func TestIntegration_PollFirst_ReconcileThenWebhookIsIdempotent(t *testing.T) {
 	svc.ReconcilePending(ctx, 100, 0)
 
 	var capJournals int
-	h.Pool.QueryRow(ctx, `SELECT count(*) FROM ledger_journals WHERE kind='order_capture'`).Scan(&capJournals)
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM journals WHERE kind='order_capture'`).Scan(&capJournals)
 	if capJournals != 1 {
 		t.Fatalf("poll + webhook + poll must post exactly one capture journal, got %d", capJournals)
 	}
@@ -302,7 +302,7 @@ func TestIntegration_PollFirst_AmountMismatchHoldsNotCaptures(t *testing.T) {
 		t.Fatalf("amount mismatch must NOT settle: payment=%s order=%s", pstatus, ostate)
 	}
 	var capJournals int
-	h.Pool.QueryRow(ctx, `SELECT count(*) FROM ledger_journals WHERE kind='order_capture'`).Scan(&capJournals)
+	h.Pool.QueryRow(ctx, `SELECT count(*) FROM journals WHERE kind='order_capture'`).Scan(&capJournals)
 	if capJournals != 0 {
 		t.Fatalf("amount mismatch must post NO capture journal, got %d", capJournals)
 	}
@@ -425,7 +425,7 @@ func TestIntegration_Refund_PostsReversal(t *testing.T) {
 	if ostate != "partial" {
 		t.Fatalf("order payment_state=%s want partial", ostate)
 	}
-	if n, _ := ledger.NewReader(h.Pool).ImbalanceCount(ctx); n != 0 {
+	if n, _ := wallet.NewReader(h.Pool).ImbalanceCount(ctx); n != 0 {
 		t.Fatalf("ledger imbalance after refund=%d want 0", n)
 	}
 }

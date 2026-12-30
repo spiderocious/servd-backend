@@ -8,11 +8,13 @@ import (
 	"time"
 
 	db "servd/backend/internal/db/gen"
+	"servd/backend/internal/modules/wallet"
 	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/otpdelivery"
+	"servd/backend/internal/platform/pinref"
 	"servd/backend/internal/platform/providers"
 
 	"github.com/google/uuid"
@@ -60,7 +62,8 @@ func (f *fakeRepo) UpsertPin(ctx context.Context, businessID uuid.UUID, hash str
 
 func (f *fakeRepo) CreateAccount(ctx context.Context, p db.CreatePayoutAccountParams) (db.PayoutAccount, error) {
 	a := db.PayoutAccount{ID: uuid.New(), BusinessID: p.BusinessID, BankCode: p.BankCode,
-		AccountNumber: p.AccountNumber, AccountName: p.AccountName, Verified: p.Verified, IsDefault: p.IsDefault}
+		AccountNumber: p.AccountNumber, AccountName: p.AccountName, Verified: p.Verified, IsDefault: p.IsDefault,
+		ProviderDestinationID: p.ProviderDestinationID}
 	f.accounts[a.ID] = a
 	return a, nil
 }
@@ -214,6 +217,12 @@ func (b fakeBalances) Available(ctx context.Context, businessID uuid.UUID, cur m
 	return money.New(b.available, cur), nil
 }
 
+// ListAutoPayouts: these unit tests exercise the manual request/approve/execute path, not auto-payout,
+// so the fake returns none.
+func (b fakeBalances) ListAutoPayouts(ctx context.Context, cur money.Currency) ([]wallet.AutoPayoutCandidate, error) {
+	return nil, nil
+}
+
 // ============================ helpers ============================
 
 func newSvc(f *fakeRepo, out providers.Outcome, available int64) *service {
@@ -305,6 +314,39 @@ func newFlowSvc(f *fakeRepo, out providers.Outcome) (*service, *fakeQueue, *fake
 	q, pend := &fakeQueue{}, &fakePending{m: map[string]PendingAccount{}}
 	svc := newSvc(f, out, 0).WithAddFlow(AddFlow{OTP: newFakeOTP(), Queue: q, Pending: pend})
 	return svc, q, pend
+}
+
+// TestAddAccountFlow_StoresProviderDestinationID proves sprint 016: EnsureDestination's id is parked in
+// the pending record at step 1 and persisted onto the account row at step 2. The mock returns a
+// deterministic "mockpd_<bank>_<acct>" id, standing in for Bachs's pd_... (empty for Payshiga/Paystack).
+func TestAddAccountFlow_StoresProviderDestinationID(t *testing.T) {
+	ctx := context.Background()
+	biz, user := uuid.New(), uuid.New()
+	f := newFakeRepo()
+	svc, _, pend := newFlowSvc(f, providers.OutcomeSuccess)
+
+	ch := svc.StartAddAccount(ctx, biz, user, AddAccountReq{BankCode: "058", AccountNumber: "0123456789"}).Value()
+	// the resolved + registered destination id is parked between steps
+	var parked PendingAccount
+	for _, p := range pend.m {
+		parked = p
+	}
+	wantID := "mockpd_058_0123456789"
+	if parked.ProviderDestinationID != wantID {
+		t.Fatalf("pending ProviderDestinationID=%q, want %q", parked.ProviderDestinationID, wantID)
+	}
+	res := svc.ConfirmAddAccount(ctx, biz, user, ConfirmAccountReq{ChallengeID: ch.ChallengeID, Code: "123456"})
+	assertOk(t, res, CodeAccountAdded)
+	// the stored account row carries the destination id
+	var stored string
+	for _, a := range f.accounts {
+		if a.ProviderDestinationID != nil {
+			stored = *a.ProviderDestinationID
+		}
+	}
+	if stored != wantID {
+		t.Fatalf("stored provider_destination_id=%q, want %q", stored, wantID)
+	}
 }
 
 func TestAddAccountFlow(t *testing.T) {
@@ -574,19 +616,101 @@ func TestResolve_RejectsBankNotInProviderList(t *testing.T) {
 	assertFail(t, svc.Resolve(context.Background(), ResolveReq{BankCode: "058", AccountNumber: "12"}), CodeValidation)
 }
 
-func TestPin_SetChangeAndWrongCurrent(t *testing.T) {
+func TestPin_SetValidatesShape(t *testing.T) {
 	svc := newSvc(newFakeRepo(), providers.OutcomeSuccess, 0)
 	ctx := context.Background()
 	biz := uuid.New()
 	assertFail(t, svc.SetPin(ctx, biz, SetPinReq{NewPin: "12a4"}), CodePinInvalid)
 	assertOk(t, svc.SetPin(ctx, biz, SetPinReq{NewPin: "4821"}), CodePinSaved)
-	assertFail(t, svc.SetPin(ctx, biz, SetPinReq{CurrentPin: "0000", NewPin: "1111"}), CodePinWrong)
-	assertOk(t, svc.SetPin(ctx, biz, SetPinReq{CurrentPin: "4821", NewPin: "1111"}), CodePinSaved)
+	// Changing an existing PIN is authorised at the route by the pinref guard, not here.
+	assertOk(t, svc.SetPin(ctx, biz, SetPinReq{NewPin: "1111"}), CodePinSaved)
 	st := svc.PinStatus(ctx, biz)
 	assertOk(t, st, CodePinStatus)
 	if !st.Value().IsSet || st.Value().ChangedAt == nil {
 		t.Fatalf("status should be set + dated, got %+v", st.Value())
 	}
+}
+
+// fakeKV is a minimal in-memory pinref.KV.
+type fakeKV struct {
+	vals map[string]string
+	cnt  map[string]int64
+}
+
+func newFakeKV() *fakeKV { return &fakeKV{vals: map[string]string{}, cnt: map[string]int64{}} }
+func (k *fakeKV) Set(_ context.Context, key, v string, _ time.Duration) error {
+	k.vals[key] = v
+	return nil
+}
+func (k *fakeKV) GetDel(_ context.Context, key string) (string, bool, error) {
+	v, ok := k.vals[key]
+	delete(k.vals, key)
+	return v, ok, nil
+}
+func (k *fakeKV) Incr(_ context.Context, key string, ttl time.Duration) (int64, time.Duration, error) {
+	k.cnt[key]++
+	return k.cnt[key], ttl, nil
+}
+func (k *fakeKV) TTLOf(_ context.Context, key string) (int64, time.Duration, error) {
+	return k.cnt[key], time.Minute, nil
+}
+func (k *fakeKV) Del(_ context.Context, key string) error {
+	delete(k.cnt, key)
+	return nil
+}
+
+func newPinSvc(t *testing.T) (*service, *fakeRepo, *pinref.Store) {
+	t.Helper()
+	f := newFakeRepo()
+	st := pinref.NewWithKV(newFakeKV(), 3*time.Minute, 5, 15*time.Minute)
+	return newSvc(f, providers.OutcomeSuccess, 1_000_000).WithPinStore(st), f, st
+}
+
+// C-08 T0: the PIN is exchanged ONCE for a purpose-bound, single-use reference; 5 wrong tries lock out.
+func TestVerifyPin_IssuesRefAndLocksOut(t *testing.T) {
+	svc, _, st := newPinSvc(t)
+	ctx := context.Background()
+	biz, user, sid := uuid.New(), uuid.New(), uuid.New()
+	req := VerifyPinReq{Pin: "4821", Purpose: pinref.PurposeRequest}
+
+	r := svc.VerifyPin(ctx, biz, user, sid, req)
+	if r.IsOk() || r.Failure().Code.Identity != pinref.CodeNotSet.Identity {
+		t.Fatalf("no PIN set must fail with pin.not_set, got %+v", r)
+	}
+	assertOk(t, svc.SetPin(ctx, biz, SetPinReq{NewPin: "4821"}), CodePinSaved)
+	assertFail(t, svc.VerifyPin(ctx, biz, user, sid, VerifyPinReq{Pin: "4821", Purpose: "nope"}), CodeValidation)
+
+	ok := svc.VerifyPin(ctx, biz, user, sid, req)
+	assertOk(t, ok, CodePinVerified)
+	scope := pinref.Scope{BusinessID: biz.String(), UserID: user.String(), SessionID: sid.String(), Purpose: pinref.PurposeRequest}
+	if err := st.Consume(ctx, ok.Value().PinRef, scope); err != nil {
+		t.Fatalf("issued ref must be consumable for its scope: %v", err)
+	}
+	if err := st.Consume(ctx, ok.Value().PinRef, scope); err == nil {
+		t.Fatal("ref must be single-use")
+	}
+
+	bad := VerifyPinReq{Pin: "0000", Purpose: pinref.PurposeRequest}
+	for i := 1; i <= 4; i++ {
+		assertFail(t, svc.VerifyPin(ctx, biz, user, sid, bad), CodePinWrong)
+	}
+	if r := svc.VerifyPin(ctx, biz, user, sid, bad); r.IsOk() || r.Failure().Code.Identity != pinref.CodeLocked.Identity {
+		t.Fatalf("5th wrong try must lock, got %+v", r)
+	}
+	// Even the right PIN is refused while locked.
+	if r := svc.VerifyPin(ctx, biz, user, sid, req); r.IsOk() || r.Failure().Code.Identity != pinref.CodeLocked.Identity {
+		t.Fatalf("locked user must be refused, got %+v", r)
+	}
+}
+
+// The service no longer asks for a PIN: gating is at the route (pinref guard), so machine-initiated payouts
+// (the auto-payout loop calls Request directly) still work for a business that HAS a PIN.
+func TestRequest_DoesNotRequirePinInService(t *testing.T) {
+	svc, f, _ := newPinSvc(t)
+	biz := uuid.New()
+	a := f.seedAccount(biz, true)
+	assertOk(t, svc.SetPin(context.Background(), biz, SetPinReq{NewPin: "4821"}), CodePinSaved)
+	assertOk(t, svc.Request(context.Background(), biz, RequestReq{AccountID: a.ID.String(), AmountMinor: 100_000}), CodePayoutRequested)
 }
 
 func TestRequest_AccountCoolingDown(t *testing.T) {
@@ -597,31 +721,4 @@ func TestRequest_AccountCoolingDown(t *testing.T) {
 	a.UsableFrom = time.Now().Add(2 * time.Hour)
 	f.accounts[a.ID] = a
 	assertFail(t, svc.Request(context.Background(), biz, RequestReq{AccountID: a.ID.String(), AmountMinor: 100_000}), CodeAccountCoolingDown)
-}
-
-// C-08: once a payout PIN is set, requesting and approving a payout need it.
-func TestPayoutPin_GatesRequestAndApprove(t *testing.T) {
-	f := newFakeRepo()
-	svc := newSvc(f, providers.OutcomeSuccess, 1_000_000)
-	biz := uuid.New()
-	a := f.seedAccount(biz, true)
-	ctx := context.Background()
-	req := RequestReq{AccountID: a.ID.String(), AmountMinor: 100_000}
-
-	// No PIN set → unchanged behaviour.
-	first := svc.Request(ctx, biz, req)
-	assertOk(t, first, CodePayoutRequested)
-
-	assertOk(t, svc.SetPin(ctx, biz, SetPinReq{NewPin: "4821"}), CodePinSaved)
-	assertFail(t, svc.Request(ctx, biz, req), CodePinRequired)
-	bad := req
-	bad.Pin = "0000"
-	assertFail(t, svc.Request(ctx, biz, bad), CodePinWrong)
-	good := req
-	good.Pin = "4821"
-	assertOk(t, svc.Request(ctx, biz, good), CodePayoutRequested)
-
-	id := uuid.MustParse(first.Value().ID)
-	assertFail(t, svc.ApprovePayoutWithPin(ctx, biz, id, uuid.New(), ""), CodePinRequired)
-	assertOk(t, svc.ApprovePayoutWithPin(ctx, biz, id, uuid.New(), "4821"), CodePayoutApproved)
 }

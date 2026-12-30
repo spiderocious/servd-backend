@@ -287,22 +287,40 @@ func TestBachs_AmountConversionRoundTrip(t *testing.T) {
 	}
 }
 
-func TestBachs_UnsupportedOps_FailClosed(t *testing.T) {
-	b := newTestBachs(t, "http://unused")
+// TestBachs_GuardsRejectMissingRequiredArgs: the sprint-016 methods are now IMPLEMENTED (no longer
+// hardcoded "unsupported"), but they guard their required inputs locally — before any HTTP call — so a
+// caller that omits a required id fails fast with a clear error rather than sending a malformed request.
+// (The success paths are covered by the live-driven + httptest tests; this asserts the input guards.)
+func TestBachs_GuardsRejectMissingRequiredArgs(t *testing.T) {
+	b := newTestBachs(t, "http://unused") // no server: a guard must trip BEFORE any request
 	ctx := context.Background()
+
+	// ChargeAuthorization needs both customer + payment_method ids.
 	if _, err := b.ChargeAuthorization(ctx, AuthChargeReq{}); err == nil {
-		t.Fatal("ChargeAuthorization must fail closed on Bachs")
+		t.Fatal("ChargeAuthorization must reject missing customer/payment_method ids")
 	}
+	// CreateCardSetup needs a positive ChargeNow (no zero-amount NGN card save).
 	if _, err := b.CreateCardSetup(ctx, CardSetupReq{}); err == nil {
-		t.Fatal("CreateCardSetup must fail closed on Bachs")
+		t.Fatal("CreateCardSetup must reject a zero ChargeNow")
 	}
+	// Transfer needs a registered destination id.
 	if _, err := b.Transfer(ctx, TransferReq{}); err == nil {
-		t.Fatal("Transfer must fail closed on Bachs")
+		t.Fatal("Transfer must reject a missing destination id")
 	}
-	if _, err := b.VerifyTransfer(ctx, "x"); err == nil {
-		t.Fatal("VerifyTransfer must fail closed on Bachs")
+	// Refund needs both a charge id and a unique reference.
+	if _, err := b.Refund(ctx, RefundReq{}); err == nil {
+		t.Fatal("Refund must reject a missing charge id")
 	}
-	if a, err := b.ResolveAccount(ctx, AccountQuery{}); err == nil || a.Resolved {
-		t.Fatal("ResolveAccount must fail closed on Bachs")
+	if _, err := b.Refund(ctx, RefundReq{ProviderRef: "ch_x"}); err == nil {
+		t.Fatal("Refund must reject a missing reference")
+	}
+	// ResolveAccount for Bachs is NUBAN-shape validation (no server-side enquiry): a malformed number
+	// resolves false, a well-formed 10-digit number resolves true (the real name lands at
+	// EnsureDestination time).
+	if a, _ := b.ResolveAccount(ctx, AccountQuery{AccountNumber: "123"}); a.Resolved {
+		t.Fatal("ResolveAccount must not resolve a malformed account number")
+	}
+	if a, err := b.ResolveAccount(ctx, AccountQuery{AccountNumber: "0123456789"}); err != nil || !a.Resolved {
+		t.Fatalf("ResolveAccount must resolve a well-formed NUBAN shape: resolved=%v err=%v", a.Resolved, err)
 	}
 }

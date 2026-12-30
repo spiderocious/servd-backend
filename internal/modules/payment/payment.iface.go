@@ -51,6 +51,9 @@ type Repository interface {
 	GetPaymentByRef(ctx context.Context, ref string) (db.Payment, bool, error)
 	GetPaymentByProviderRef(ctx context.Context, provider, providerRef string) (db.Payment, bool, error)
 	SetProviderRef(ctx context.Context, id uuid.UUID, providerRef string, hostedURL *string) error
+	// SetChargeRef stores the provider's refund-key charge id ("ch_...") captured on verify (sprint
+	// 016). Separate from provider_ref (which keeps the checkout_id); no COALESCE.
+	SetChargeRef(ctx context.Context, id uuid.UUID, chargeRef string) error
 	ListForOrder(ctx context.Context, orderID uuid.UUID) ([]db.Payment, error)
 	ListForBusiness(ctx context.Context, businessID uuid.UUID, limit int32) ([]db.Payment, error)
 	// GetByID resolves a payment by id alone (NOT tenant-scoped) — the reconcile/verify system path.
@@ -90,6 +93,8 @@ type TxRepository interface {
 	SumRefundedMinor(ctx context.Context, paymentID uuid.UUID) (int64, error)
 	CreatePayment(ctx context.Context, p db.CreatePaymentParams) (db.Payment, error)
 	MarkSuccessful(ctx context.Context, id uuid.UUID, providerRef *string, feeMinor int64, auth *providers.PaymentAuthDetail) (db.Payment, bool, error) // auth: #18 method detail, nil when none reported
+	// SetChargeRef captures the refund-key charge id inside the capture tx (sprint 016).
+	SetChargeRef(ctx context.Context, id uuid.UUID, chargeRef string) error
 	MarkFailed(ctx context.Context, id uuid.UUID) (db.Payment, bool, error)
 	SetRefundStatus(ctx context.Context, businessID, id uuid.UUID, status string) error
 	SetOrderPaymentState(ctx context.Context, businessID, orderID uuid.UUID, state string) error

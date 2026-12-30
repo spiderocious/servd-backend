@@ -58,6 +58,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		bill.PATCH("/contact", m.controller.setBillingContact) // #12 billing contact email
 		bill.POST("/card/initiate", m.controller.initiateCardSetup) // FLAG-02: hosted add-card session
 		bill.POST("/card", m.controller.setCard)
+		bill.POST("/subscriptions", m.controller.startSubscription) // sprint 016: general Start(purpose)
 		bill.POST("/cancel", m.controller.cancel)
 		bill.POST("/pause", m.controller.pause)
 		bill.POST("/resume", m.controller.resume)

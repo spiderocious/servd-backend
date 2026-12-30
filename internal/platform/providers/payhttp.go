@@ -64,8 +64,12 @@ func (h *payHTTP) do(ctx context.Context, method, path string, body any, out any
 			continue // server error — retry once
 		}
 		if status >= 400 {
-			// client error — do not retry; surface as a provider error (status in the message, no body).
-			return &providerHTTPError{Provider: h.name, Status: status}
+			// client error — do not retry; surface as a provider error. We extract ONLY the provider's
+			// machine error code (a short enum like "EMAIL_NOT_DELIVERABLE"), never the free-text message
+			// or any other body field (those can carry amounts/PII, which this client never surfaces or
+			// logs). The code lets a caller map a specific, actionable 4xx (e.g. a bad email) to a clean
+			// validation error instead of a generic provider-down.
+			return &providerHTTPError{Provider: h.name, Status: status, Code: parseProviderErrorCode(raw)}
 		}
 		if out != nil && len(raw) > 0 {
 			if err := json.Unmarshal(raw, out); err != nil {
@@ -108,15 +112,64 @@ func (h *payHTTP) once(ctx context.Context, method, path string, body any) (int,
 	return resp.StatusCode, raw, nil
 }
 
-// providerHTTPError is a 4xx from a provider — carries the status for the caller to map to an
-// SV-PAY-… code. It deliberately does not expose the response body.
+// providerHTTPError is a 4xx from a provider — carries the status (and, when present, the provider's
+// short machine error code) for the caller to map to an SV-… code. It deliberately does NOT expose the
+// response body or the provider's free-text message.
 type providerHTTPError struct {
 	Provider string
 	Status   int
+	Code     string // the provider's machine error code (enum), "" when none parseable
 }
 
 func (e *providerHTTPError) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("%s: provider returned %d (%s)", e.Provider, e.Status, e.Code)
+	}
 	return fmt.Sprintf("%s: provider returned %d", e.Provider, e.Status)
+}
+
+// NewProviderErrorForTest builds a providerHTTPError carrying a status + machine code, so other
+// packages' tests can exercise their ProviderErrorCode-based mapping without a live provider or the
+// unexported concrete type.
+func NewProviderErrorForTest(provider string, status int, code string) error {
+	return &providerHTTPError{Provider: provider, Status: status, Code: code}
+}
+
+// ProviderErrorCode returns the provider's machine error code from an error if it is a
+// providerHTTPError (e.g. "EMAIL_NOT_DELIVERABLE"), else "". A caller uses it to map a specific,
+// actionable 4xx to a clean validation code.
+func ProviderErrorCode(err error) string {
+	var pe *providerHTTPError
+	if errors.As(err, &pe) {
+		return pe.Code
+	}
+	return ""
+}
+
+// parseProviderErrorCode pulls ONLY a short machine code out of a 4xx JSON body. It reads the common
+// enum fields (error_code / code / type) and ignores everything else — never the message or other
+// data. A non-JSON or code-less body yields "". Bounded so a hostile body can't become an oversized
+// error string.
+func parseProviderErrorCode(raw []byte) string {
+	var b struct {
+		ErrorCode string `json:"error_code"`
+		Code      string `json:"code"`
+		Type      string `json:"type"`
+	}
+	if json.Unmarshal(raw, &b) != nil {
+		return ""
+	}
+	code := b.ErrorCode
+	if code == "" {
+		code = b.Code
+	}
+	if code == "" {
+		code = b.Type
+	}
+	if len(code) > 64 { // an enum is short; guard against a field that isn't really a code
+		return ""
+	}
+	return code
 }
 
 // isNotFoundAccountErr reports whether err is the provider answering "no such account / bad bank+number"
