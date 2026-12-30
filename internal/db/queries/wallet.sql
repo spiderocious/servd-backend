@@ -157,6 +157,12 @@ WHERE w.owner_type = 'business' AND w.kind = 'available' AND w.status = 'active'
   AND (w.scheme -> 'auto_payout' ->> 'enabled')::boolean IS TRUE
 GROUP BY w.id, w.owner_id, w.currency, w.scheme;
 
+-- name: SetWalletAutoPayoutLastPeriod :exec
+-- Once-per-period guard for automatic payouts: stamps the Lagos day a payout was created for.
+UPDATE wallets
+SET scheme = jsonb_set(scheme, '{auto_payout,last_period}', to_jsonb(@period::text), true), updated_at = now()
+WHERE id = @wallet_id AND scheme ? 'auto_payout';
+
 -- ===== settlement sweep (sprint 015 §8) =====
 
 -- name: PendingToSweep :many

@@ -142,3 +142,64 @@ func trimOptText(p *string) *string {
 	}
 	return &t
 }
+
+func (r *pgRepo) ListPage(ctx context.Context, businessID uuid.UUID, f TableListFilter, limit, offset int32) ([]db.Table, int64, error) {
+	rows, err := r.q.ListTablesPage(ctx, db.ListTablesPageParams{
+		BusinessID: businessID, Status: f.Status, AreaID: optUUID(f.AreaID), Search: f.Search, RowOffset: offset, Lim: limit,
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	n, err := r.q.CountTablesPage(ctx, db.CountTablesPageParams{
+		BusinessID: businessID, Status: f.Status, AreaID: optUUID(f.AreaID), Search: f.Search,
+	})
+	return rows, n, err
+}
+
+func (r *pgRepo) ListIDsMatching(ctx context.Context, businessID uuid.UUID, f TableListFilter, limit int32) ([]uuid.UUID, error) {
+	return r.q.ListTableIDsMatching(ctx, db.ListTableIDsMatchingParams{
+		BusinessID: businessID, Status: f.Status, AreaID: optUUID(f.AreaID), Search: f.Search, Lim: limit,
+	})
+}
+
+func idStrings(ids []uuid.UUID) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = id.String()
+	}
+	return out
+}
+
+func (r *pgRepo) MenuGroupsForTables(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error) {
+	out := map[uuid.UUID][]uuid.UUID{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := r.q.MenuGroupLinksForTables(ctx, idStrings(ids))
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.TableID] = append(out[row.TableID], row.MenuGroupID)
+	}
+	return out, nil
+}
+
+func (r *pgRepo) ScansTodayForTables(ctx context.Context, businessID uuid.UUID, ids []uuid.UUID, since time.Time) (map[uuid.UUID]int64, error) {
+	out := map[uuid.UUID]int64{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := r.q.ScansTodayForTables(ctx, db.ScansTodayForTablesParams{BusinessID: businessID, TableIds: idStrings(ids), Since: since})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.TableID] = row.N
+	}
+	return out, nil
+}
+
+func (r *pgRepo) AreaInBusiness(ctx context.Context, businessID, areaID uuid.UUID) (bool, error) {
+	return r.q.AreaInBusiness(ctx, db.AreaInBusinessParams{ID: areaID, BusinessID: businessID})
+}

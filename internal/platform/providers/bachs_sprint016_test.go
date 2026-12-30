@@ -395,6 +395,48 @@ func TestBachs_VerifyCharge_SurfacesChargeIdFromChargePaymentId(t *testing.T) {
 	}
 }
 
+// ---- VerifyCharge routes a direct charge (ch_) to /v1/payments, a checkout (chk_) to checkouts ----
+
+func TestBachs_VerifyCharge_DirectChargeUsesPaymentsEndpoint(t *testing.T) {
+	// A "ch_..." id is a direct charge (renewal) — it must be polled at GET /v1/payments/{id}, NOT the
+	// checkout endpoint (sprint 016 live finding: an off-session renewal has no checkout, so retrieving
+	// it as a checkout always fails and falsely dunns the renewal).
+	rs := newRouteStub(t, map[string]routeResp{
+		"GET /v1/payments": {body: map[string]any{"payment_id": "ch_42", "status": "succeeded", "amount": "10000.00", "currency": "NGN"}},
+	})
+	b := newTestBachs(t, rs.srv.URL)
+	res, err := b.VerifyCharge(context.Background(), "ch_42")
+	if err != nil {
+		t.Fatalf("VerifyCharge(ch_): %v", err)
+	}
+	if res.Status != "successful" || res.ProviderRef != "ch_42" || res.ChargeID != "ch_42" {
+		t.Fatalf("direct-charge verify wrong: %+v", res)
+	}
+	if _, hitCheckout := rs.seen["GET /v1/checkout-sessions/ch_42"]; hitCheckout {
+		t.Fatal("a ch_ id must NOT hit the checkout endpoint")
+	}
+	if _, hitPayments := rs.seen["GET /v1/payments/ch_42"]; !hitPayments {
+		t.Fatal("a ch_ id must hit GET /v1/payments/{id}")
+	}
+}
+
+func TestBachs_VerifyCharge_CheckoutStillUsesCheckoutEndpoint(t *testing.T) {
+	rs := newRouteStub(t, map[string]routeResp{
+		"GET /v1/checkout-sessions": {body: map[string]any{"checkout_id": "chk_1", "status": "completed", "charge": map[string]any{"payment_id": "ch_9"}}},
+	})
+	b := newTestBachs(t, rs.srv.URL)
+	res, err := b.VerifyCharge(context.Background(), "chk_1")
+	if err != nil {
+		t.Fatalf("VerifyCharge(chk_): %v", err)
+	}
+	if res.ProviderRef != "chk_1" || res.ChargeID != "ch_9" {
+		t.Fatalf("checkout verify wrong: %+v", res)
+	}
+	if _, ok := rs.seen["GET /v1/checkout-sessions/chk_1"]; !ok {
+		t.Fatal("a chk_ id must hit the checkout endpoint")
+	}
+}
+
 // ---- VerifyWebhook: id split + card-setup event shape ----
 
 func TestBachs_VerifyWebhook_SplitsCheckoutAndChargeIds(t *testing.T) {

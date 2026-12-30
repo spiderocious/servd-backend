@@ -174,5 +174,6 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	owner.Use(m.auth, m.requireViewReports)
 	{
 		owner.GET("", m.controller.ownerArchive)
+		owner.GET("/counts", m.controller.ownerArchiveCounts)
 	}
 }

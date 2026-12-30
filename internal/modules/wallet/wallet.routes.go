@@ -6,6 +6,7 @@ import (
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
 	"servd/backend/internal/platform/money"
+	"servd/backend/internal/platform/pinref"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,6 +29,11 @@ type Deps struct {
 	// owner Finance read
 	OwnerAuth      gin.HandlerFunc
 	OwnerPrincipal OwnerPrincipalFunc
+
+	// PinGuard returns the PIN-reference middleware for a purpose (payout module's pinref guard); nil ⇒ none.
+	PinGuard func(purpose string) gin.HandlerFunc
+	// HasPin reports whether the business has set a payout PIN (enabling auto-payout requires one).
+	HasPin func(ctx context.Context, businessID string) (bool, error)
 }
 
 // Module is the assembled wallet HTTP feature. The posting engine + Reader are separate seams the
@@ -38,13 +44,15 @@ type Module struct {
 	adminAuth         gin.HandlerFunc
 	requireAdminMoney gin.HandlerFunc
 	ownerAuth         gin.HandlerFunc
+	pinGuard          func(purpose string) gin.HandlerFunc
 }
 
 func New(d Deps) *Module {
 	svc := NewService(d.Pool, money.Currency(d.Currency), d.Log)
 	return &Module{
 		Service:           svc,
-		controller:        newController(svc, d.RU, d.OwnerPrincipal),
+		controller:        newController(svc, d.RU, d.OwnerPrincipal).withHasPin(d.HasPin),
+		pinGuard:          d.PinGuard,
 		adminAuth:         d.AdminAuth,
 		requireAdminMoney: d.RequireAdminMoney,
 		ownerAuth:         d.OwnerAuth,
@@ -75,6 +83,11 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		owner.GET("/wallets", m.controller.ownerWallets)
 		// Automatic payouts (sprint 015 §6/§8a): read + toggle scheme.auto_payout on the available wallet.
 		owner.GET("/auto-payout", m.controller.ownerAutoPayout)
-		owner.PUT("/auto-payout", m.controller.setOwnerAutoPayout)
+		if m.pinGuard != nil {
+			// Changing where/when/how much money leaves automatically needs a fresh PIN reference.
+			owner.PUT("/auto-payout", m.pinGuard(pinref.PurposeAutoSettings), m.controller.setOwnerAutoPayout)
+		} else {
+			owner.PUT("/auto-payout", m.controller.setOwnerAutoPayout)
+		}
 	}
 }

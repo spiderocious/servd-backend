@@ -3,6 +3,7 @@ package subscription
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -547,18 +548,31 @@ func (s *service) activateFromSetup(ctx context.Context, sub db.Subscription, se
 }
 
 // HandleCardSetupWebhook activates a pending_setup subscription when its card-setup completes at the
-// provider (Bachs payment_method.saved). The event carries the subscription id (our reference) + the
-// pm_... (AuthRef) + the cust_... (CustomerRef). It confirms the ChargeNow charge landed and flips the
-// row to active, posting the setup charge + writing the setup invoice. Idempotent: a duplicate delivery
+// provider (Bachs payment_method.saved). RESOLUTION (sprint 016, corrected against the REAL event):
+// the real Bachs payment_method.saved carries NO reference/metadata — only data.payment_method_id (the
+// pm_, on ev.ProviderID) and data.customer.customer_id (the cust_, on ev.ChargeID). So we resolve the
+// subscription by the CUSTOMER id we stored at Start (card_customer_ref), falling back to ev.Reference
+// if a provider ever does send one. The pm_ becomes the card auth. Idempotent: a duplicate delivery
 // finds the row already active and does nothing. Verified-signature events only (the controller checks).
 func (s *service) HandleCardSetupWebhook(ctx context.Context, ev providers.WebhookEvent) error {
-	subID, err := uuid.Parse(strings.TrimSpace(ev.Reference))
-	if err != nil {
-		return nil // not one of ours / malformed reference — ignore, don't error the webhook
+	var sub db.Subscription
+	var found bool
+	var err error
+	// Primary: resolve by the customer id the event carries (ev.ChargeID for a card-setup event).
+	if custID := strings.TrimSpace(ev.ChargeID); custID != "" {
+		sub, found, err = s.repo.GetByCustomerRef(ctx, custID)
+		if err != nil {
+			return err
+		}
 	}
-	sub, found, err := s.repo.GetSubscription(ctx, subID)
-	if err != nil {
-		return err
+	// Fallback: a reference, if the provider sent one (ours is a sub UUID).
+	if !found {
+		if subID, perr := uuid.Parse(strings.TrimSpace(ev.Reference)); perr == nil {
+			sub, found, err = s.repo.GetSubscription(ctx, subID)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	if !found || sub.Status != StatusPendingSetup {
 		return nil // unknown or already activated — idempotent no-op
@@ -660,31 +674,88 @@ func (s *service) renewOne(ctx context.Context, sub db.Subscription) error {
 	if sub.CardCustomerRef != nil {
 		custRef = *sub.CardCustomerRef
 	}
-	ref := "sub-" + sub.ID.String() + "-" + periodStart.UTC().Format("20060102")
-	res, err := prov.ChargeAuthorization(ctx, providers.AuthChargeReq{
-		Reference: ref, AuthRef: *sub.CardAuthRef, CustomerRef: custRef, Amount: chargeAmt,
-	})
-	if err != nil || res.Status == "failed" {
-		reason := "charge failed"
-		if err != nil {
-			reason = err.Error()
-		}
-		return s.markChargeFailed(ctx, sub, plan, chargeAmt, periodStart, newEnd, reason)
+	// Two DIFFERENT keys, deliberately (sprint 016, found live):
+	//   periodKey — STABLE per (subscription, period). It's the WALLET idempotency key, so the money can
+	//     never double-post for one period no matter how many times a renewal is attempted.
+	//   providerRef — UNIQUE per ATTEMPT. Bachs enforces reference uniqueness per org FOREVER, so a
+	//     retry (a transient failure, or a same-day re-tick) with a period-stable ref hits
+	//     DUPLICATE_REFERENCE (a real 400 that falsely dunned the renewal). A nonce makes each attempt's
+	//     provider reference unique while the wallet key stays period-stable.
+	periodKey := "sub-" + sub.ID.String() + "-" + periodStart.UTC().Format("20060102")
+
+	// In-flight re-verify (sprint 016 hardening): if a PRIOR tick already created a charge that was
+	// still settling, do NOT create a new one — verify that same charge. This closes the window where a
+	// charge takes longer than the in-call poll to settle: a slow charge is confirmed on a later tick
+	// instead of double-billed. A charge is CREATED only when there is no in-flight one.
+	inFlight := ""
+	if sub.PendingChargeRef != nil {
+		inFlight = *sub.PendingChargeRef
 	}
 
-	// Poll-first: never finalize a renewal before the charge is CONFIRMED successful. Some PSPs
-	// settle a card-auth charge asynchronously and return "pending" — re-verify by the same ref, and
-	// if it is still not successful, DEFER (don't advance the period, don't write a paid invoice):
-	// the subscription stays due and the next renewal tick re-checks. A pending charge is never
-	// treated as paid.
-	if res.Status != "successful" {
-		verified, verr := prov.VerifyCharge(ctx, refOrProviderRef(ref, res.ProviderRef))
-		if verr != nil || verified.Status != "successful" {
-			logging.FromContext(ctx, s.log).Info("renewal charge not yet confirmed — deferring to next tick",
-				"subscription", sub.ID.String(), "status", res.Status)
-			return nil // leave it due; the next tick retries. Not a failure (no dunning increment).
+	var verifyRef string
+	if inFlight != "" {
+		verifyRef = inFlight // re-verify the parked charge; never re-charge
+	} else {
+		providerRef := periodKey + "-" + strconv.FormatInt(s.now().UnixNano(), 36)
+		res, err := prov.ChargeAuthorization(ctx, providers.AuthChargeReq{
+			Reference: providerRef, AuthRef: *sub.CardAuthRef, CustomerRef: custRef, Amount: chargeAmt,
+		})
+		if err != nil || res.Status == "failed" {
+			reason := "charge failed"
+			if err != nil {
+				reason = err.Error()
+			}
+			return s.markChargeFailed(ctx, sub, plan, chargeAmt, periodStart, newEnd, reason)
+		}
+		if res.Status == "successful" {
+			// settled synchronously — finalize below without a verify.
+			return s.finalizeRenewal(ctx, sub, plan, chargeAmt, periodKey, periodStart, newEnd)
+		}
+		verifyRef = refOrProviderRef(providerRef, res.ProviderRef)
+	}
+
+	// Poll-first, bounded: a Bachs off-session charge settles asynchronously (~1s in sandbox), returning
+	// "open" at create time. Re-verify the SAME charge id a few times with a short delay — never create a
+	// new charge. If it still isn't successful after the short window, PARK the charge id and DEFER: the
+	// next tick re-verifies the SAME charge (no new charge, no double-bill). A terminal failure dunns and
+	// clears the parked ref.
+	confirmed := false
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(1500 * time.Millisecond):
+			}
+		}
+		verified, verr := prov.VerifyCharge(ctx, verifyRef)
+		if verr == nil && verified.Status == "successful" {
+			confirmed = true
+			break
+		}
+		if verr == nil && verified.Status == "failed" {
+			_ = s.repo.SetPendingCharge(ctx, sub.ID, "") // clear the parked ref before dunning
+			return s.markChargeFailed(ctx, sub, plan, chargeAmt, periodStart, newEnd, "charge declined")
 		}
 	}
+	if !confirmed {
+		// park the in-flight charge id so the next tick re-verifies it instead of re-charging.
+		if err := s.repo.SetPendingCharge(ctx, sub.ID, verifyRef); err != nil {
+			return err
+		}
+		logging.FromContext(ctx, s.log).Info("renewal charge not yet confirmed — parked, deferring to next tick",
+			"subscription", sub.ID.String(), "chargeRef", verifyRef)
+		return nil // leave it due; the next tick re-verifies the parked charge. Not a failure.
+	}
+
+	return s.finalizeRenewal(ctx, sub, plan, chargeAmt, periodKey, periodStart, newEnd)
+}
+
+// finalizeRenewal advances the period, writes the paid period invoice, posts the subscription charge to
+// the wallet, clears any parked in-flight charge + first-cycle remainder, and emits events — all in one
+// tx, idempotent on the period key (sprint 016). Factored out so both the synchronous-success and the
+// verify-confirmed paths finalize identically.
+func (s *service) finalizeRenewal(ctx context.Context, sub db.Subscription, plan db.Plan, chargeAmt money.Money, periodKey string, periodStart, newEnd time.Time) error {
 
 	// success: advance + paid invoice + ledger post, idempotent on the period ref. chargeAmt includes any
 	// first-cycle remainder; the invoice is tagged 'period' for billing history (sprint 016).
@@ -692,6 +763,12 @@ func (s *service) renewOne(ctx context.Context, sub db.Subscription) error {
 		renewed, err := tr.Renew(ctx, sub.ID, newEnd)
 		if err != nil {
 			return err
+		}
+		// Clear any parked in-flight charge ref — this charge is now finalized (sprint 016 hardening).
+		if sub.PendingChargeRef != nil {
+			if err := tr.ClearPendingCharge(ctx, sub.ID); err != nil {
+				return err
+			}
 		}
 		// Collect-the-remainder is a one-time event on the first cycle after setup: once this renewal
 		// (which charged price + remainder) commits, the remainder is paid off — zero it so later cycles
@@ -718,7 +795,7 @@ func (s *service) renewOne(ctx context.Context, sub db.Subscription) error {
 		// Servd's/external.
 		if _, err := wallet.Post(ctx, tr.Tx(), wallet.Spec{
 			BusinessID: sub.BusinessID, Kind: wallet.JKindSubscriptionCharge,
-			IdempotencyKey: "sub:" + ref, Memo: "subscription " + plan.Code + " " + sub.Cycle,
+			IdempotencyKey: "sub:" + periodKey, Memo: "subscription " + plan.Code + " " + sub.Cycle,
 			Lines: []wallet.Entry{
 				wallet.Debit(wallet.Platform(), wallet.KindExternal, chargeAmt),
 				wallet.Credit(wallet.Platform(), wallet.KindSubscriptionRevenue, chargeAmt),

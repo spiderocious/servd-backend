@@ -7,14 +7,128 @@ package db
 
 import (
 	"context"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const countSupportTicketsByStatus = `-- name: CountSupportTicketsByStatus :many
+SELECT status, count(*)::bigint AS n FROM support_requests GROUP BY status
+`
+
+type CountSupportTicketsByStatusRow struct {
+	Status string
+	N      int64
+}
+
+func (q *Queries) CountSupportTicketsByStatus(ctx context.Context) ([]CountSupportTicketsByStatusRow, error) {
+	rows, err := q.db.Query(ctx, countSupportTicketsByStatus)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountSupportTicketsByStatusRow{}
+	for rows.Next() {
+		var i CountSupportTicketsByStatusRow
+		if err := rows.Scan(&i.Status, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countUserUnreadSupportTickets = `-- name: CountUserUnreadSupportTickets :one
+SELECT count(*)::bigint FROM support_requests t
+WHERE t.user_id = $1
+  AND EXISTS (SELECT 1 FROM support_messages m WHERE m.ticket_id = t.id AND m.author_kind = 'admin' AND m.created_at > t.user_last_read_at)
+`
+
+func (q *Queries) CountUserUnreadSupportTickets(ctx context.Context, userID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countUserUnreadSupportTickets, userID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const createSupportMessage = `-- name: CreateSupportMessage :one
+INSERT INTO support_messages (ticket_id, author_kind, author_id, author_name, body, attachments)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, ticket_id, author_kind, author_id, author_name, body, attachments, created_at
+`
+
+type CreateSupportMessageParams struct {
+	TicketID    uuid.UUID
+	AuthorKind  string
+	AuthorID    pgtype.UUID
+	AuthorName  string
+	Body        string
+	Attachments string
+}
+
+func (q *Queries) CreateSupportMessage(ctx context.Context, arg CreateSupportMessageParams) (SupportMessage, error) {
+	row := q.db.QueryRow(ctx, createSupportMessage,
+		arg.TicketID,
+		arg.AuthorKind,
+		arg.AuthorID,
+		arg.AuthorName,
+		arg.Body,
+		arg.Attachments,
+	)
+	var i SupportMessage
+	err := row.Scan(
+		&i.ID,
+		&i.TicketID,
+		&i.AuthorKind,
+		&i.AuthorID,
+		&i.AuthorName,
+		&i.Body,
+		&i.Attachments,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const createSupportNote = `-- name: CreateSupportNote :one
+INSERT INTO support_notes (ticket_id, admin_id, admin_name, body) VALUES ($1, $2, $3, $4) RETURNING id, ticket_id, admin_id, admin_name, body, created_at
+`
+
+type CreateSupportNoteParams struct {
+	TicketID  uuid.UUID
+	AdminID   pgtype.UUID
+	AdminName string
+	Body      string
+}
+
+func (q *Queries) CreateSupportNote(ctx context.Context, arg CreateSupportNoteParams) (SupportNote, error) {
+	row := q.db.QueryRow(ctx, createSupportNote,
+		arg.TicketID,
+		arg.AdminID,
+		arg.AdminName,
+		arg.Body,
+	)
+	var i SupportNote
+	err := row.Scan(
+		&i.ID,
+		&i.TicketID,
+		&i.AdminID,
+		&i.AdminName,
+		&i.Body,
+		&i.CreatedAt,
+	)
+	return i, err
+}
 
 const createSupportRequest = `-- name: CreateSupportRequest :one
 
-INSERT INTO support_requests (name, contact, topic, message, context, attachments, source_app)
+INSERT INTO support_requests (name, contact, topic, message, context, attachments, source_app, user_id, business_id)
 VALUES ($1, $2, $3, $4, $5,
-        $6, $7)
-RETURNING id, ref, name, contact, topic, message, context, attachments, source_app, business_id, status, created_at
+        $6, $7, $8, $9)
+RETURNING id, ref, name, contact, topic, message, context, attachments, source_app, business_id, status, created_at, user_id, assignee_id, last_message_at, user_last_read_at, resolved_at
 `
 
 type CreateSupportRequestParams struct {
@@ -25,9 +139,11 @@ type CreateSupportRequestParams struct {
 	Context     string
 	Attachments string
 	SourceApp   string
+	UserID      pgtype.UUID
+	BusinessID  pgtype.UUID
 }
 
-// C-07 contact-support requests.
+// C-07 contact-support requests + tickets.
 func (q *Queries) CreateSupportRequest(ctx context.Context, arg CreateSupportRequestParams) (SupportRequest, error) {
 	row := q.db.QueryRow(ctx, createSupportRequest,
 		arg.Name,
@@ -37,6 +153,8 @@ func (q *Queries) CreateSupportRequest(ctx context.Context, arg CreateSupportReq
 		arg.Context,
 		arg.Attachments,
 		arg.SourceApp,
+		arg.UserID,
+		arg.BusinessID,
 	)
 	var i SupportRequest
 	err := row.Scan(
@@ -52,6 +170,457 @@ func (q *Queries) CreateSupportRequest(ctx context.Context, arg CreateSupportReq
 		&i.BusinessID,
 		&i.Status,
 		&i.CreatedAt,
+		&i.UserID,
+		&i.AssigneeID,
+		&i.LastMessageAt,
+		&i.UserLastReadAt,
+		&i.ResolvedAt,
+	)
+	return i, err
+}
+
+const getSupportTicket = `-- name: GetSupportTicket :one
+SELECT id, ref, name, contact, topic, message, context, attachments, source_app, business_id, status, created_at, user_id, assignee_id, last_message_at, user_last_read_at, resolved_at FROM support_requests WHERE id = $1
+`
+
+func (q *Queries) GetSupportTicket(ctx context.Context, id uuid.UUID) (SupportRequest, error) {
+	row := q.db.QueryRow(ctx, getSupportTicket, id)
+	var i SupportRequest
+	err := row.Scan(
+		&i.ID,
+		&i.Ref,
+		&i.Name,
+		&i.Contact,
+		&i.Topic,
+		&i.Message,
+		&i.Context,
+		&i.Attachments,
+		&i.SourceApp,
+		&i.BusinessID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UserID,
+		&i.AssigneeID,
+		&i.LastMessageAt,
+		&i.UserLastReadAt,
+		&i.ResolvedAt,
+	)
+	return i, err
+}
+
+const getUserSupportTicket = `-- name: GetUserSupportTicket :one
+SELECT id, ref, name, contact, topic, message, context, attachments, source_app, business_id, status, created_at, user_id, assignee_id, last_message_at, user_last_read_at, resolved_at FROM support_requests WHERE id = $1 AND user_id = $2
+`
+
+type GetUserSupportTicketParams struct {
+	ID     uuid.UUID
+	UserID pgtype.UUID
+}
+
+func (q *Queries) GetUserSupportTicket(ctx context.Context, arg GetUserSupportTicketParams) (SupportRequest, error) {
+	row := q.db.QueryRow(ctx, getUserSupportTicket, arg.ID, arg.UserID)
+	var i SupportRequest
+	err := row.Scan(
+		&i.ID,
+		&i.Ref,
+		&i.Name,
+		&i.Contact,
+		&i.Topic,
+		&i.Message,
+		&i.Context,
+		&i.Attachments,
+		&i.SourceApp,
+		&i.BusinessID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UserID,
+		&i.AssigneeID,
+		&i.LastMessageAt,
+		&i.UserLastReadAt,
+		&i.ResolvedAt,
+	)
+	return i, err
+}
+
+const listSupportMessages = `-- name: ListSupportMessages :many
+SELECT id, ticket_id, author_kind, author_id, author_name, body, attachments, created_at FROM support_messages WHERE ticket_id = $1 ORDER BY created_at, id
+`
+
+func (q *Queries) ListSupportMessages(ctx context.Context, ticketID uuid.UUID) ([]SupportMessage, error) {
+	rows, err := q.db.Query(ctx, listSupportMessages, ticketID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SupportMessage{}
+	for rows.Next() {
+		var i SupportMessage
+		if err := rows.Scan(
+			&i.ID,
+			&i.TicketID,
+			&i.AuthorKind,
+			&i.AuthorID,
+			&i.AuthorName,
+			&i.Body,
+			&i.Attachments,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSupportNotes = `-- name: ListSupportNotes :many
+SELECT id, ticket_id, admin_id, admin_name, body, created_at FROM support_notes WHERE ticket_id = $1 ORDER BY created_at, id
+`
+
+func (q *Queries) ListSupportNotes(ctx context.Context, ticketID uuid.UUID) ([]SupportNote, error) {
+	rows, err := q.db.Query(ctx, listSupportNotes, ticketID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SupportNote{}
+	for rows.Next() {
+		var i SupportNote
+		if err := rows.Scan(
+			&i.ID,
+			&i.TicketID,
+			&i.AdminID,
+			&i.AdminName,
+			&i.Body,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSupportTicketsAdmin = `-- name: ListSupportTicketsAdmin :many
+SELECT t.id, t.ref, t.name, t.contact, t.topic, t.message, t.context, t.attachments, t.source_app, t.business_id, t.status, t.created_at, t.user_id, t.assignee_id, t.last_message_at, t.user_last_read_at, t.resolved_at,
+       COALESCE((SELECT m.body FROM support_messages m WHERE m.ticket_id = t.id ORDER BY m.created_at DESC LIMIT 1), '')::text AS last_body,
+       COALESCE((SELECT m.author_kind FROM support_messages m WHERE m.ticket_id = t.id ORDER BY m.created_at DESC LIMIT 1), 'user')::text AS last_author,
+       COALESCE((SELECT a.name FROM admin_users a WHERE a.id = t.assignee_id), '')::text AS assignee_name
+FROM support_requests t
+WHERE ($1::text IS NULL OR t.status = $1)
+  AND ($2::uuid IS NULL OR t.assignee_id = $2)
+  AND ($3::boolean IS NOT TRUE OR t.assignee_id IS NULL)
+  AND ($4::text IS NULL
+       OR t.ref ILIKE '%' || $4::text || '%'
+       OR t.name ILIKE '%' || $4::text || '%'
+       OR t.contact ILIKE '%' || $4::text || '%'
+       OR t.message ILIKE '%' || $4::text || '%')
+ORDER BY t.last_message_at DESC
+LIMIT $6 OFFSET $5
+`
+
+type ListSupportTicketsAdminParams struct {
+	Status     *string
+	AssigneeID pgtype.UUID
+	Unassigned *bool
+	Search     *string
+	RowOffset  int32
+	Lim        int32
+}
+
+type ListSupportTicketsAdminRow struct {
+	ID             uuid.UUID
+	Ref            string
+	Name           string
+	Contact        string
+	Topic          string
+	Message        string
+	Context        string
+	Attachments    string
+	SourceApp      string
+	BusinessID     pgtype.UUID
+	Status         string
+	CreatedAt      time.Time
+	UserID         pgtype.UUID
+	AssigneeID     pgtype.UUID
+	LastMessageAt  time.Time
+	UserLastReadAt time.Time
+	ResolvedAt     *time.Time
+	LastBody       string
+	LastAuthor     string
+	AssigneeName   string
+}
+
+// The team inbox: every ticket, filterable by status / assignee / free-text (ref, name, contact, message).
+func (q *Queries) ListSupportTicketsAdmin(ctx context.Context, arg ListSupportTicketsAdminParams) ([]ListSupportTicketsAdminRow, error) {
+	rows, err := q.db.Query(ctx, listSupportTicketsAdmin,
+		arg.Status,
+		arg.AssigneeID,
+		arg.Unassigned,
+		arg.Search,
+		arg.RowOffset,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSupportTicketsAdminRow{}
+	for rows.Next() {
+		var i ListSupportTicketsAdminRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Ref,
+			&i.Name,
+			&i.Contact,
+			&i.Topic,
+			&i.Message,
+			&i.Context,
+			&i.Attachments,
+			&i.SourceApp,
+			&i.BusinessID,
+			&i.Status,
+			&i.CreatedAt,
+			&i.UserID,
+			&i.AssigneeID,
+			&i.LastMessageAt,
+			&i.UserLastReadAt,
+			&i.ResolvedAt,
+			&i.LastBody,
+			&i.LastAuthor,
+			&i.AssigneeName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUserSupportTickets = `-- name: ListUserSupportTickets :many
+SELECT t.id, t.ref, t.name, t.contact, t.topic, t.message, t.context, t.attachments, t.source_app, t.business_id, t.status, t.created_at, t.user_id, t.assignee_id, t.last_message_at, t.user_last_read_at, t.resolved_at,
+       COALESCE((SELECT m.body FROM support_messages m WHERE m.ticket_id = t.id ORDER BY m.created_at DESC LIMIT 1), '')::text AS last_body,
+       COALESCE((SELECT m.author_kind FROM support_messages m WHERE m.ticket_id = t.id ORDER BY m.created_at DESC LIMIT 1), 'user')::text AS last_author,
+       EXISTS (SELECT 1 FROM support_messages m WHERE m.ticket_id = t.id AND m.author_kind = 'admin' AND m.created_at > t.user_last_read_at)::boolean AS unread
+FROM support_requests t
+WHERE t.user_id = $1
+ORDER BY t.last_message_at DESC
+LIMIT 100
+`
+
+type ListUserSupportTicketsRow struct {
+	ID             uuid.UUID
+	Ref            string
+	Name           string
+	Contact        string
+	Topic          string
+	Message        string
+	Context        string
+	Attachments    string
+	SourceApp      string
+	BusinessID     pgtype.UUID
+	Status         string
+	CreatedAt      time.Time
+	UserID         pgtype.UUID
+	AssigneeID     pgtype.UUID
+	LastMessageAt  time.Time
+	UserLastReadAt time.Time
+	ResolvedAt     *time.Time
+	LastBody       string
+	LastAuthor     string
+	Unread         bool
+}
+
+// The signed-in user's OWN tickets (never another user's), newest activity first, each with its latest message
+// and whether the team has written since the user last read it.
+func (q *Queries) ListUserSupportTickets(ctx context.Context, userID pgtype.UUID) ([]ListUserSupportTicketsRow, error) {
+	rows, err := q.db.Query(ctx, listUserSupportTickets, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUserSupportTicketsRow{}
+	for rows.Next() {
+		var i ListUserSupportTicketsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Ref,
+			&i.Name,
+			&i.Contact,
+			&i.Topic,
+			&i.Message,
+			&i.Context,
+			&i.Attachments,
+			&i.SourceApp,
+			&i.BusinessID,
+			&i.Status,
+			&i.CreatedAt,
+			&i.UserID,
+			&i.AssigneeID,
+			&i.LastMessageAt,
+			&i.UserLastReadAt,
+			&i.ResolvedAt,
+			&i.LastBody,
+			&i.LastAuthor,
+			&i.Unread,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markSupportTicketRead = `-- name: MarkSupportTicketRead :exec
+UPDATE support_requests SET user_last_read_at = now() WHERE id = $1 AND user_id = $2
+`
+
+type MarkSupportTicketReadParams struct {
+	ID     uuid.UUID
+	UserID pgtype.UUID
+}
+
+func (q *Queries) MarkSupportTicketRead(ctx context.Context, arg MarkSupportTicketReadParams) error {
+	_, err := q.db.Exec(ctx, markSupportTicketRead, arg.ID, arg.UserID)
+	return err
+}
+
+const setSupportTicketAssignee = `-- name: SetSupportTicketAssignee :one
+UPDATE support_requests SET assignee_id = $1 WHERE id = $2 RETURNING id, ref, name, contact, topic, message, context, attachments, source_app, business_id, status, created_at, user_id, assignee_id, last_message_at, user_last_read_at, resolved_at
+`
+
+type SetSupportTicketAssigneeParams struct {
+	AssigneeID pgtype.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) SetSupportTicketAssignee(ctx context.Context, arg SetSupportTicketAssigneeParams) (SupportRequest, error) {
+	row := q.db.QueryRow(ctx, setSupportTicketAssignee, arg.AssigneeID, arg.ID)
+	var i SupportRequest
+	err := row.Scan(
+		&i.ID,
+		&i.Ref,
+		&i.Name,
+		&i.Contact,
+		&i.Topic,
+		&i.Message,
+		&i.Context,
+		&i.Attachments,
+		&i.SourceApp,
+		&i.BusinessID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UserID,
+		&i.AssigneeID,
+		&i.LastMessageAt,
+		&i.UserLastReadAt,
+		&i.ResolvedAt,
+	)
+	return i, err
+}
+
+const setSupportTicketStatus = `-- name: SetSupportTicketStatus :one
+UPDATE support_requests
+SET status = $1,
+    resolved_at = CASE WHEN $1 = 'resolved' THEN now() ELSE NULL END
+WHERE id = $2
+RETURNING id, ref, name, contact, topic, message, context, attachments, source_app, business_id, status, created_at, user_id, assignee_id, last_message_at, user_last_read_at, resolved_at
+`
+
+type SetSupportTicketStatusParams struct {
+	Status string
+	ID     uuid.UUID
+}
+
+func (q *Queries) SetSupportTicketStatus(ctx context.Context, arg SetSupportTicketStatusParams) (SupportRequest, error) {
+	row := q.db.QueryRow(ctx, setSupportTicketStatus, arg.Status, arg.ID)
+	var i SupportRequest
+	err := row.Scan(
+		&i.ID,
+		&i.Ref,
+		&i.Name,
+		&i.Contact,
+		&i.Topic,
+		&i.Message,
+		&i.Context,
+		&i.Attachments,
+		&i.SourceApp,
+		&i.BusinessID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UserID,
+		&i.AssigneeID,
+		&i.LastMessageAt,
+		&i.UserLastReadAt,
+		&i.ResolvedAt,
+	)
+	return i, err
+}
+
+const supportUserContact = `-- name: SupportUserContact :one
+SELECT name, COALESCE(email, '')::text AS email FROM users WHERE id = $1
+`
+
+type SupportUserContactRow struct {
+	Name  string
+	Email string
+}
+
+// The signed-in sender's name + email (for prefill, the confirmation email and reply emails).
+func (q *Queries) SupportUserContact(ctx context.Context, id uuid.UUID) (SupportUserContactRow, error) {
+	row := q.db.QueryRow(ctx, supportUserContact, id)
+	var i SupportUserContactRow
+	err := row.Scan(&i.Name, &i.Email)
+	return i, err
+}
+
+const touchSupportTicket = `-- name: TouchSupportTicket :one
+UPDATE support_requests
+SET last_message_at = now(),
+    status = COALESCE($1::text, status),
+    resolved_at = CASE WHEN COALESCE($1::text, status) = 'resolved' THEN COALESCE(resolved_at, now()) ELSE NULL END
+WHERE id = $2
+RETURNING id, ref, name, contact, topic, message, context, attachments, source_app, business_id, status, created_at, user_id, assignee_id, last_message_at, user_last_read_at, resolved_at
+`
+
+type TouchSupportTicketParams struct {
+	Status *string
+	ID     uuid.UUID
+}
+
+// A new message moved the ticket: bump last_message_at and (optionally) its status.
+func (q *Queries) TouchSupportTicket(ctx context.Context, arg TouchSupportTicketParams) (SupportRequest, error) {
+	row := q.db.QueryRow(ctx, touchSupportTicket, arg.Status, arg.ID)
+	var i SupportRequest
+	err := row.Scan(
+		&i.ID,
+		&i.Ref,
+		&i.Name,
+		&i.Contact,
+		&i.Topic,
+		&i.Message,
+		&i.Context,
+		&i.Attachments,
+		&i.SourceApp,
+		&i.BusinessID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UserID,
+		&i.AssigneeID,
+		&i.LastMessageAt,
+		&i.UserLastReadAt,
+		&i.ResolvedAt,
 	)
 	return i, err
 }

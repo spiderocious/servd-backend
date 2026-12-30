@@ -30,6 +30,7 @@ func (s emailRejectProviderSel) PaymentNamed(ctx context.Context, name string) (
 	return s.p, nil
 }
 
+
 // These exercise Start's pre-transaction validation + lookup logic (the branches that return before
 // any repo.Tx / wallet post). The synchronous-activate path and the renewal/remainder/dunning paths
 // touch a real pgx.Tx (wallet.Post) and are covered by the integration suite, not here.

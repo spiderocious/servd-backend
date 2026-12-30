@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 
+	"servd/backend/internal/platform/audit"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
 
@@ -23,6 +24,7 @@ type Deps struct {
 	RequireManageTables gin.HandlerFunc
 	RequireTakeOrders   gin.HandlerFunc // GAP 3: staff floor read of table labels
 	ScanLimiter         gin.HandlerFunc // optional public-hit limiter
+	Audit               audit.Writer    // optional: one audit entry per bulk action
 	Occupancy           OccupancyLookup // optional: live occupancy overlay on the owner list (order module)
 }
 
@@ -37,6 +39,9 @@ type Module struct {
 
 func New(d Deps) *Module {
 	svc := NewService(NewRepo(d.Pool), d.GuestBaseURL)
+	if d.Audit != nil {
+		svc = svc.WithAudit(d.Audit)
+	}
 	if d.Occupancy != nil {
 		svc = svc.WithOccupancy(d.Occupancy)
 	}
@@ -72,6 +77,11 @@ func (m *Module) Register(r *gin.RouterGroup) {
 
 	// note-2 #42: live availability of a candidate table link. Its own prefix (not /owner/tables/…) so
 	// "slug-check" never collides with the /:id wildcard (gin forbids a static + param child there).
+	// C-02 bulk actions. Own prefix for the same static-vs-/:id reason.
+	bulk := r.Group("/owner/table-bulk")
+	bulk.Use(m.auth, m.requireManageTables)
+	bulk.POST("", m.controller.bulk)
+
 	check := r.Group("/owner/table-slug-check")
 	check.Use(m.auth, m.requireManageTables)
 	check.GET("", m.controller.slugCheck)

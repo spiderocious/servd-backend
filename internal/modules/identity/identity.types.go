@@ -33,6 +33,7 @@ func permissionCatalogue() []PermissionItem {
 		{auth.PermViewReports, "View reports"},
 		{auth.PermManageStaff, "Manage staff"},
 		{auth.PermManageBranches, "Manage branches"},
+		{auth.PermRequestPayouts, "Request payouts"},
 	}
 }
 

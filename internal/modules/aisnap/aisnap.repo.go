@@ -61,6 +61,16 @@ func (r *mongoRepo) EnsureIndexes(ctx context.Context) error {
 	_, err := r.col.Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{Keys: bson.D{{Key: "business_id", Value: 1}, {Key: "created_at", Value: -1}},
 			Options: options.Index().SetName("aisnap_business_created")},
+		// A draft carries draft_expires_at; Mongo's TTL monitor deletes the document once it passes (only drafts
+		// have the field, so submitted jobs are never expired).
+		{Keys: bson.D{{Key: "draft_expires_at", Value: 1}},
+			Options: options.Index().SetName("aisnap_draft_ttl").SetExpireAfterSeconds(0)},
 	})
+	return err
+}
+
+// Delete removes one job (a discarded draft). Tenant-scoped on business_id.
+func (r *mongoRepo) Delete(ctx context.Context, businessID, id string) error {
+	_, err := r.col.DeleteOne(ctx, bson.M{"_id": id, "business_id": businessID})
 	return err
 }

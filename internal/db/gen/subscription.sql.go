@@ -19,7 +19,7 @@ SET status = 'active', card_auth_ref = $1,
     card_customer_ref = $2, remainder_minor = $3,
     current_period_end = $4, failed_charges = 0, updated_at = now()
 WHERE id = $5 AND status = 'pending_setup'
-RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor
+RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref
 `
 
 type ActivateSubscriptionParams struct {
@@ -62,6 +62,7 @@ func (q *Queries) ActivateSubscription(ctx context.Context, arg ActivateSubscrip
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
@@ -70,7 +71,7 @@ const cancelSubscriptionNow = `-- name: CancelSubscriptionNow :one
 UPDATE subscriptions
 SET status = 'cancelled', cancel_at_period_end = false, updated_at = now()
 WHERE id = $1
-RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor
+RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref
 `
 
 func (q *Queries) CancelSubscriptionNow(ctx context.Context, id uuid.UUID) (Subscription, error) {
@@ -95,6 +96,7 @@ func (q *Queries) CancelSubscriptionNow(ctx context.Context, id uuid.UUID) (Subs
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
@@ -171,7 +173,7 @@ VALUES ($1, $2, $3, $4,
         $5, $6, $7,
         $8, $9, $10,
         $11)
-RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor
+RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref
 `
 
 type CreateSubscriptionParams struct {
@@ -223,6 +225,7 @@ func (q *Queries) CreateSubscription(ctx context.Context, arg CreateSubscription
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
@@ -304,7 +307,7 @@ func (q *Queries) GetPlanByCode(ctx context.Context, code string) (Plan, error) 
 }
 
 const getSubscription = `-- name: GetSubscription :one
-SELECT id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor FROM subscriptions WHERE id = $1
+SELECT id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref FROM subscriptions WHERE id = $1
 `
 
 func (q *Queries) GetSubscription(ctx context.Context, id uuid.UUID) (Subscription, error) {
@@ -329,12 +332,50 @@ func (q *Queries) GetSubscription(ctx context.Context, id uuid.UUID) (Subscripti
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
+	)
+	return i, err
+}
+
+const getSubscriptionByCustomerRef = `-- name: GetSubscriptionByCustomerRef :one
+SELECT id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref FROM subscriptions WHERE card_customer_ref = $1
+ORDER BY (status = 'pending_setup') DESC, updated_at DESC
+LIMIT 1
+`
+
+// Resolve a subscription by the provider customer id we stored at card-setup (sprint 016). The real
+// Bachs payment_method.saved event carries only the customer_id (no reference/metadata), so this is how
+// the handler finds which subscription to activate. Prefers a pending_setup row (the one awaiting its
+// card); if none, returns the most recent match so a re-save still resolves.
+func (q *Queries) GetSubscriptionByCustomerRef(ctx context.Context, cardCustomerRef *string) (Subscription, error) {
+	row := q.db.QueryRow(ctx, getSubscriptionByCustomerRef, cardCustomerRef)
+	var i Subscription
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.PlanID,
+		&i.Cycle,
+		&i.Status,
+		&i.Provider,
+		&i.CardAuthRef,
+		&i.TrialEndsAt,
+		&i.CurrentPeriodEnd,
+		&i.PausedUntil,
+		&i.CancelAtPeriodEnd,
+		&i.FailedCharges,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.BillingEmail,
+		&i.Purpose,
+		&i.CardCustomerRef,
+		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
 
 const getSubscriptionByReference = `-- name: GetSubscriptionByReference :one
-SELECT id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor FROM subscriptions WHERE id = $1
+SELECT id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref FROM subscriptions WHERE id = $1
 `
 
 // Resolve a pending subscription from the reference we minted at Start (echoed on the provider's
@@ -361,12 +402,13 @@ func (q *Queries) GetSubscriptionByReference(ctx context.Context, id uuid.UUID) 
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
 
 const getSubscriptionForBusiness = `-- name: GetSubscriptionForBusiness :one
-SELECT id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor FROM subscriptions WHERE business_id = $1 AND purpose = 'platform_plan'
+SELECT id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref FROM subscriptions WHERE business_id = $1 AND purpose = 'platform_plan'
 `
 
 // The platform_plan subscription (the first consumer). Kept for existing callers that want "the one
@@ -393,12 +435,13 @@ func (q *Queries) GetSubscriptionForBusiness(ctx context.Context, businessID uui
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
 
 const getSubscriptionForBusinessPurpose = `-- name: GetSubscriptionForBusinessPurpose :one
-SELECT id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor FROM subscriptions WHERE business_id = $1 AND purpose = $2
+SELECT id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref FROM subscriptions WHERE business_id = $1 AND purpose = $2
 `
 
 type GetSubscriptionForBusinessPurposeParams struct {
@@ -428,6 +471,7 @@ func (q *Queries) GetSubscriptionForBusinessPurpose(ctx context.Context, arg Get
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
@@ -474,7 +518,7 @@ func (q *Queries) ListActivePlans(ctx context.Context) ([]Plan, error) {
 }
 
 const listDueSubscriptions = `-- name: ListDueSubscriptions :many
-SELECT id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor FROM subscriptions
+SELECT id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref FROM subscriptions
 WHERE status IN ('active', 'past_due')
   AND current_period_end IS NOT NULL
   AND current_period_end <= $1
@@ -518,6 +562,7 @@ func (q *Queries) ListDueSubscriptions(ctx context.Context, arg ListDueSubscript
 			&i.Purpose,
 			&i.CardCustomerRef,
 			&i.RemainderMinor,
+			&i.PendingChargeRef,
 		); err != nil {
 			return nil, err
 		}
@@ -625,7 +670,7 @@ const markSubscriptionPastDue = `-- name: MarkSubscriptionPastDue :one
 UPDATE subscriptions
 SET status = 'past_due', failed_charges = failed_charges + 1, updated_at = now()
 WHERE id = $1
-RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor
+RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref
 `
 
 // Called on a failed renewal charge: increment dunning counter, flip to past_due.
@@ -651,6 +696,7 @@ func (q *Queries) MarkSubscriptionPastDue(ctx context.Context, id uuid.UUID) (Su
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
@@ -659,7 +705,7 @@ const pauseSubscription = `-- name: PauseSubscription :one
 UPDATE subscriptions
 SET status = 'paused', paused_until = $1, updated_at = now()
 WHERE id = $2 AND business_id = $3 AND status = 'active'
-RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor
+RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref
 `
 
 type PauseSubscriptionParams struct {
@@ -690,6 +736,7 @@ func (q *Queries) PauseSubscription(ctx context.Context, arg PauseSubscriptionPa
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
@@ -699,7 +746,7 @@ UPDATE subscriptions
 SET status = 'active', current_period_end = $1,
     trial_ends_at = NULL, failed_charges = 0, updated_at = now()
 WHERE id = $2
-RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor
+RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref
 `
 
 type RenewSubscriptionParams struct {
@@ -730,6 +777,7 @@ func (q *Queries) RenewSubscription(ctx context.Context, arg RenewSubscriptionPa
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
@@ -738,7 +786,7 @@ const resumeSubscription = `-- name: ResumeSubscription :one
 UPDATE subscriptions
 SET status = 'active', paused_until = NULL, updated_at = now()
 WHERE id = $1 AND business_id = $2 AND status = 'paused'
-RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor
+RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref
 `
 
 type ResumeSubscriptionParams struct {
@@ -768,6 +816,7 @@ func (q *Queries) ResumeSubscription(ctx context.Context, arg ResumeSubscription
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
@@ -776,7 +825,7 @@ const scheduleSubscriptionCancel = `-- name: ScheduleSubscriptionCancel :one
 UPDATE subscriptions
 SET cancel_at_period_end = true, updated_at = now()
 WHERE id = $1 AND business_id = $2
-RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor
+RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref
 `
 
 type ScheduleSubscriptionCancelParams struct {
@@ -806,6 +855,7 @@ func (q *Queries) ScheduleSubscriptionCancel(ctx context.Context, arg ScheduleSu
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
@@ -858,7 +908,7 @@ UPDATE subscriptions
 SET card_auth_ref = $1, card_customer_ref = $2,
     provider = $3, updated_at = now()
 WHERE id = $4 AND business_id = $5
-RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor
+RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref
 `
 
 type SetSubscriptionCardAuthParams struct {
@@ -899,8 +949,27 @@ func (q *Queries) SetSubscriptionCardAuth(ctx context.Context, arg SetSubscripti
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
+}
+
+const setSubscriptionPendingCharge = `-- name: SetSubscriptionPendingCharge :exec
+UPDATE subscriptions
+SET pending_charge_ref = $1, updated_at = now()
+WHERE id = $2
+`
+
+type SetSubscriptionPendingChargeParams struct {
+	PendingChargeRef *string
+	ID               uuid.UUID
+}
+
+// Park (or clear, with NULL) the in-flight renewal charge id (sprint 016 hardening). Set when a charge
+// is still settling after the in-call poll; cleared when it reaches a terminal state.
+func (q *Queries) SetSubscriptionPendingCharge(ctx context.Context, arg SetSubscriptionPendingChargeParams) error {
+	_, err := q.db.Exec(ctx, setSubscriptionPendingCharge, arg.PendingChargeRef, arg.ID)
+	return err
 }
 
 const setSubscriptionPlan = `-- name: SetSubscriptionPlan :one
@@ -908,7 +977,7 @@ UPDATE subscriptions
 SET plan_id = $1, cycle = $2,
     cancel_at_period_end = false, updated_at = now()
 WHERE id = $3 AND business_id = $4
-RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor
+RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref
 `
 
 type SetSubscriptionPlanParams struct {
@@ -950,6 +1019,7 @@ func (q *Queries) SetSubscriptionPlan(ctx context.Context, arg SetSubscriptionPl
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
@@ -958,7 +1028,7 @@ const setSubscriptionRemainder = `-- name: SetSubscriptionRemainder :one
 UPDATE subscriptions
 SET remainder_minor = $1, updated_at = now()
 WHERE id = $2
-RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor
+RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref
 `
 
 type SetSubscriptionRemainderParams struct {
@@ -989,6 +1059,7 @@ func (q *Queries) SetSubscriptionRemainder(ctx context.Context, arg SetSubscript
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
@@ -997,7 +1068,7 @@ const setSubscriptionStatus = `-- name: SetSubscriptionStatus :one
 UPDATE subscriptions
 SET status = $1, updated_at = now()
 WHERE id = $2 AND business_id = $3
-RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor
+RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref
 `
 
 type SetSubscriptionStatusParams struct {
@@ -1028,6 +1099,7 @@ func (q *Queries) SetSubscriptionStatus(ctx context.Context, arg SetSubscription
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }
@@ -1035,7 +1107,7 @@ func (q *Queries) SetSubscriptionStatus(ctx context.Context, arg SetSubscription
 const updateBillingEmail = `-- name: UpdateBillingEmail :one
 UPDATE subscriptions SET billing_email = $1, updated_at = now()
 WHERE business_id = $2
-RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor
+RETURNING id, business_id, plan_id, cycle, status, provider, card_auth_ref, trial_ends_at, current_period_end, paused_until, cancel_at_period_end, failed_charges, created_at, updated_at, billing_email, purpose, card_customer_ref, remainder_minor, pending_charge_ref
 `
 
 type UpdateBillingEmailParams struct {
@@ -1067,6 +1139,7 @@ func (q *Queries) UpdateBillingEmail(ctx context.Context, arg UpdateBillingEmail
 		&i.Purpose,
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
+		&i.PendingChargeRef,
 	)
 	return i, err
 }

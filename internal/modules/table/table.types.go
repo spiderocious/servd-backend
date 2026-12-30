@@ -26,6 +26,66 @@ const (
 type TableListFilter struct {
 	Status *string    // nil ⇒ any status; otherwise one of the Status* constants
 	AreaID *uuid.UUID // nil ⇒ any area
+	Search *string    // nil ⇒ none; matches the label or the area name (case-insensitive)
+}
+
+// TablePageView is one numbered page of the owner tables list (GET /owner/tables?page=&pageSize=).
+type TablePageView struct {
+	Tables   []TableView `json:"tables"`
+	Total    int64       `json:"total"`
+	Page     int32       `json:"page"`
+	PageSize int32       `json:"pageSize"`
+}
+
+// Bulk actions (POST /owner/table-bulk).
+const (
+	BulkPause      = "pause"
+	BulkResume     = "resume"
+	BulkDelete     = "delete"
+	BulkMoveArea   = "move-area"
+	BulkMenuGroups = "menu-groups"
+)
+
+// BulkMaxTables caps one bulk request.
+const BulkMaxTables = 500
+
+// BulkFilters is the filter set an "all matching" selection carries; re-evaluated at execution time.
+type BulkFilters struct {
+	Status string `json:"status"`
+	Area   string `json:"area"`
+	Q      string `json:"q"`
+}
+
+// BulkPayload is the action's argument. AreaID "" / null on move-area clears the area.
+type BulkPayload struct {
+	AreaID       *string  `json:"areaId"`
+	MenuGroupIDs []string `json:"menuGroupIds"`
+}
+
+// BulkReq is one bulk request: either explicit `ids`, or `all:true` + `filters` (all tables matching).
+type BulkReq struct {
+	Action  string      `json:"action"`
+	IDs     []string    `json:"ids"`
+	All     bool        `json:"all"`
+	Filters BulkFilters `json:"filters"`
+	Payload BulkPayload `json:"payload"`
+}
+
+// BulkItem is the outcome for one table.
+type BulkItem struct {
+	TableID string `json:"tableId"`
+	OK      bool   `json:"ok"`
+	Code    string `json:"code,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// BulkResult is the whole batch's outcome. Failed tables are listed so the UI keeps them selected.
+type BulkResult struct {
+	Action    string     `json:"action"`
+	Total     int        `json:"total"`
+	Succeeded int        `json:"succeeded"`
+	Failed    int        `json:"failed"`
+	Results   []BulkItem `json:"results"`
 }
 
 // QRStyle is how a table's QR is rendered for guests (note-2 #42): the colour of the code, whether the
@@ -143,6 +203,8 @@ type TableView struct {
 	// QRURL is the guest short link printed on the table's QR (`<guestBase>/m/<slug-or-code>`); null only if
 	// the table has no active QR code yet. The owner list shows it in its "QR code" column.
 	QRURL *string `json:"qrUrl"`
+	// ScansToday is filled on the paged owner list (scans since local midnight, Lagos); nil elsewhere.
+	ScansToday *int64 `json:"scansToday,omitempty"`
 	// note-2 #42.
 	Slug             *string `json:"slug"`
 	QRStyle          QRStyle `json:"qrStyle"`

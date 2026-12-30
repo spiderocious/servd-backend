@@ -343,7 +343,7 @@ func builtinRoles() []builtinRole {
 				auth.PermTakeOrders, auth.PermTableCalls, auth.PermMarkServed, auth.PermEditOrders,
 				auth.PermCancelOrders, auth.PermCollectPayments, auth.PermPrintBills, auth.PermIssueRefunds,
 				auth.PermSoldOut, auth.PermEditMenus, auth.PermManageTables, auth.PermViewReports,
-				auth.PermManageStaff,
+				auth.PermManageStaff, auth.PermRequestPayouts,
 			},
 		},
 		{

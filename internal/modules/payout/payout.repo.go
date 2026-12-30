@@ -85,7 +85,7 @@ func (r *pgRepo) GetPayout(ctx context.Context, businessID, id uuid.UUID) (db.Pa
 }
 func (r *pgRepo) Approve(ctx context.Context, businessID, id, approvedBy uuid.UUID) (db.Payout, bool, error) {
 	p, err := r.q.ApprovePayout(ctx, db.ApprovePayoutParams{
-		ApprovedBy: pgtype.UUID{Bytes: approvedBy, Valid: true}, ID: id, BusinessID: businessID})
+		ApprovedBy: pgtype.UUID{Bytes: approvedBy, Valid: approvedBy != uuid.Nil}, ID: id, BusinessID: businessID})
 	if noRows(err) {
 		return db.Payout{}, false, nil // not in requested state
 	}
@@ -199,4 +199,27 @@ func (r *pgRepo) GetPin(ctx context.Context, businessID uuid.UUID) (db.PayoutPin
 
 func (r *pgRepo) UpsertPin(ctx context.Context, businessID uuid.UUID, hash string) (db.PayoutPin, error) {
 	return r.q.UpsertPayoutPin(ctx, db.UpsertPayoutPinParams{BusinessID: businessID, PinHash: hash})
+}
+
+func (r *pgRepo) UserNames(ctx context.Context, businessID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]string, error) {
+	out := map[uuid.UUID]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	sids := make([]string, len(ids))
+	for i, id := range ids {
+		sids[i] = id.String()
+	}
+	rows, err := r.q.UserNamesByIDs(ctx, db.UserNamesByIDsParams{BusinessID: businessID, Ids: sids})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.ID] = row.Name
+	}
+	return out, nil
+}
+
+func (r *pgRepo) ManagersCanRequest(ctx context.Context, businessID uuid.UUID) (bool, error) {
+	return r.q.ManagersCanRequestPayouts(ctx, businessID)
 }

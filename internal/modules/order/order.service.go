@@ -507,7 +507,7 @@ func (s *service) ArchiveOrders(ctx context.Context, businessID uuid.UUID, branc
 // ArchiveOrdersFiltered is ArchiveOrders plus the C-03 sales-history filters (payment state / cancelled,
 // amount range, tables, menu items). Unknown state values are a validation failure, not a silent no-op.
 func (s *service) ArchiveOrdersFiltered(ctx context.Context, businessID uuid.UUID, f ArchiveFilter, cursor string, limit int32) httpx.ServiceResult[ArchiveView] {
-	branchID, status, from, to := f.BranchID, f.Status, f.From, f.To
+	status := f.Status
 	if limit <= 0 {
 		limit = archivePageSize
 	}
@@ -518,29 +518,13 @@ func (s *service) ArchiveOrdersFiltered(ctx context.Context, businessID uuid.UUI
 	if v := strings.TrimSpace(status); v != "" {
 		st = &v
 	}
-	q := ArchiveQuery{BusinessID: businessID, BranchID: branchID, Status: st, From: from, To: to, Limit: limit + 1,
-		AmountMin: f.AmountMin, AmountMax: f.AmountMax}
-	for _, state := range f.States {
-		switch state {
-		case "paid", "unpaid", "partial", "refunded":
-			q.PaymentStates = append(q.PaymentStates, state)
-		case "cancelled":
-			q.WantVoided = true
-		default:
-			return failFields[ArchiveView](CodeValidation, map[string]string{"state": "unknown payment state"})
-		}
+	q, fail := buildArchiveQuery(businessID, f, st)
+	if fail != nil {
+		return *fail
 	}
-	for _, id := range f.TableIDs {
-		if _, err := uuid.Parse(id); err != nil {
-			return failFields[ArchiveView](CodeValidation, map[string]string{"table": "invalid id"})
-		}
-		q.TableIDs = append(q.TableIDs, id)
-	}
-	for _, id := range f.ItemIDs {
-		if _, err := uuid.Parse(id); err != nil {
-			return failFields[ArchiveView](CodeValidation, map[string]string{"item": "invalid id"})
-		}
-		q.ItemIDs = append(q.ItemIDs, id)
+	q.Limit = limit + 1
+	if f.Offset > 0 {
+		q.Offset = f.Offset
 	}
 	if c := strings.TrimSpace(cursor); c != "" {
 		at, id, err := decodeArchiveCursor(c)
@@ -562,10 +546,84 @@ func (s *service) ArchiveOrdersFiltered(ctx context.Context, businessID uuid.UUI
 		next = encodeArchiveCursor(last.PlacedAt, last.ID)
 	}
 	out := ArchiveView{Orders: make([]ArchiveOrderView, 0, len(rows)), NextCursor: next}
+	ids := make([]uuid.UUID, 0, len(rows))
 	for _, o := range rows {
-		out.Orders = append(out.Orders, toArchiveOrderView(o))
+		ids = append(ids, o.ID)
+	}
+	items, methods, err := s.repo.ArchiveEnrichment(ctx, businessID, ids)
+	if err != nil {
+		return persist[ArchiveView]("archive enrichment", err)
+	}
+	for _, o := range rows {
+		v := toArchiveOrderView(o)
+		v.Items, v.PaymentMethod = items[o.ID], methods[o.ID]
+		out.Orders = append(out.Orders, v)
+	}
+	if f.WithTotal {
+		n, err := s.repo.CountOrdersArchive(ctx, q)
+		if err != nil {
+			return persist[ArchiveView]("archive total", err)
+		}
+		out.Total = &n
 	}
 	return httpx.Ok(out, CodeOrderList)
+}
+
+// buildArchiveQuery validates the filter set into an ArchiveQuery (shared by the list, total and counts paths).
+func buildArchiveQuery(businessID uuid.UUID, f ArchiveFilter, st *string) (ArchiveQuery, *httpx.ServiceResult[ArchiveView]) {
+	q := ArchiveQuery{BusinessID: businessID, BranchID: f.BranchID, Status: st, From: f.From, To: f.To,
+		AmountMin: f.AmountMin, AmountMax: f.AmountMax}
+	if v := strings.TrimSpace(f.Search); v != "" {
+		q.Search = &v
+	}
+	bad := func(field, msg string) (ArchiveQuery, *httpx.ServiceResult[ArchiveView]) {
+		r := failFields[ArchiveView](CodeValidation, map[string]string{field: msg})
+		return q, &r
+	}
+	for _, state := range f.States {
+		switch state {
+		case "paid", "unpaid", "partial", "refunded":
+			q.PaymentStates = append(q.PaymentStates, state)
+		case "cancelled":
+			q.WantVoided = true
+		default:
+			return bad("state", "unknown payment state")
+		}
+	}
+	for _, id := range f.TableIDs {
+		if _, err := uuid.Parse(id); err != nil {
+			return bad("table", "invalid id")
+		}
+		q.TableIDs = append(q.TableIDs, id)
+	}
+	for _, id := range f.ItemIDs {
+		if _, err := uuid.Parse(id); err != nil {
+			return bad("item", "invalid id")
+		}
+		q.ItemIDs = append(q.ItemIDs, id)
+	}
+	return q, nil
+}
+
+// ArchiveCounts returns the tab totals (All · Paid · Refunded …) under the active filters, ignoring the
+// payment-state filter itself so the tabs stay meaningful whichever one is selected.
+func (s *service) ArchiveCounts(ctx context.Context, businessID uuid.UUID, f ArchiveFilter) httpx.ServiceResult[ArchiveCounts] {
+	f.States = nil
+	var st *string
+	if v := strings.TrimSpace(f.Status); v != "" {
+		st = &v
+	}
+	q, fail := buildArchiveQuery(businessID, f, st)
+	if fail != nil {
+		return failFields[ArchiveCounts](CodeValidation, map[string]string{"filter": "invalid"})
+	}
+	by, err := s.repo.CountOrdersArchiveByState(ctx, q)
+	if err != nil {
+		return persist[ArchiveCounts]("archive counts", err)
+	}
+	c := ArchiveCounts{Paid: by["paid"], Refunded: by["refunded"], Partial: by["partial"], Unpaid: by["unpaid"], Cancelled: by["cancelled"]}
+	c.All = c.Paid + c.Refunded + c.Partial + c.Unpaid + c.Cancelled
+	return httpx.Ok(c, CodeOrderList)
 }
 
 // encodeArchiveCursor / decodeArchiveCursor round-trip the keyset position as an opaque token. The

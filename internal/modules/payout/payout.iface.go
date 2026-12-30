@@ -36,6 +36,10 @@ type Repository interface {
 	Reject(ctx context.Context, businessID, id, approvedBy uuid.UUID, reason string) (db.Payout, bool, error)
 	Requeue(ctx context.Context, businessID, id uuid.UUID) (db.Payout, bool, error) // admin re-queue of a failed payout
 	ListPayouts(ctx context.Context, businessID uuid.UUID, limit int32) ([]db.Payout, error)
+	// UserNames resolves display names for the "Requested by" column.
+	UserNames(ctx context.Context, businessID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]string, error)
+	// ManagersCanRequest reads the business's "Managers can request payouts" preference (default on).
+	ManagersCanRequest(ctx context.Context, businessID uuid.UUID) (bool, error)
 
 	ListApproved(ctx context.Context, limit int32) ([]db.Payout, error)   // worker: ready to execute
 	ListProcessing(ctx context.Context, limit int32) ([]db.Payout, error) // worker: verify-before-retry
@@ -72,6 +76,10 @@ type Provider interface {
 type Balances interface {
 	Available(ctx context.Context, businessID uuid.UUID, cur money.Currency) (money.Money, error)
 	ListAutoPayouts(ctx context.Context, cur money.Currency) ([]wallet.AutoPayoutCandidate, error)
+	// MarkAutoPayoutRan stamps the Lagos day an automatic payout was created for (once-per-period guard).
+	MarkAutoPayoutRan(ctx context.Context, walletID uuid.UUID, period string) error
+	// AutoPayoutMin is the business's minimum payout in minor units (0 = none); applies to manual + automatic.
+	AutoPayoutMin(ctx context.Context, businessID uuid.UUID, cur money.Currency) (int64, error)
 }
 
 // Banks lists the supported NGN banks for the name-enquiry UI (GET /ref/banks).
@@ -115,4 +123,6 @@ type controllerService interface {
 	RejectPayout(ctx context.Context, businessID, id, approvedBy uuid.UUID, req RejectReq) httpx.ServiceResult[PayoutView]
 	ListPayouts(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]PayoutView]
 	GetPayout(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[PayoutView]
+	// RequestAsManager is a staff member's payout REQUEST (never auto-approved; an owner approves with their PIN).
+	RequestAsManager(ctx context.Context, businessID uuid.UUID, req RequestReq) httpx.ServiceResult[PayoutView]
 }

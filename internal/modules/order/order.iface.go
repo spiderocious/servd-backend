@@ -117,6 +117,10 @@ type Repository interface {
 	ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]db.OrderLine, error)
 	ListOrdersForBranch(ctx context.Context, businessID, branchID uuid.UUID, status *string, from, to *time.Time, limit int32) ([]db.Order, error)
 	ListOrdersArchive(ctx context.Context, q ArchiveQuery) ([]db.Order, error)
+	CountOrdersArchive(ctx context.Context, q ArchiveQuery) (int64, error)
+	CountOrdersArchiveByState(ctx context.Context, q ArchiveQuery) (map[string]int64, error)
+	// ArchiveEnrichment returns item quantity and settling payment method per order id for one archive page.
+	ArchiveEnrichment(ctx context.Context, businessID uuid.UUID, ids []uuid.UUID) (items map[uuid.UUID]int64, methods map[uuid.UUID]string, err error)
 	ListOrdersForSession(ctx context.Context, sessionID uuid.UUID) ([]db.Order, error)
 	SetOrderStatus(ctx context.Context, p db.SetOrderStatusParams) (db.Order, error)
 	BumpPrepTarget(ctx context.Context, businessID, orderID uuid.UUID, minutes int32) (db.Order, error)
@@ -195,6 +199,7 @@ type controllerService interface {
 	GetOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
 	ListOrders(ctx context.Context, businessID, branchID uuid.UUID, status string, from, to *time.Time) httpx.ServiceResult[[]OrderView]
 	ArchiveOrdersFiltered(ctx context.Context, businessID uuid.UUID, f ArchiveFilter, cursor string, limit int32) httpx.ServiceResult[ArchiveView]
+	ArchiveCounts(ctx context.Context, businessID uuid.UUID, f ArchiveFilter) httpx.ServiceResult[ArchiveCounts]
 	ArchiveOrders(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, status string, from, to *time.Time, cursor string, limit int32) httpx.ServiceResult[ArchiveView]
 	ServeOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]
 	VoidOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[OrderView]

@@ -34,9 +34,11 @@ type Deps struct {
 	// SessionID returns the caller's session id (binds a PIN reference to the session). Optional.
 	SessionID func(c *gin.Context) string
 	// PinStore issues/consumes PIN references + lockout (C-08 T0). Required for the PIN routes.
-	PinStore     *pinref.Store
-	Auth         gin.HandlerFunc
-	RequireOwner gin.HandlerFunc
+	PinStore *pinref.Store
+	Auth     gin.HandlerFunc
+	// RequireRequestPayouts gates the staff request route (permission request-payouts); nil ⇒ route not mounted.
+	RequireRequestPayouts gin.HandlerFunc
+	RequireOwner          gin.HandlerFunc
 	// RequireActive blocks a suspended business from the money-moving routes even with a still-valid
 	// access token minted before suspension (BUG-08). Optional — a nil gate is a no-op (tests).
 	RequireActive gin.HandlerFunc
@@ -50,6 +52,7 @@ type Module struct {
 	requireOwner  gin.HandlerFunc
 	requireActive gin.HandlerFunc
 	pinGuard      pinref.GuardDeps
+	requestPerm   gin.HandlerFunc
 }
 
 func New(d Deps) *Module {
@@ -70,6 +73,7 @@ func New(d Deps) *Module {
 		auth:          d.Auth,
 		requireOwner:  d.RequireOwner,
 		requireActive: d.RequireActive,
+		requestPerm:   d.RequireRequestPayouts,
 		pinGuard: pinref.GuardDeps{
 			Store:  d.PinStore,
 			HasPin: svc.HasPin,
@@ -98,6 +102,17 @@ func (m *Module) Init(ctx context.Context) error {
 func (m *Module) Register(r *gin.RouterGroup) {
 	// public bank list for the payout-account form.
 	r.GET("/ref/banks", m.controller.banks)
+
+	// staff payout REQUEST (a manager asks; the owner approves with their PIN). Mounted only when the
+	// permission gate is wired.
+	if m.requestPerm != nil {
+		staff := r.Group("/staff")
+		staff.Use(m.auth, m.requestPerm)
+		if m.requireActive != nil {
+			staff.Use(m.requireActive)
+		}
+		staff.POST("/payout-requests", m.controller.requestAsManager)
+	}
 
 	// owner billing/payouts namespace — auth + owner audience. Accounts + balance live under their
 	// own path prefixes so no static segment collides with the payouts :id wildcard (gin/httprouter
@@ -133,4 +148,9 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		// name-enquiry lives under its own prefix so 'resolve' doesn't collide with the :id wildcard.
 		owner.POST("/resolve-account", m.controller.resolve)
 	}
+}
+
+// HasPin reports whether the business has set a payout PIN (wallet auto-payout settings use it).
+func (m *Module) HasPin(ctx context.Context, businessID string) (bool, error) {
+	return m.svc.HasPin(ctx, businessID)
 }

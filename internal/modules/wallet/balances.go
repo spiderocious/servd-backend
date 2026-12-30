@@ -121,6 +121,7 @@ func (r *Reader) ImbalanceCount(ctx context.Context) (int64, error) {
 // AutoPayoutCandidate is a business whose available wallet has automatic payouts enabled, with its
 // current spendable balance + the parsed auto-payout policy. The worker's RunAutoPayouts consumes these.
 type AutoPayoutCandidate struct {
+	WalletID   uuid.UUID
 	BusinessID uuid.UUID
 	Currency   money.Currency
 	Spendable  money.Money
@@ -145,6 +146,7 @@ func (r *Reader) ListAutoPayouts(ctx context.Context, cur money.Currency) ([]Aut
 			continue
 		}
 		out = append(out, AutoPayoutCandidate{
+			WalletID:   row.WalletID,
 			BusinessID: uuid.UUID(row.BusinessID.Bytes),
 			Currency:   money.Currency(row.Currency),
 			Spendable:  money.New(-row.SignedBalance, money.Currency(row.Currency)), // credit-grown → negate
@@ -158,4 +160,30 @@ func (r *Reader) ListAutoPayouts(ctx context.Context, cur money.Currency) ([]Aut
 // over-refund guard). Reads committed refund journals' debit lines on the business pending/available.
 func (r *Reader) SumRefundedForPayment(ctx context.Context, tx pgx.Tx, paymentID uuid.UUID) (int64, error) {
 	return db.New(tx).SumRefundedMinorForWalletPayment(ctx, pgtype.UUID{Bytes: paymentID, Valid: true})
+}
+
+// MarkAutoPayoutRan stamps the period (Lagos day) an automatic payout was created for, so the worker
+// creates at most one per period.
+func (r *Reader) MarkAutoPayoutRan(ctx context.Context, walletID uuid.UUID, period string) error {
+	return db.New(r.pool).SetWalletAutoPayoutLastPeriod(ctx, db.SetWalletAutoPayoutLastPeriodParams{
+		WalletID: walletID, Period: period,
+	})
+}
+
+// AutoPayoutMin is the business's configured minimum payout (minor units); 0 when none is set.
+// It applies to manual and automatic payouts alike.
+func (r *Reader) AutoPayoutMin(ctx context.Context, businessID uuid.UUID, cur money.Currency) (int64, error) {
+	w, err := db.New(r.pool).GetBusinessWallet(ctx, db.GetBusinessWalletParams{
+		OwnerType: OwnerBusiness, OwnerID: ownerIDArg(Business(businessID)), Kind: KindAvailable, Currency: string(cur),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if pol := SchemeAutoPayout(w.Scheme); pol != nil {
+		return pol.MinAmountMinor, nil
+	}
+	return 0, nil
 }

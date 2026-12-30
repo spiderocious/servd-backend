@@ -399,6 +399,8 @@ type Payout struct {
 	ApprovedBy      pgtype.UUID
 	ApprovedAt      *time.Time
 	FailureReason   *string
+	Reference       string
+	Note            *string
 }
 
 type PayoutAccount struct {
@@ -544,21 +546,47 @@ type Subscription struct {
 	Purpose           string
 	CardCustomerRef   *string
 	RemainderMinor    int64
+	PendingChargeRef  *string
+}
+
+type SupportMessage struct {
+	ID          uuid.UUID
+	TicketID    uuid.UUID
+	AuthorKind  string
+	AuthorID    pgtype.UUID
+	AuthorName  string
+	Body        string
+	Attachments string
+	CreatedAt   time.Time
+}
+
+type SupportNote struct {
+	ID        uuid.UUID
+	TicketID  uuid.UUID
+	AdminID   pgtype.UUID
+	AdminName string
+	Body      string
+	CreatedAt time.Time
 }
 
 type SupportRequest struct {
-	ID          uuid.UUID
-	Ref         string
-	Name        string
-	Contact     string
-	Topic       string
-	Message     string
-	Context     string
-	Attachments string
-	SourceApp   string
-	BusinessID  pgtype.UUID
-	Status      string
-	CreatedAt   time.Time
+	ID             uuid.UUID
+	Ref            string
+	Name           string
+	Contact        string
+	Topic          string
+	Message        string
+	Context        string
+	Attachments    string
+	SourceApp      string
+	BusinessID     pgtype.UUID
+	Status         string
+	CreatedAt      time.Time
+	UserID         pgtype.UUID
+	AssigneeID     pgtype.UUID
+	LastMessageAt  time.Time
+	UserLastReadAt time.Time
+	ResolvedAt     *time.Time
 }
 
 type Table struct {

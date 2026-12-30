@@ -31,6 +31,11 @@ type Querier interface {
 	// Ops dashboard headline counts (RFC §7e). One round-trip.
 	AdminPlatformCounts(ctx context.Context) (AdminPlatformCountsRow, error)
 	ApprovePayout(ctx context.Context, arg ApprovePayoutParams) (Payout, error)
+	// Items per order for one archive page (sum of quantities).
+	ArchiveLineCounts(ctx context.Context, orderIds []string) ([]ArchiveLineCountsRow, error)
+	// The settling payment's method per order for one archive page (latest successful/refunded/partial payment).
+	ArchivePaymentMethods(ctx context.Context, arg ArchivePaymentMethodsParams) ([]ArchivePaymentMethodsRow, error)
+	AreaInBusiness(ctx context.Context, arg AreaInBusinessParams) (bool, error)
 	AssignTableMenuGroup(ctx context.Context, arg AssignTableMenuGroupParams) error
 	// GAP 11: break_minutes carries the planned break length (nullable = open-ended) so the client can
 	// render a real countdown, not just "on break since …".
@@ -68,13 +73,22 @@ type Querier interface {
 	CountBusinessScansSince(ctx context.Context, arg CountBusinessScansSinceParams) (int64, error)
 	CountCustomRoles(ctx context.Context, businessID uuid.UUID) (int64, error)
 	CountMenuGroups(ctx context.Context, businessID uuid.UUID) (int64, error)
+	// Total rows matching the SAME filters as ListOrdersArchive (no cursor/limit) — numbered paging
+	// ("Showing 8 of 412").
+	CountOrdersArchive(ctx context.Context, arg CountOrdersArchiveParams) (int64, error)
+	// Tab totals: counts per payment state (+ voided as 'cancelled') under every filter EXCEPT the payment-state
+	// one, so "All · Paid · Refunded" stay meaningful while another tab is selected.
+	CountOrdersArchiveByState(ctx context.Context, arg CountOrdersArchiveByStateParams) ([]CountOrdersArchiveByStateRow, error)
 	// A-04: how many people are on shift (on|break) at the branch who have NOT passed this call. 0 means
 	// everyone available has declined it — the call is unattended and the manager must be alerted.
 	CountShiftStaffNotPassed(ctx context.Context, arg CountShiftStaffNotPassedParams) (int32, error)
 	// Non-owner users only — the owner always exists, so "has staff" means at least one invited member.
 	CountStaff(ctx context.Context, businessID uuid.UUID) (int64, error)
+	CountSupportTicketsByStatus(ctx context.Context) ([]CountSupportTicketsByStatusRow, error)
 	CountTableScansSince(ctx context.Context, arg CountTableScansSinceParams) (int64, error)
 	CountTables(ctx context.Context, businessID uuid.UUID) (int64, error)
+	CountTablesPage(ctx context.Context, arg CountTablesPageParams) (int64, error)
+	CountUserUnreadSupportTickets(ctx context.Context, userID pgtype.UUID) (int64, error)
 	// Used by the bootstrap upsert at boot and by super_admin inviting another operator.
 	CreateAdminUser(ctx context.Context, arg CreateAdminUserParams) (AdminUser, error)
 	CreateArea(ctx context.Context, arg CreateAreaParams) (Area, error)
@@ -119,7 +133,9 @@ type Querier interface {
 	CreateStation(ctx context.Context, arg CreateStationParams) (Station, error)
 	// ===== subscriptions =====
 	CreateSubscription(ctx context.Context, arg CreateSubscriptionParams) (Subscription, error)
-	// C-07 contact-support requests.
+	CreateSupportMessage(ctx context.Context, arg CreateSupportMessageParams) (SupportMessage, error)
+	CreateSupportNote(ctx context.Context, arg CreateSupportNoteParams) (SupportNote, error)
+	// C-07 contact-support requests + tickets.
 	CreateSupportRequest(ctx context.Context, arg CreateSupportRequestParams) (SupportRequest, error)
 	CreateTable(ctx context.Context, arg CreateTableParams) (Table, error)
 	CreateTableToken(ctx context.Context, arg CreateTableTokenParams) (TableToken, error)
@@ -242,6 +258,11 @@ type Querier interface {
 	GetSide(ctx context.Context, id uuid.UUID) (Side, error)
 	GetStation(ctx context.Context, arg GetStationParams) (Station, error)
 	GetSubscription(ctx context.Context, id uuid.UUID) (Subscription, error)
+	// Resolve a subscription by the provider customer id we stored at card-setup (sprint 016). The real
+	// Bachs payment_method.saved event carries only the customer_id (no reference/metadata), so this is how
+	// the handler finds which subscription to activate. Prefers a pending_setup row (the one awaiting its
+	// card); if none, returns the most recent match so a re-save still resolves.
+	GetSubscriptionByCustomerRef(ctx context.Context, cardCustomerRef *string) (Subscription, error)
 	// Resolve a pending subscription from the reference we minted at Start (echoed on the provider's
 	// card-setup webhook). Used by the payment_method.saved handler to find which subscription to activate.
 	GetSubscriptionByReference(ctx context.Context, id uuid.UUID) (Subscription, error)
@@ -249,6 +270,7 @@ type Querier interface {
 	// SaaS subscription"; multi-purpose callers use GetSubscriptionForBusinessPurpose.
 	GetSubscriptionForBusiness(ctx context.Context, businessID uuid.UUID) (Subscription, error)
 	GetSubscriptionForBusinessPurpose(ctx context.Context, arg GetSubscriptionForBusinessPurposeParams) (Subscription, error)
+	GetSupportTicket(ctx context.Context, id uuid.UUID) (SupportRequest, error)
 	GetTable(ctx context.Context, arg GetTableParams) (Table, error)
 	GetTableSession(ctx context.Context, arg GetTableSessionParams) (TableSession, error)
 	GetTaxRule(ctx context.Context, arg GetTaxRuleParams) (TaxRule, error)
@@ -256,6 +278,7 @@ type Querier interface {
 	GetTicketByOrder(ctx context.Context, orderID uuid.UUID) (Ticket, error)
 	GetUser(ctx context.Context, arg GetUserParams) (User, error)
 	GetUserByEmail(ctx context.Context, arg GetUserByEmailParams) (User, error)
+	GetUserSupportTicket(ctx context.Context, arg GetUserSupportTicketParams) (SupportRequest, error)
 	GetVariation(ctx context.Context, id uuid.UUID) (Variation, error)
 	GetWalletByAccountNo(ctx context.Context, servdAccountNo string) (Wallet, error)
 	GetWalletByID(ctx context.Context, id uuid.UUID) (Wallet, error)
@@ -381,6 +404,12 @@ type Querier interface {
 	ListSides(ctx context.Context, sideSetID uuid.UUID) ([]Side, error)
 	ListSidesForGroup(ctx context.Context, menuGroupID uuid.UUID) ([]Side, error)
 	ListStationsForBranch(ctx context.Context, arg ListStationsForBranchParams) ([]Station, error)
+	ListSupportMessages(ctx context.Context, ticketID uuid.UUID) ([]SupportMessage, error)
+	ListSupportNotes(ctx context.Context, ticketID uuid.UUID) ([]SupportNote, error)
+	// The team inbox: every ticket, filterable by status / assignee / free-text (ref, name, contact, message).
+	ListSupportTicketsAdmin(ctx context.Context, arg ListSupportTicketsAdminParams) ([]ListSupportTicketsAdminRow, error)
+	// The ids behind "Select all N tables": the same filters as the page, re-evaluated at execution time.
+	ListTableIDsMatching(ctx context.Context, arg ListTableIDsMatchingParams) ([]uuid.UUID, error)
 	// The menu-group ids a table currently shows (FLAG-13), so the owner's "change menu groups" editor
 	// can pre-fill the current selection. Ordered by the group's own z_order for a stable UI.
 	ListTableMenuGroups(ctx context.Context, tableID uuid.UUID) ([]uuid.UUID, error)
@@ -394,6 +423,9 @@ type Querier interface {
 	// #30): NULL status ⇒ any status, NULL area_id ⇒ any area, so the unfiltered list and a
 	// status/area-filtered list both run through this one query.
 	ListTablesForBusiness(ctx context.Context, arg ListTablesForBusinessParams) ([]Table, error)
+	// C-02 server-side paging: the same status/area filters as the full list plus a search over the table label
+	// or its area name. Tenant-scoped on business_id.
+	ListTablesPage(ctx context.Context, arg ListTablesPageParams) ([]Table, error)
 	// Tax rule queries (RFC §3f.vi). Active rules are read at order time and frozen onto the order.
 	ListTaxRules(ctx context.Context, businessID uuid.UUID) ([]TaxRule, error)
 	ListTicketLineStates(ctx context.Context, ticketID uuid.UUID) ([]TicketLineState, error)
@@ -404,6 +436,9 @@ type Querier interface {
 	// #11: branch ids for a set of staffers in one round-trip (the roster). Returns (user_id, branch_id)
 	// pairs the caller groups by user.
 	ListUserBranchesForUsers(ctx context.Context, userIds []string) ([]UserBranch, error)
+	// The signed-in user's OWN tickets (never another user's), newest activity first, each with its latest message
+	// and whether the team has written since the user last read it.
+	ListUserSupportTickets(ctx context.Context, userID pgtype.UUID) ([]ListUserSupportTicketsRow, error)
 	ListUsers(ctx context.Context, businessID uuid.UUID) ([]User, error)
 	// ===== variation sets + variations =====
 	ListVariationSets(ctx context.Context, menuGroupID uuid.UUID) ([]VariationSet, error)
@@ -424,6 +459,8 @@ type Querier interface {
 	// serialise (the overdraw guard). Mirrors the old LockBusinessLedger; keyed on the wallet not the
 	// business, so holds on different wallets of one business don't contend needlessly.
 	LockWallet(ctx context.Context, walletID string) error
+	// The business's "Managers can request payouts" preference (default ON when never saved).
+	ManagersCanRequestPayouts(ctx context.Context, businessID uuid.UUID) (bool, error)
 	MarkExportJobFailed(ctx context.Context, arg MarkExportJobFailedParams) error
 	MarkExportJobProcessing(ctx context.Context, id uuid.UUID) error
 	// Guarded: a job cancelled mid-render must not be flipped back to ready.
@@ -441,6 +478,8 @@ type Querier interface {
 	MarkPayoutProcessing(ctx context.Context, arg MarkPayoutProcessingParams) (Payout, error)
 	// Called on a failed renewal charge: increment dunning counter, flip to past_due.
 	MarkSubscriptionPastDue(ctx context.Context, id uuid.UUID) (Subscription, error)
+	MarkSupportTicketRead(ctx context.Context, arg MarkSupportTicketReadParams) error
+	MenuGroupLinksForTables(ctx context.Context, tableIds []string) ([]MenuGroupLinksForTablesRow, error)
 	MoveSessionOrders(ctx context.Context, arg MoveSessionOrdersParams) error
 	// The user's next upcoming scheduled shift (for the "next shift" hint on the Me screen).
 	NextScheduledShiftForUser(ctx context.Context, userID uuid.UUID) (Shift, error)
@@ -555,6 +594,7 @@ type Querier interface {
 	RevokeSession(ctx context.Context, arg RevokeSessionParams) error
 	RotateSession(ctx context.Context, arg RotateSessionParams) (Session, error)
 	SaveIdempotency(ctx context.Context, arg SaveIdempotencyParams) (IdempotencyKey, error)
+	ScansTodayForTables(ctx context.Context, arg ScansTodayForTablesParams) ([]ScansTodayForTablesRow, error)
 	// Shift queries (RFC §3e.ii). Schedule-ahead CRUD (owner) + live on/break/resume/end (waiter). The
 	// one-live-shift-per-user invariant is a partial unique index; the service maps its violation to a
 	// clean conflict code.
@@ -589,6 +629,9 @@ type Querier interface {
 	// Stores the reusable card identifiers. card_customer_ref is the provider customer id (Bachs cust_...),
 	// NULL for one-slot providers. Sprint 016.
 	SetSubscriptionCardAuth(ctx context.Context, arg SetSubscriptionCardAuthParams) (Subscription, error)
+	// Park (or clear, with NULL) the in-flight renewal charge id (sprint 016 hardening). Set when a charge
+	// is still settling after the in-call poll; cleared when it reaches a terminal state.
+	SetSubscriptionPendingCharge(ctx context.Context, arg SetSubscriptionPendingChargeParams) error
 	// Switching plan/cycle also clears any scheduled cancellation (FLAG-18): picking a new plan is an
 	// unambiguous "I'm keeping this subscription" signal, and there is no separate uncancel endpoint, so
 	// without this a plan change on a cancel-scheduled subscription would silently leave it still set to
@@ -598,12 +641,16 @@ type Querier interface {
 	// Zero (or set) the remainder after it's collected at the first cycle boundary (sprint 016).
 	SetSubscriptionRemainder(ctx context.Context, arg SetSubscriptionRemainderParams) (Subscription, error)
 	SetSubscriptionStatus(ctx context.Context, arg SetSubscriptionStatusParams) (Subscription, error)
+	SetSupportTicketAssignee(ctx context.Context, arg SetSupportTicketAssigneeParams) (SupportRequest, error)
+	SetSupportTicketStatus(ctx context.Context, arg SetSupportTicketStatusParams) (SupportRequest, error)
 	SetTableStatus(ctx context.Context, arg SetTableStatusParams) error
 	SetTaxRuleActive(ctx context.Context, arg SetTaxRuleActiveParams) error
 	SetTicketLineDone(ctx context.Context, arg SetTicketLineDoneParams) error
 	// Route a ticket to a station (GAP 7). The FK (ON DELETE SET NULL) guarantees a real station or NULL.
 	SetTicketStation(ctx context.Context, arg SetTicketStationParams) error
 	SetTicketStatus(ctx context.Context, arg SetTicketStatusParams) (Ticket, error)
+	// Once-per-period guard for automatic payouts: stamps the Lagos day a payout was created for.
+	SetWalletAutoPayoutLastPeriod(ctx context.Context, arg SetWalletAutoPayoutLastPeriodParams) error
 	// Replace a wallet's scheme jsonb (e.g. the owner turning on auto-payout). Whole-document set.
 	SetWalletScheme(ctx context.Context, arg SetWalletSchemeParams) (Wallet, error)
 	// Freeze / unfreeze a wallet (admin). Does not touch history.
@@ -626,6 +673,8 @@ type Querier interface {
 	// across that payment's refund journals. Used by the refund path to reject a cumulative over-refund.
 	// (Refund debits whichever of pending/available currently holds the net; both are the restaurant's.)
 	SumRefundedMinorForWalletPayment(ctx context.Context, paymentID pgtype.UUID) (int64, error)
+	// The signed-in sender's name + email (for prefill, the confirmation email and reply emails).
+	SupportUserContact(ctx context.Context, id uuid.UUID) (SupportUserContactRow, error)
 	// Admin console suspend (RFC §7d.i). Records who/why/when; businesses.status stays source of truth.
 	SuspendBusiness(ctx context.Context, arg SuspendBusinessParams) error
 	// ===== custom slug (the readable short-link code) =====
@@ -638,6 +687,8 @@ type Querier interface {
 	// #8: stamp a user's last activity (set on every token mint — login/refresh). The Staff screen's
 	// "Last active" column reads this; a never-signed-in invited staffer keeps NULL.
 	TouchLastSeen(ctx context.Context, id uuid.UUID) error
+	// A new message moved the ticket: bump last_message_at and (optionally) its status.
+	TouchSupportTicket(ctx context.Context, arg TouchSupportTicketParams) (SupportRequest, error)
 	UnlockPin(ctx context.Context, userID uuid.UUID) error
 	// #12: set/clear the billing contact email on a business's subscription. Blank clears it (NULL ⇒
 	// falls back to the owner's account email when invoices are sent).
@@ -677,6 +728,8 @@ type Querier interface {
 	UpsertConfigEntry(ctx context.Context, arg UpsertConfigEntryParams) (ConfigEntry, error)
 	UpsertCredentials(ctx context.Context, arg UpsertCredentialsParams) (Credential, error)
 	UpsertPayoutPin(ctx context.Context, arg UpsertPayoutPinParams) (PayoutPin, error)
+	// Display names for the "Requested by" column (one read per list page).
+	UserNamesByIDs(ctx context.Context, arg UserNamesByIDsParams) ([]UserNamesByIDsRow, error)
 	// ===== balances (SUM-over-lines) =====
 	// Signed balance of ONE wallet: debit adds, credit subtracts. NULL (no lines) → 0. The caller
 	// interprets the sign per wallet kind (a credit-grown 'available' comes back <=0; negate to present).

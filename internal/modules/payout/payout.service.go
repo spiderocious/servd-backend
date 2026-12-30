@@ -39,6 +39,8 @@ type service struct {
 	cooldown time.Duration
 	// pins issues/consumes PIN references + tracks lockouts (C-08 T0). nil ⇒ VerifyPin unavailable.
 	pins *pinref.Store
+	// now is the clock (tests inject one); the schedule is evaluated in Lagos time.
+	now func() time.Time
 }
 
 // WithPinStore wires the PIN reference store.
@@ -158,11 +160,29 @@ func (s *service) Request(ctx context.Context, businessID uuid.UUID, req Request
 	if req.AmountMinor > avail.Amount() {
 		return fail[PayoutView](CodeInsufficientFunds)
 	}
+	if minAmt, merr := s.balances.AutoPayoutMin(ctx, businessID, money.NGN); merr != nil {
+		return persist[PayoutView]("read minimum", merr)
+	} else if req.AmountMinor < minAmt {
+		return fail[PayoutView](CodeBelowMinimum)
+	}
 
 	key := "po:" + uuid.NewString()
+	note := strings.TrimSpace(req.Note)
+	if len([]rune(note)) > 140 {
+		return failFields[PayoutView](CodeValidation, map[string]string{"note": "keep it under 140 characters"})
+	}
+	var notePtr *string
+	if note != "" {
+		notePtr = &note
+	}
+	var by pgtype.UUID
+	if req.RequestedBy != nil && *req.RequestedBy != uuid.Nil {
+		by = pgtype.UUID{Bytes: *req.RequestedBy, Valid: true}
+	}
 	created, err := s.repo.CreatePayout(ctx, db.CreatePayoutParams{
 		BusinessID: businessID, PayoutAccountID: optUUID(&acctID), AmountMinor: req.AmountMinor,
 		Currency: string(money.NGN), Status: StatusRequested, IdempotencyKey: key,
+		RequestedBy: by, Note: notePtr,
 	})
 	if err != nil {
 		return persist[PayoutView]("create payout", err)
@@ -232,7 +252,50 @@ func (s *service) ListPayouts(ctx context.Context, businessID uuid.UUID) httpx.S
 	for _, p := range rows {
 		out = append(out, toPayoutView(p))
 	}
+	s.nameRequesters(ctx, businessID, out)
 	return httpx.Ok(out, CodePayoutList)
+}
+
+// nameRequesters fills "Requested by" display names in place with ONE users read (best-effort: a lookup
+// failure leaves the id without a name, never fails the list).
+func (s *service) nameRequesters(ctx context.Context, businessID uuid.UUID, views []PayoutView) {
+	seen := map[uuid.UUID]bool{}
+	var ids []uuid.UUID
+	for _, v := range views {
+		if v.RequestedBy == nil {
+			continue
+		}
+		if id, err := uuid.Parse(v.RequestedBy.ID); err == nil && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	names, err := s.repo.UserNames(ctx, businessID, ids)
+	if err != nil {
+		return
+	}
+	for i := range views {
+		if views[i].RequestedBy == nil {
+			continue
+		}
+		if id, err := uuid.Parse(views[i].RequestedBy.ID); err == nil {
+			views[i].RequestedBy.Name = names[id]
+		}
+	}
+}
+
+// RequestAsManager lets a staff member with the request-payouts permission ASK for a payout. Allowed only
+// while the owner's "Managers can request payouts" preference is on. The payout lands in "Awaiting approval";
+// money moves only after an owner approves it with their PIN.
+func (s *service) RequestAsManager(ctx context.Context, businessID uuid.UUID, req RequestReq) httpx.ServiceResult[PayoutView] {
+	on, err := s.repo.ManagersCanRequest(ctx, businessID)
+	if err != nil {
+		return persist[PayoutView]("read manager-request setting", err)
+	}
+	if !on {
+		return fail[PayoutView](CodeManagersCannotRequest)
+	}
+	return s.Request(ctx, businessID, req)
 }
 
 func (s *service) GetPayout(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[PayoutView] {
@@ -243,7 +306,9 @@ func (s *service) GetPayout(ctx context.Context, businessID, id uuid.UUID) httpx
 	if !found {
 		return fail[PayoutView](CodePayoutNotFound)
 	}
-	return httpx.Ok(toPayoutView(p), CodePayoutDetail)
+	one := []PayoutView{toPayoutView(p)}
+	s.nameRequesters(ctx, businessID, one)
+	return httpx.Ok(one[0], CodePayoutDetail)
 }
 
 // ============================ admin: re-queue ============================
@@ -488,17 +553,26 @@ func (s *service) RunAutoPayouts(ctx context.Context, batch int32) (int, error) 
 	if err != nil {
 		return 0, err
 	}
+	clock := s.now
+	if clock == nil {
+		clock = time.Now
+	}
 	n := 0
 	for i, c := range cands {
 		if int32(i) >= batch {
 			break
+		}
+		// Schedule: only on the chosen day(s), once the chosen Lagos time has passed, once per period.
+		due, period := wallet.AutoPayoutDue(c.Policy, clock())
+		if !due {
+			continue
 		}
 		minAmt := c.Policy.MinAmountMinor
 		if minAmt < 1 {
 			minAmt = 1
 		}
 		if c.Spendable.Amount() < minAmt {
-			continue // not enough cleared to pay out yet
+			continue // not enough cleared to pay out yet — retried on the next tick the same day
 		}
 		acctID, perr := uuid.Parse(strings.TrimSpace(c.Policy.AccountID))
 		if perr != nil {
@@ -517,14 +591,22 @@ func (s *service) RunAutoPayouts(ctx context.Context, batch int32) (int, error) 
 		if perr != nil {
 			continue
 		}
-		// Auto-approve it (the business enabled automatic payouts, so the system approves on its behalf;
-		// approvedBy is the business's own id as the system actor). The worker's RunApproved then executes.
-		ap := s.ApprovePayout(ctx, c.BusinessID, pid, c.BusinessID)
+		// The payout exists: stamp the period NOW, so a failed approval can never make the next tick create a second
+		// payout for the same period (the owner can still approve the one that exists).
+		if merr := s.balances.MarkAutoPayoutRan(ctx, c.WalletID, period); merr != nil {
+			logging.FromContext(ctx, s.log).Error("auto-payout: could not stamp period",
+				"business", c.BusinessID.String(), "period", period, "err", merr.Error())
+		}
+		// Auto-approve it: the business opted in via the scheme, so the system approves on its behalf. The approver is
+		// the SYSTEM (nil → approved_by NULL; the column references users, and a business id is not a user).
+		ap := s.ApprovePayout(ctx, c.BusinessID, pid, uuid.Nil)
 		if !ap.IsOk() {
 			logging.FromContext(ctx, s.log).Warn("auto-payout: approve failed",
 				"business", c.BusinessID.String(), "payout", pid.String(), "code", ap.Failure().Code.Identity)
 			continue
 		}
+		logging.FromContext(ctx, s.log).Info("auto-payout created",
+			"business", c.BusinessID.String(), "payout", pid.String(), "period", period, "amountMinor", c.Spendable.Amount())
 		n++
 	}
 	return n, nil

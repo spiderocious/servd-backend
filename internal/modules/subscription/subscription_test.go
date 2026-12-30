@@ -103,9 +103,31 @@ func (f *fakeRepo) SetRemainder(ctx context.Context, id uuid.UUID, remainderMino
 	}
 	return db.Subscription{}, nil
 }
+func (f *fakeRepo) SetPendingCharge(ctx context.Context, id uuid.UUID, chargeRef string) error {
+	for bid, s := range f.subs {
+		if s.ID == id {
+			if chargeRef == "" {
+				s.PendingChargeRef = nil
+			} else {
+				s.PendingChargeRef = &chargeRef
+			}
+			f.subs[bid] = s
+			return nil
+		}
+	}
+	return nil
+}
 func (f *fakeRepo) GetSubscription(ctx context.Context, id uuid.UUID) (db.Subscription, bool, error) {
 	for _, s := range f.subs {
 		if s.ID == id {
+			return s, true, nil
+		}
+	}
+	return db.Subscription{}, false, nil
+}
+func (f *fakeRepo) GetByCustomerRef(ctx context.Context, customerRef string) (db.Subscription, bool, error) {
+	for _, s := range f.subs {
+		if s.CardCustomerRef != nil && *s.CardCustomerRef == customerRef {
 			return s, true, nil
 		}
 	}
@@ -170,7 +192,14 @@ func (f *fakeRepo) UpdateBillingEmail(ctx context.Context, businessID uuid.UUID,
 	return s, true, nil
 }
 func (f *fakeRepo) ListDue(ctx context.Context, now time.Time, limit int32) ([]db.Subscription, error) {
-	return nil, nil
+	// Return every seeded sub that is active/past_due with a due period — enough for renewal unit tests.
+	var out []db.Subscription
+	for _, s := range f.subs {
+		if (s.Status == StatusActive || s.Status == StatusPastDue) && s.CurrentPeriodEnd != nil && !s.CurrentPeriodEnd.After(now) {
+			out = append(out, s)
+		}
+	}
+	return out, nil
 }
 func (f *fakeRepo) ListInvoices(ctx context.Context, businessID uuid.UUID, limit int32) ([]db.Invoice, error) {
 	return f.invoices, nil
@@ -191,7 +220,8 @@ func (t *fakeTx) Tx() pgx.Tx { return nil }
 func (t *fakeTx) Activate(ctx context.Context, id uuid.UUID, authRef, customerRef string, remainderMinor int64, pe time.Time) (db.Subscription, bool, error) {
 	return db.Subscription{}, true, nil
 }
-func (t *fakeTx) ZeroRemainder(ctx context.Context, id uuid.UUID) error { return nil }
+func (t *fakeTx) ZeroRemainder(ctx context.Context, id uuid.UUID) error      { return nil }
+func (t *fakeTx) ClearPendingCharge(ctx context.Context, id uuid.UUID) error { return nil }
 func (t *fakeTx) Renew(ctx context.Context, id uuid.UUID, pe time.Time) (db.Subscription, error) {
 	return db.Subscription{}, nil
 }

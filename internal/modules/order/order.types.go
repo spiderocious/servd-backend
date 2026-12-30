@@ -149,7 +149,11 @@ type ArchiveQuery struct {
 	TableIDs, ItemIDs    []string
 	CursorPlacedAt       *time.Time
 	CursorID             *uuid.UUID
-	Limit                int32
+	// Search matches the order ref or the table label (case-insensitive).
+	Search *string
+	// Offset is numbered paging (page-1)*size; used alongside Limit. Zero = first page.
+	Offset int32
+	Limit  int32
 }
 
 // ArchiveOrderView is a light order row for the owner sales history (FLAG-17) — header + money only,
@@ -163,6 +167,10 @@ type ArchiveFilter struct {
 	States               []string // paid | unpaid | partial | refunded | cancelled
 	AmountMin, AmountMax *int64   // minor units, on the order total
 	TableIDs, ItemIDs    []string // uuid strings
+	Search               string   // order ref or table label
+	// Offset (numbered paging, rows to skip). When >0 or WithTotal, the response carries `total`.
+	Offset    int32
+	WithTotal bool
 }
 
 type ArchiveOrderView struct {
@@ -175,6 +183,13 @@ type ArchiveOrderView struct {
 	Total        money.Money `json:"total"`
 	PlacedAt     string      `json:"placedAt"`
 	GuestName    *string     `json:"guestName"`
+	// C-03 columns: items = total quantity on the order; payment = the settling method (card|transfer|ussd|cash,
+	// empty when unpaid); gross = menu subtotal; vat = tax total. Card last-4 is NOT stored by any provider yet,
+	// so the UI falls back to the method name.
+	Items         int64       `json:"items"`
+	PaymentMethod string      `json:"paymentMethod"`
+	Gross         money.Money `json:"gross"`
+	Vat           money.Money `json:"vat"`
 }
 
 // ArchiveView is one page of the owner sales archive. NextCursor is an opaque token to pass back as
@@ -182,6 +197,18 @@ type ArchiveOrderView struct {
 type ArchiveView struct {
 	Orders     []ArchiveOrderView `json:"orders"`
 	NextCursor string             `json:"nextCursor"`
+	// Total = every row matching the filters (numbered paging); present only when requested via ?page=.
+	Total *int64 `json:"total,omitempty"`
+}
+
+// ArchiveCounts are the sales-history tab totals under the active filters (except the state filter itself).
+type ArchiveCounts struct {
+	All       int64 `json:"all"`
+	Paid      int64 `json:"paid"`
+	Refunded  int64 `json:"refunded"`
+	Partial   int64 `json:"partial"`
+	Unpaid    int64 `json:"unpaid"`
+	Cancelled int64 `json:"cancelled"`
 }
 
 // OrderLineView is a snapshotted order line (labels + prices frozen at order time).
@@ -344,6 +371,8 @@ func toArchiveOrderView(o db.Order) ArchiveOrderView {
 		Status: o.Status, PaymentState: o.PaymentState,
 		Total:    money.New(o.TotalMinor, money.Currency(o.Currency)),
 		PlacedAt: iso(o.PlacedAt), GuestName: o.GuestName,
+		Gross: money.New(o.SubtotalMinor, money.Currency(o.Currency)),
+		Vat:   money.New(o.TaxTotalMinor, money.Currency(o.Currency)),
 	}
 	if o.TableID.Valid {
 		s := uuid.UUID(o.TableID.Bytes).String()

@@ -17,7 +17,7 @@ const approvePayout = `-- name: ApprovePayout :one
 UPDATE payouts
 SET status = 'approved', approved_by = $1, approved_at = now()
 WHERE id = $2 AND business_id = $3 AND status = 'requested'
-RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason
+RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason, reference, note
 `
 
 type ApprovePayoutParams struct {
@@ -45,6 +45,8 @@ func (q *Queries) ApprovePayout(ctx context.Context, arg ApprovePayoutParams) (P
 		&i.ApprovedBy,
 		&i.ApprovedAt,
 		&i.FailureReason,
+		&i.Reference,
+		&i.Note,
 	)
 	return i, err
 }
@@ -61,10 +63,10 @@ func (q *Queries) ClearDefaultPayoutAccounts(ctx context.Context, businessID uui
 const createPayout = `-- name: CreatePayout :one
 
 INSERT INTO payouts (business_id, payout_account_id, amount_minor, currency, status,
-                     idempotency_key, requested_by)
+                     idempotency_key, requested_by, note)
 VALUES ($1, $2, $3,
-        $4, $5, $6, $7)
-RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason
+        $4, $5, $6, $7, $8)
+RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason, reference, note
 `
 
 type CreatePayoutParams struct {
@@ -75,6 +77,7 @@ type CreatePayoutParams struct {
 	Status          string
 	IdempotencyKey  string
 	RequestedBy     pgtype.UUID
+	Note            *string
 }
 
 // ===== payouts =====
@@ -87,6 +90,7 @@ func (q *Queries) CreatePayout(ctx context.Context, arg CreatePayoutParams) (Pay
 		arg.Status,
 		arg.IdempotencyKey,
 		arg.RequestedBy,
+		arg.Note,
 	)
 	var i Payout
 	err := row.Scan(
@@ -105,6 +109,8 @@ func (q *Queries) CreatePayout(ctx context.Context, arg CreatePayoutParams) (Pay
 		&i.ApprovedBy,
 		&i.ApprovedAt,
 		&i.FailureReason,
+		&i.Reference,
+		&i.Note,
 	)
 	return i, err
 }
@@ -165,7 +171,7 @@ const failApprovedPayout = `-- name: FailApprovedPayout :one
 UPDATE payouts
 SET status = 'failed', failure_reason = $1
 WHERE id = $2 AND status = 'approved'
-RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason
+RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason, reference, note
 `
 
 type FailApprovedPayoutParams struct {
@@ -197,6 +203,8 @@ func (q *Queries) FailApprovedPayout(ctx context.Context, arg FailApprovedPayout
 		&i.ApprovedBy,
 		&i.ApprovedAt,
 		&i.FailureReason,
+		&i.Reference,
+		&i.Note,
 	)
 	return i, err
 }
@@ -225,7 +233,7 @@ func (q *Queries) GetDefaultPayoutAccount(ctx context.Context, businessID uuid.U
 }
 
 const getPayout = `-- name: GetPayout :one
-SELECT id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason FROM payouts WHERE id = $1 AND business_id = $2
+SELECT id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason, reference, note FROM payouts WHERE id = $1 AND business_id = $2
 `
 
 type GetPayoutParams struct {
@@ -252,6 +260,8 @@ func (q *Queries) GetPayout(ctx context.Context, arg GetPayoutParams) (Payout, e
 		&i.ApprovedBy,
 		&i.ApprovedAt,
 		&i.FailureReason,
+		&i.Reference,
+		&i.Note,
 	)
 	return i, err
 }
@@ -285,7 +295,7 @@ func (q *Queries) GetPayoutAccount(ctx context.Context, arg GetPayoutAccountPara
 }
 
 const getPayoutByKey = `-- name: GetPayoutByKey :one
-SELECT id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason FROM payouts WHERE business_id = $1 AND idempotency_key = $2
+SELECT id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason, reference, note FROM payouts WHERE business_id = $1 AND idempotency_key = $2
 `
 
 type GetPayoutByKeyParams struct {
@@ -312,6 +322,8 @@ func (q *Queries) GetPayoutByKey(ctx context.Context, arg GetPayoutByKeyParams) 
 		&i.ApprovedBy,
 		&i.ApprovedAt,
 		&i.FailureReason,
+		&i.Reference,
+		&i.Note,
 	)
 	return i, err
 }
@@ -330,7 +342,7 @@ func (q *Queries) GetPayoutPin(ctx context.Context, businessID uuid.UUID) (Payou
 }
 
 const listApprovedPayouts = `-- name: ListApprovedPayouts :many
-SELECT id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason FROM payouts WHERE status = 'approved' ORDER BY created_at LIMIT $1
+SELECT id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason, reference, note FROM payouts WHERE status = 'approved' ORDER BY created_at LIMIT $1
 `
 
 // The payout worker's selector: approved payouts awaiting execution.
@@ -359,6 +371,8 @@ func (q *Queries) ListApprovedPayouts(ctx context.Context, lim int32) ([]Payout,
 			&i.ApprovedBy,
 			&i.ApprovedAt,
 			&i.FailureReason,
+			&i.Reference,
+			&i.Note,
 		); err != nil {
 			return nil, err
 		}
@@ -407,7 +421,7 @@ func (q *Queries) ListPayoutAccounts(ctx context.Context, businessID uuid.UUID) 
 }
 
 const listPayouts = `-- name: ListPayouts :many
-SELECT id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason FROM payouts WHERE business_id = $1
+SELECT id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason, reference, note FROM payouts WHERE business_id = $1
 ORDER BY created_at DESC LIMIT $2
 `
 
@@ -441,6 +455,8 @@ func (q *Queries) ListPayouts(ctx context.Context, arg ListPayoutsParams) ([]Pay
 			&i.ApprovedBy,
 			&i.ApprovedAt,
 			&i.FailureReason,
+			&i.Reference,
+			&i.Note,
 		); err != nil {
 			return nil, err
 		}
@@ -453,7 +469,7 @@ func (q *Queries) ListPayouts(ctx context.Context, arg ListPayoutsParams) ([]Pay
 }
 
 const listProcessingPayouts = `-- name: ListProcessingPayouts :many
-SELECT id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason FROM payouts WHERE status = 'processing' ORDER BY created_at LIMIT $1
+SELECT id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason, reference, note FROM payouts WHERE status = 'processing' ORDER BY created_at LIMIT $1
 `
 
 // Verify-before-retry: processing payouts whose provider state must be re-checked.
@@ -482,6 +498,8 @@ func (q *Queries) ListProcessingPayouts(ctx context.Context, lim int32) ([]Payou
 			&i.ApprovedBy,
 			&i.ApprovedAt,
 			&i.FailureReason,
+			&i.Reference,
+			&i.Note,
 		); err != nil {
 			return nil, err
 		}
@@ -493,12 +511,24 @@ func (q *Queries) ListProcessingPayouts(ctx context.Context, lim int32) ([]Payou
 	return items, nil
 }
 
+const managersCanRequestPayouts = `-- name: ManagersCanRequestPayouts :one
+SELECT COALESCE((SELECT (settings ->> 'managersCanRequestPayouts')::boolean FROM business_settings WHERE business_id = $1), true)::boolean
+`
+
+// The business's "Managers can request payouts" preference (default ON when never saved).
+func (q *Queries) ManagersCanRequestPayouts(ctx context.Context, businessID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, managersCanRequestPayouts, businessID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const markPayoutCompleted = `-- name: MarkPayoutCompleted :one
 UPDATE payouts
 SET status = 'completed', provider_ref = COALESCE($1, provider_ref),
     receipt_pdf = COALESCE($2, receipt_pdf), completed_at = now()
 WHERE id = $3
-RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason
+RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason, reference, note
 `
 
 type MarkPayoutCompletedParams struct {
@@ -526,6 +556,8 @@ func (q *Queries) MarkPayoutCompleted(ctx context.Context, arg MarkPayoutComplet
 		&i.ApprovedBy,
 		&i.ApprovedAt,
 		&i.FailureReason,
+		&i.Reference,
+		&i.Note,
 	)
 	return i, err
 }
@@ -534,7 +566,7 @@ const markPayoutFailed = `-- name: MarkPayoutFailed :one
 UPDATE payouts
 SET status = 'failed', failure_reason = $1
 WHERE id = $2
-RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason
+RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason, reference, note
 `
 
 type MarkPayoutFailedParams struct {
@@ -561,6 +593,8 @@ func (q *Queries) MarkPayoutFailed(ctx context.Context, arg MarkPayoutFailedPara
 		&i.ApprovedBy,
 		&i.ApprovedAt,
 		&i.FailureReason,
+		&i.Reference,
+		&i.Note,
 	)
 	return i, err
 }
@@ -569,7 +603,7 @@ const markPayoutProcessing = `-- name: MarkPayoutProcessing :one
 UPDATE payouts
 SET status = 'processing', provider_ref = COALESCE($1, provider_ref)
 WHERE id = $2 AND status = 'approved'
-RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason
+RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason, reference, note
 `
 
 type MarkPayoutProcessingParams struct {
@@ -596,6 +630,8 @@ func (q *Queries) MarkPayoutProcessing(ctx context.Context, arg MarkPayoutProces
 		&i.ApprovedBy,
 		&i.ApprovedAt,
 		&i.FailureReason,
+		&i.Reference,
+		&i.Note,
 	)
 	return i, err
 }
@@ -605,7 +641,7 @@ UPDATE payouts
 SET status = 'rejected', approved_by = $1, approved_at = now(),
     failure_reason = $2
 WHERE id = $3 AND business_id = $4 AND status = 'requested'
-RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason
+RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason, reference, note
 `
 
 type RejectPayoutParams struct {
@@ -639,6 +675,8 @@ func (q *Queries) RejectPayout(ctx context.Context, arg RejectPayoutParams) (Pay
 		&i.ApprovedBy,
 		&i.ApprovedAt,
 		&i.FailureReason,
+		&i.Reference,
+		&i.Note,
 	)
 	return i, err
 }
@@ -647,7 +685,7 @@ const requeueFailedPayout = `-- name: RequeueFailedPayout :one
 UPDATE payouts
 SET status = 'approved', failure_reason = NULL, provider_ref = NULL
 WHERE id = $1 AND business_id = $2 AND status = 'failed'
-RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason
+RETURNING id, business_id, payout_account_id, amount_minor, currency, status, provider_ref, receipt_pdf, idempotency_key, created_at, completed_at, requested_by, approved_by, approved_at, failure_reason, reference, note
 `
 
 type RequeueFailedPayoutParams struct {
@@ -677,6 +715,8 @@ func (q *Queries) RequeueFailedPayout(ctx context.Context, arg RequeueFailedPayo
 		&i.ApprovedBy,
 		&i.ApprovedAt,
 		&i.FailureReason,
+		&i.Reference,
+		&i.Note,
 	)
 	return i, err
 }
@@ -742,4 +782,39 @@ func (q *Queries) UpsertPayoutPin(ctx context.Context, arg UpsertPayoutPinParams
 	var i PayoutPin
 	err := row.Scan(&i.BusinessID, &i.PinHash, &i.ChangedAt)
 	return i, err
+}
+
+const userNamesByIDs = `-- name: UserNamesByIDs :many
+SELECT id, name FROM users WHERE business_id = $1 AND id = ANY($2::text[]::uuid[])
+`
+
+type UserNamesByIDsParams struct {
+	BusinessID uuid.UUID
+	Ids        []string
+}
+
+type UserNamesByIDsRow struct {
+	ID   uuid.UUID
+	Name string
+}
+
+// Display names for the "Requested by" column (one read per list page).
+func (q *Queries) UserNamesByIDs(ctx context.Context, arg UserNamesByIDsParams) ([]UserNamesByIDsRow, error) {
+	rows, err := q.db.Query(ctx, userNamesByIDs, arg.BusinessID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UserNamesByIDsRow{}
+	for rows.Next() {
+		var i UserNamesByIDsRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

@@ -185,6 +185,14 @@ func (b *bachs) CreateCharge(ctx context.Context, req ChargeReq) (ChargeResult, 
 // VerifyCharge GETs the checkout by id — the poll-first PRIMARY settle check. ref is the checkout_id
 // we stored as provider_ref at CreateCharge. Fulfilment only ever follows a "completed" here.
 func (b *bachs) VerifyCharge(ctx context.Context, ref string) (ChargeResult, error) {
+	// A direct charge (renewal via POST /v1/charges) is keyed by a "ch_..." PAYMENT id and has NO
+	// checkout — it must be polled at GET /v1/payments/{id}, NOT the checkout endpoint (sprint 016,
+	// found live: an off-session renewal charge comes back "open" then settles at /payments, so
+	// retrieving it as a checkout always fails and falsely dunns the renewal). A "chk_..." or anything
+	// else is a hosted checkout and uses the checkout retrieve below.
+	if strings.HasPrefix(ref, "ch_") {
+		return b.verifyPayment(ctx, ref)
+	}
 	var out bachsCheckoutResp
 	if err := b.http.do(ctx, "GET", "/v1/checkout-sessions/"+ref, nil, &out); err != nil {
 		return ChargeResult{}, err
@@ -208,6 +216,37 @@ func (b *bachs) VerifyCharge(ctx context.Context, ref string) (ChargeResult, err
 	}
 	if d := (PaymentAuthDetail{CardBrand: strings.ToLower(out.PaymentMethod.Brand), CardLast4: out.PaymentMethod.Last4, BankName: out.PaymentMethod.Bank, UssdCode: out.PaymentMethod.USSD}); d != (PaymentAuthDetail{}) {
 		res.Auth = &d // #18
+	}
+	return res, nil
+}
+
+// verifyPayment retrieves a direct charge by its "ch_..." payment id (GET /v1/payments/{id}) — the
+// poll-verify path for an off-session renewal charge (sprint 016, verified live: status goes
+// "open"→"succeeded" here within seconds). ProviderRef + ChargeID both stay the ch_ id (for a direct
+// charge the payment id IS the refund key).
+func (b *bachs) verifyPayment(ctx context.Context, id string) (ChargeResult, error) {
+	var out struct {
+		PaymentID string `json:"payment_id"`
+		Status    string `json:"status"`
+		Amount    string `json:"amount"`
+		Currency  string `json:"currency"`
+	}
+	if err := b.http.do(ctx, "GET", "/v1/payments/"+id, nil, &out); err != nil {
+		return ChargeResult{}, err
+	}
+	res := ChargeResult{
+		ProviderRef: refOr(out.PaymentID, id),
+		Status:      mapBachsChargeStatus(out.Status),
+		ChargeID:    refOr(out.PaymentID, id),
+	}
+	if res.Status == "successful" && out.Amount != "" {
+		cur := money.Currency(out.Currency)
+		if cur == "" {
+			cur = money.NGN
+		}
+		if m, err := decimalStringToMinor(out.Amount, cur); err == nil {
+			res.Amount = m
+		}
 	}
 	return res, nil
 }

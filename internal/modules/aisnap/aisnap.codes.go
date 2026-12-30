@@ -40,13 +40,27 @@ var (
 	// 3×" from "provider died". Both land the job in `failed`; the failureReason carries the detail.
 	CodeExtractExhausted = codes.New("SV-SNAP-ERR-0032", "aisnap.extract_exhausted", codes.SevServerFault, http.StatusBadGateway)
 	// The photo is not a menu at all (a food photo, a person…) — a clean, specific result, not an AI fault.
-	CodeNotAMenu = codes.New("SV-SNAP-ERR-0033", "aisnap.not_a_menu", codes.SevBodyValidation, http.StatusUnprocessableEntity)
-	CodePersist  = codes.New("SV-SNAP-ERR-0040", "aisnap.persist", codes.SevServerFault, http.StatusInternalServerError)
+	CodeNotAMenu      = codes.New("SV-SNAP-ERR-0033", "aisnap.not_a_menu", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeDraftCreated  = codes.New("SV-SNAP-OK-0006", "aisnap.draft_created", codes.SevOK, http.StatusCreated)
+	CodeDraftUpdated  = codes.New("SV-SNAP-OK-0007", "aisnap.draft_updated", codes.SevOK, http.StatusOK)
+	CodeDraftGone     = codes.New("SV-SNAP-OK-0008", "aisnap.draft_discarded", codes.SevOK, http.StatusOK)
+	CodeNotDraft      = codes.New("SV-SNAP-ERR-0023", "aisnap.not_draft", codes.SevConflict, http.StatusConflict)
+	CodeNotRetryable  = codes.New("SV-SNAP-ERR-0024", "aisnap.not_retryable", codes.SevConflict, http.StatusConflict)
+	CodeTooManyPages  = codes.New("SV-SNAP-ERR-0004", "aisnap.too_many_pages", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeTooManyDrafts = codes.New("SV-SNAP-ERR-0005", "aisnap.too_many_drafts", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodePersist       = codes.New("SV-SNAP-ERR-0040", "aisnap.persist", codes.SevServerFault, http.StatusInternalServerError)
 )
 
 func init() {
 	for k, v := range map[string]string{
 		"aisnap.job_created":       "We're reading your menu photo.",
+		"aisnap.draft_created":     "Your photos are saved as a draft.",
+		"aisnap.draft_updated":     "Draft updated.",
+		"aisnap.draft_discarded":   "Draft discarded.",
+		"aisnap.not_draft":         "That photo set has already been sent to be read.",
+		"aisnap.not_retryable":     "Only a failed read can be retried.",
+		"aisnap.too_many_pages":    "You can add up to 10 pages.",
+		"aisnap.too_many_drafts":   "You have too many unfinished drafts. Finish or discard one first.",
 		"aisnap.job_queued":        "We're reading your menu photo.",
 		"aisnap.job_detail":        "OK",
 		"aisnap.job_list":          "OK",
@@ -74,5 +88,7 @@ func requiredMessageKeys() []string {
 		"aisnap.validation", "aisnap.no_images", "aisnap.none_selected", "aisnap.feature_locked",
 		"aisnap.job_not_found", "aisnap.not_reviewable", "aisnap.already_published",
 		"aisnap.extract_failed", "aisnap.extract_exhausted", "aisnap.publish_failed", "aisnap.persist", "aisnap.not_a_menu",
+		"aisnap.draft_created", "aisnap.draft_updated", "aisnap.draft_discarded", "aisnap.not_draft", "aisnap.not_retryable",
+		"aisnap.too_many_pages", "aisnap.too_many_drafts",
 	}
 }

@@ -134,6 +134,31 @@ func (f *fakeRepo) ListOrdersForBranch(ctx context.Context, businessID, branchID
 	return out, nil
 }
 
+func (f *fakeRepo) CountOrdersArchive(ctx context.Context, q ArchiveQuery) (int64, error) {
+	q.Limit, q.Offset, q.CursorPlacedAt = 1<<30, 0, nil
+	rows, err := f.ListOrdersArchive(ctx, q)
+	return int64(len(rows)), err
+}
+
+func (f *fakeRepo) CountOrdersArchiveByState(ctx context.Context, q ArchiveQuery) (map[string]int64, error) {
+	out := map[string]int64{}
+	for _, o := range f.orders {
+		if o.BusinessID != q.BusinessID {
+			continue
+		}
+		if o.Status == "voided" {
+			out["cancelled"]++
+		} else {
+			out[o.PaymentState]++
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) ArchiveEnrichment(ctx context.Context, businessID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]int64, map[uuid.UUID]string, error) {
+	return map[uuid.UUID]int64{}, map[uuid.UUID]string{}, nil
+}
+
 func (f *fakeRepo) ListOrdersArchive(ctx context.Context, q ArchiveQuery) ([]db.Order, error) {
 	out := []db.Order{}
 	for _, o := range f.orders {
@@ -1434,5 +1459,32 @@ func TestArchiveFiltered_RejectsUnknownStateAndBadIDs(t *testing.T) {
 	ok := svc.ArchiveOrdersFiltered(context.Background(), biz, ArchiveFilter{States: []string{"paid", "cancelled"}}, "", 10)
 	if !ok.IsOk() {
 		t.Fatalf("valid states must pass, got %+v", ok.Failure())
+	}
+}
+
+func TestArchive_TotalAndCounts(t *testing.T) {
+	svc, repo, scope, _ := build(t)
+	biz := scope.BusinessID
+	base := time.Now().UTC().Add(-10 * time.Hour)
+	for i, st := range []string{"paid", "paid", "refunded"} {
+		seedArchiveOrder(repo, "T"+string(rune('1'+i)), biz, scope.BranchID, base.Add(time.Duration(i)*time.Hour), "served")
+		for id, o := range repo.orders {
+			if o.Ref == "T"+string(rune('1'+i)) {
+				o.PaymentState = st
+				repo.orders[id] = o
+			}
+		}
+	}
+	res := svc.ArchiveOrdersFiltered(context.Background(), biz, ArchiveFilter{WithTotal: true}, "", 2)
+	if !res.IsOk() || res.Value().Total == nil || *res.Value().Total != 3 {
+		t.Fatalf("total should be 3 regardless of page size, got %+v", res.Value().Total)
+	}
+	cnt := svc.ArchiveCounts(context.Background(), biz, ArchiveFilter{States: []string{"paid"}})
+	if !cnt.IsOk() {
+		t.Fatalf("counts failed")
+	}
+	c := cnt.Value()
+	if c.All != 3 || c.Paid != 2 || c.Refunded != 1 {
+		t.Fatalf("tab counts must ignore the state filter: want all=3 paid=2 refunded=1, got %+v", c)
 	}
 }

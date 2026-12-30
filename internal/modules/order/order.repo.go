@@ -108,10 +108,71 @@ func (r *pgRepo) ListOrdersArchive(ctx context.Context, q ArchiveQuery) ([]db.Or
 		AmountMax:      q.AmountMax,
 		TableIds:       q.TableIDs,
 		ItemIds:        q.ItemIDs,
+		Search:         q.Search,
 		CursorPlacedAt: q.CursorPlacedAt,
 		CursorID:       optUUID(q.CursorID),
+		RowOffset:      offsetArg(q.Offset),
 		Lim:            q.Limit,
 	})
+}
+
+func offsetArg(n int32) *int32 {
+	if n <= 0 {
+		return nil
+	}
+	return &n
+}
+
+func (r *pgRepo) CountOrdersArchive(ctx context.Context, q ArchiveQuery) (int64, error) {
+	return r.q.CountOrdersArchive(ctx, db.CountOrdersArchiveParams{
+		BusinessID: q.BusinessID, BranchID: optUUID(q.BranchID), Status: q.Status, FromTs: q.From, ToTs: q.To,
+		PaymentStates: q.PaymentStates, WantVoided: q.WantVoided, AmountMin: q.AmountMin, AmountMax: q.AmountMax,
+		TableIds: q.TableIDs, ItemIds: q.ItemIDs, Search: q.Search,
+	})
+}
+
+func (r *pgRepo) CountOrdersArchiveByState(ctx context.Context, q ArchiveQuery) (map[string]int64, error) {
+	rows, err := r.q.CountOrdersArchiveByState(ctx, db.CountOrdersArchiveByStateParams{
+		BusinessID: q.BusinessID, BranchID: optUUID(q.BranchID), FromTs: q.From, ToTs: q.To,
+		AmountMin: q.AmountMin, AmountMax: q.AmountMax, TableIds: q.TableIDs, ItemIds: q.ItemIDs, Search: q.Search,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{}
+	for _, row := range rows {
+		out[row.State] = row.N
+	}
+	return out, nil
+}
+
+func (r *pgRepo) ArchiveEnrichment(ctx context.Context, businessID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]int64, map[uuid.UUID]string, error) {
+	items := map[uuid.UUID]int64{}
+	methods := map[uuid.UUID]string{}
+	if len(ids) == 0 {
+		return items, methods, nil
+	}
+	sids := make([]string, len(ids))
+	for i, id := range ids {
+		sids[i] = id.String()
+	}
+	lc, err := r.q.ArchiveLineCounts(ctx, sids)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, l := range lc {
+		items[l.OrderID] = l.Items
+	}
+	pm, err := r.q.ArchivePaymentMethods(ctx, db.ArchivePaymentMethodsParams{BusinessID: businessID, OrderIds: sids})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, p := range pm {
+		if p.OrderID.Valid {
+			methods[uuid.UUID(p.OrderID.Bytes)] = p.Method
+		}
+	}
+	return items, methods, nil
 }
 
 func (r *pgRepo) ListOrdersForSession(ctx context.Context, sessionID uuid.UUID) ([]db.Order, error) {

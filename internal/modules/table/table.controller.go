@@ -1,6 +1,7 @@
 package table
 
 import (
+	"strconv"
 	"strings"
 
 	"servd/backend/internal/platform/codes"
@@ -74,7 +75,30 @@ func (ct *controller) list(c *gin.Context) {
 	// Optional owner filters (note-2 #30): ?status=active|paused|inactive, ?area=<uuid>. An absent or
 	// unrecognised value is treated as "no filter on that dimension" — lenient, never an error, mirroring
 	// the order board's ?from/?to handling.
-	httpx.Result(ct.ru, c, ct.svc.List(c.Request.Context(), biz, tableFilter(c)))
+	f := tableFilter(c)
+	// Numbered paging (C-02): ?page=N&pageSize=10|25|50 → {tables,total,page,pageSize}. Without ?page the
+	// legacy bare array is returned (other screens read the whole list).
+	if pg := strings.TrimSpace(c.Query("page")); pg != "" {
+		page, _ := strconv.Atoi(pg)
+		size, _ := strconv.Atoi(c.Query("pageSize"))
+		httpx.Result(ct.ru, c, ct.svc.ListPage(c.Request.Context(), biz, f, int32(page), int32(size)))
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.List(c.Request.Context(), biz, f))
+}
+
+// bulk runs one bulk action over many tables with per-table results (C-02).
+func (ct *controller) bulk(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	var req BulkReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	_, _, user, _ := ct.principal(c)
+	httpx.Result(ct.ru, c, ct.svc.Bulk(c.Request.Context(), biz, user, req))
 }
 
 // tableFilter reads the optional ?status / ?area query params into a TableListFilter. Only the known
@@ -89,6 +113,9 @@ func tableFilter(c *gin.Context) TableListFilter {
 		if id, err := uuid.Parse(a); err == nil {
 			f.AreaID = &id
 		}
+	}
+	if q := strings.TrimSpace(c.Query("q")); q != "" {
+		f.Search = &q
 	}
 	return f
 }

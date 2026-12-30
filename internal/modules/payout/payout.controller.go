@@ -143,7 +143,7 @@ func (ct *controller) balance(c *gin.Context) {
 }
 
 func (ct *controller) request(c *gin.Context) {
-	biz, ok := ct.biz(c)
+	biz, user, ok := ct.bizUser(c)
 	if !ok {
 		return
 	}
@@ -151,7 +151,37 @@ func (ct *controller) request(c *gin.Context) {
 	if !ct.bindJSON(c, &req) {
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.Request(c.Request.Context(), biz, req))
+	req.RequestedBy = &user
+	res := ct.svc.Request(c.Request.Context(), biz, req)
+	if !res.IsOk() {
+		httpx.Result(ct.ru, c, res)
+		return
+	}
+	// This route is owner-only and already behind a fresh PIN reference: the owner who asks IS the approver, so
+	// their own request is approved in the same step (a manager's request, via /staff/payout-requests, is not).
+	if pid, err := uuid.Parse(res.Value().ID); err == nil {
+		if ap := ct.svc.ApprovePayout(c.Request.Context(), biz, pid, user); ap.IsOk() {
+			ap2 := ap.Value()
+			ap2.Note, ap2.RequestedBy, ap2.Reference = res.Value().Note, res.Value().RequestedBy, res.Value().Reference
+			httpx.Result(ct.ru, c, httpx.Ok(ap2, CodePayoutRequested))
+			return
+		}
+	}
+	httpx.Result(ct.ru, c, res)
+}
+
+// requestAsManager is the staff-audience request (POST /staff/payout-requests).
+func (ct *controller) requestAsManager(c *gin.Context) {
+	biz, user, ok := ct.bizUser(c)
+	if !ok {
+		return
+	}
+	var req RequestReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	req.RequestedBy = &user
+	httpx.Result(ct.ru, c, ct.svc.RequestAsManager(c.Request.Context(), biz, req))
 }
 
 func (ct *controller) approve(c *gin.Context) {

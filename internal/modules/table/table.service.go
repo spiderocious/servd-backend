@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"servd/backend/internal/platform/audit"
+	"servd/backend/internal/platform/messages"
 	"strings"
 	"time"
 
@@ -19,6 +21,7 @@ type service struct {
 	occupancy OccupancyLookup // optional cross-module read for live occupancy on the owner list; may be nil
 	guestBase string          // <guestBase>/m/<code> is the printed QR short-link (landing redirects it to the guest app)
 	now       func() time.Time
+	audit     audit.Writer // optional: bulk actions write ONE audit entry per batch
 }
 
 func NewService(repo Repository, guestBase string) *service {
@@ -27,6 +30,9 @@ func NewService(repo Repository, guestBase string) *service {
 
 // WithOccupancy wires the occupancy lookup (composition root). Without it the owner list still works,
 // it just omits the occupancy overlay.
+// WithAudit wires the audit writer (composition root). Without it bulk actions still run, unaudited.
+func (s *service) WithAudit(a audit.Writer) *service { s.audit = a; return s }
+
 func (s *service) WithOccupancy(o OccupancyLookup) *service { s.occupancy = o; return s }
 
 func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
@@ -153,6 +159,196 @@ func (s *service) List(ctx context.Context, businessID uuid.UUID, f TableListFil
 		out = append(out, v)
 	}
 	return httpx.Ok(out, CodeTableList)
+}
+
+// lagosMidnight is the start of the current day in Lagos time (the owner's "scans today" window).
+func lagosMidnight(now time.Time) time.Time {
+	l := now.In(time.FixedZone("WAT", 3600))
+	return time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, l.Location())
+}
+
+// ListPage is the numbered, server-side-filtered owner list (C-02): one page + the total, each row carrying
+// its QR link, menu groups and today's scans. pageSize is clamped to {10,25,50}.
+func (s *service) ListPage(ctx context.Context, businessID uuid.UUID, f TableListFilter, page, pageSize int32) httpx.ServiceResult[TablePageView] {
+	switch pageSize {
+	case 10, 25, 50:
+	default:
+		pageSize = 10
+	}
+	if page < 1 {
+		page = 1
+	}
+	rows, total, err := s.repo.ListPage(ctx, businessID, f, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return persist[TablePageView]("list tables page", err)
+	}
+	ids := make([]uuid.UUID, 0, len(rows))
+	for _, t := range rows {
+		ids = append(ids, t.ID)
+	}
+	groups, _ := s.repo.MenuGroupsForTables(ctx, ids)
+	scans, _ := s.repo.ScansTodayForTables(ctx, businessID, ids, lagosMidnight(s.now()))
+	var occ map[uuid.UUID]Occupancy
+	if s.occupancy != nil {
+		if m, oerr := s.occupancy.OpenSessionsForBusiness(ctx, businessID); oerr == nil {
+			occ = m
+		}
+	}
+	tokens, _ := s.repo.ActiveTokensForBusiness(ctx, businessID)
+	out := TablePageView{Tables: make([]TableView, 0, len(rows)), Total: total, Page: page, PageSize: pageSize}
+	for _, t := range rows {
+		v := toTableView(t)
+		v.QRURL = s.qrLink(t.Slug, tokens[t.ID])
+		for _, g := range groups[t.ID] {
+			v.MenuGroupIDs = append(v.MenuGroupIDs, g.String())
+		}
+		n := scans[t.ID]
+		v.ScansToday = &n
+		if o, ok := occ[t.ID]; ok {
+			v.Occupancy = &TableOccupancyView{SessionID: o.SessionID.String(), SeatedCount: o.SeatedCount, OpenedAt: iso(o.OpenedAt)}
+		}
+		out.Tables = append(out.Tables, v)
+	}
+	return httpx.Ok(out, CodeTableList)
+}
+
+// Bulk runs one action over many tables (C-02). Everything is validated BEFORE anything runs (action, ids,
+// payload, the target area's tenancy); then each table is processed independently with its own result, so a
+// partial failure is reported per table. An "all matching" selection re-evaluates its filters NOW (not from a
+// stale count). One audit entry records the batch. Tenant scoping: every id goes through the per-table
+// service methods, which are business-scoped — an id from another business simply reports "not found".
+func (s *service) Bulk(ctx context.Context, businessID uuid.UUID, actor string, req BulkReq) httpx.ServiceResult[BulkResult] {
+	action := strings.TrimSpace(req.Action)
+	switch action {
+	case BulkPause, BulkResume, BulkDelete, BulkMoveArea, BulkMenuGroups:
+	default:
+		return fail[BulkResult](CodeBulkBadAction)
+	}
+	// payload validation first
+	var areaID *uuid.UUID
+	var groupIDs []uuid.UUID
+	if action == BulkMoveArea && req.Payload.AreaID != nil && strings.TrimSpace(*req.Payload.AreaID) != "" {
+		a, err := uuid.Parse(strings.TrimSpace(*req.Payload.AreaID))
+		if err != nil {
+			return failFields[BulkResult](CodeValidation, map[string]string{"areaId": "invalid"})
+		}
+		ok, err := s.repo.AreaInBusiness(ctx, businessID, a)
+		if err != nil {
+			return persist[BulkResult]("check area", err)
+		}
+		if !ok {
+			return failFields[BulkResult](CodeValidation, map[string]string{"areaId": "unknown area"})
+		}
+		areaID = &a
+	}
+	if action == BulkMenuGroups {
+		for _, raw := range req.Payload.MenuGroupIDs {
+			g, err := uuid.Parse(strings.TrimSpace(raw))
+			if err != nil {
+				return failFields[BulkResult](CodeValidation, map[string]string{"menuGroupIds": "contains an invalid id"})
+			}
+			groupIDs = append(groupIDs, g)
+		}
+	}
+	// resolve the target ids
+	var ids []uuid.UUID
+	if req.All {
+		f := TableListFilter{}
+		switch st := strings.TrimSpace(req.Filters.Status); st {
+		case StatusActive, StatusPaused, StatusInactive:
+			f.Status = &st
+		}
+		if a := strings.TrimSpace(req.Filters.Area); a != "" {
+			if id, err := uuid.Parse(a); err == nil {
+				f.AreaID = &id
+			}
+		}
+		if q := strings.TrimSpace(req.Filters.Q); q != "" {
+			f.Search = &q
+		}
+		got, err := s.repo.ListIDsMatching(ctx, businessID, f, BulkMaxTables+1)
+		if err != nil {
+			return persist[BulkResult]("resolve matching tables", err)
+		}
+		ids = got
+	} else {
+		seen := map[uuid.UUID]bool{}
+		for _, raw := range req.IDs {
+			id, err := uuid.Parse(strings.TrimSpace(raw))
+			if err != nil {
+				return failFields[BulkResult](CodeValidation, map[string]string{"ids": "contains an invalid id"})
+			}
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return fail[BulkResult](CodeBulkNothing)
+	}
+	if len(ids) > BulkMaxTables {
+		return fail[BulkResult](CodeBulkTooMany)
+	}
+
+	res := BulkResult{Action: action, Total: len(ids), Results: make([]BulkItem, 0, len(ids))}
+	for _, id := range ids {
+		item := BulkItem{TableID: id.String(), OK: true}
+		var f *httpx.Failure
+		switch action {
+		case BulkPause:
+			r := s.Pause(ctx, businessID, id)
+			if !r.IsOk() && r.Failure().Code.Identity != CodeAlreadyPaused.Identity {
+				f = r.Failure()
+			}
+		case BulkResume:
+			r := s.Resume(ctx, businessID, id)
+			if !r.IsOk() && r.Failure().Code.Identity != CodeAlreadyActive.Identity {
+				f = r.Failure()
+			}
+		case BulkDelete:
+			if r := s.Delete(ctx, businessID, id); !r.IsOk() {
+				f = r.Failure()
+			}
+		case BulkMoveArea:
+			if r := s.moveArea(ctx, businessID, id, areaID); !r.IsOk() {
+				f = r.Failure()
+			}
+		case BulkMenuGroups:
+			ids := make([]string, 0, len(groupIDs))
+			for _, g := range groupIDs {
+				ids = append(ids, g.String())
+			}
+			if r := s.SetMenuGroups(ctx, businessID, id, SetMenuGroupsReq{MenuGroupIDs: ids}); !r.IsOk() {
+				f = r.Failure()
+			}
+		}
+		if f != nil {
+			item.OK, item.Code = false, f.Code.Identity
+			item.Message = messages.Get(messages.DefaultLocale, f.Code.MessageKey)
+			res.Failed++
+		} else {
+			res.Succeeded++
+		}
+		res.Results = append(res.Results, item)
+	}
+	if s.audit != nil {
+		_ = s.audit.Write(ctx, audit.Event{
+			BusinessID: businessID.String(), Actor: audit.Actor{UserID: actor, Role: "owner"},
+			Action: audit.ActionTablesBulk, Where: "web",
+			Details: map[string]any{"action": action, "requested": res.Total, "succeeded": res.Succeeded, "failed": res.Failed, "all_matching": req.All},
+		})
+	}
+	return httpx.Ok(res, CodeBulkDone)
+}
+
+// moveArea sets (or clears, when areaID is nil) a table's area without touching its other fields.
+func (s *service) moveArea(ctx context.Context, businessID, id uuid.UUID, areaID *uuid.UUID) httpx.ServiceResult[TableView] {
+	a := ""
+	if areaID != nil {
+		a = areaID.String()
+	}
+	return s.Update(ctx, businessID, id, UpdateTableReq{AreaID: &a})
 }
 
 // ListForBranch (GAP 3) is the staff-reachable table list for one branch: labels, areas, seats, so

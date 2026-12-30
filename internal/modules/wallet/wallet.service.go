@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/codes"
@@ -36,6 +37,7 @@ type service struct {
 	engine *Engine
 	cur    money.Currency
 	log    *slog.Logger
+	nowFn  func() time.Time
 }
 
 // NewService builds the wallet HTTP service over a pool.
@@ -43,7 +45,14 @@ func NewService(pool *pgxpool.Pool, cur money.Currency, log *slog.Logger) *servi
 	if cur == "" {
 		cur = money.NGN
 	}
-	return &service{pool: pool, reader: NewReader(pool), engine: NewEngine(), cur: cur, log: log}
+	return &service{pool: pool, reader: NewReader(pool), engine: NewEngine(), cur: cur, log: log, nowFn: time.Now}
+}
+
+func (s *service) now() time.Time {
+	if s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
 }
 
 func fail[T any](c codes.Code) httpx.ServiceResult[T] { return httpx.Err[T](httpx.NewFailure(c)) }
@@ -234,9 +243,7 @@ func (s *service) OwnerAutoPayout(ctx context.Context, businessID uuid.UUID) htt
 	if ap == nil {
 		return httpx.Ok(AutoPayoutView{Enabled: false}, CodeAutoPayout)
 	}
-	return httpx.Ok(AutoPayoutView{
-		Enabled: ap.Enabled, AccountID: ap.AccountID, MinAmountMinor: ap.MinAmountMinor, Time: ap.Time,
-	}, CodeAutoPayout)
+	return httpx.Ok(autoPayoutView(*ap), CodeAutoPayout)
 }
 
 // SetOwnerAutoPayout writes scheme.auto_payout on the business `available` wallet (the worker's
@@ -250,9 +257,12 @@ func (s *service) SetOwnerAutoPayout(ctx context.Context, businessID uuid.UUID, 
 	if req.MinAmountMinor < 0 {
 		return failFields[AutoPayoutView](CodeBadAmount, map[string]string{"minAmountMinor": "must be zero or more"})
 	}
-	t := strings.TrimSpace(req.Time)
-	if t == "" {
-		t = "06:00" // the Figma default send time
+	next := AutoPayout{
+		Enabled: req.Enabled, Time: strings.TrimSpace(req.Time), Frequency: req.Frequency, Weekday: req.Weekday,
+		AccountID: strings.TrimSpace(req.AccountID), MinAmountMinor: req.MinAmountMinor,
+	}
+	if !next.NormaliseSchedule() { // defaults: daily 06:00 (the Figma default send time)
+		return failFields[AutoPayoutView](CodeValidation, map[string]string{"time": "pick a valid time and day"})
 	}
 	var updated db.Wallet
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
@@ -261,8 +271,17 @@ func (s *service) SetOwnerAutoPayout(ctx context.Context, businessID uuid.UUID, 
 			return e
 		}
 		doc := parseScheme(w.Scheme) // preserve clearing_window + allow_negative
-		ap := &AutoPayout{
-			Enabled: req.Enabled, Time: t, AccountID: strings.TrimSpace(req.AccountID), MinAmountMinor: req.MinAmountMinor,
+		ap := &next
+		prev := SchemeAutoPayout(w.Scheme)
+		switch {
+		case prev != nil && prev.Enabled && next.Enabled && prev.SameSchedule(next):
+			ap.LastPeriod = prev.LastPeriod // unchanged schedule: keep the once-per-period guard
+		case next.Enabled:
+			// Newly enabled or rescheduled: if today's slot already passed, the first payout is the NEXT
+			// slot — never an immediate surprise payout.
+			if due, period := AutoPayoutDue(AutoPayout{Enabled: true, Time: next.Time, Frequency: next.Frequency, Weekday: next.Weekday}, s.now()); due {
+				ap.LastPeriod = period
+			}
 		}
 		scheme := MarshalScheme(doc.ClearingWindow, doc.AllowNegative, ap)
 		u, e := db.New(tx).SetWalletScheme(ctx, db.SetWalletSchemeParams{ID: w.ID, Scheme: scheme})
@@ -279,9 +298,7 @@ func (s *service) SetOwnerAutoPayout(ctx context.Context, businessID uuid.UUID, 
 	if ap == nil {
 		ap = &AutoPayout{}
 	}
-	return httpx.Ok(AutoPayoutView{
-		Enabled: ap.Enabled, AccountID: ap.AccountID, MinAmountMinor: ap.MinAmountMinor, Time: ap.Time,
-	}, CodeAutoPayoutSet)
+	return httpx.Ok(autoPayoutView(*ap), CodeAutoPayoutSet)
 }
 
 // inTx runs fn in a committed tx (begin → fn → commit; rollback on error).

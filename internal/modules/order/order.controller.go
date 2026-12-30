@@ -159,10 +159,43 @@ func (ct *controller) ownerArchive(c *gin.Context) {
 	}
 	f := ArchiveFilter{
 		BranchID: branch, Status: c.Query("status"), From: optTime(c.Query("from")), To: optTime(c.Query("to")),
-		States: queryList(c, "state"), TableIDs: queryList(c, "table"), ItemIDs: queryList(c, "item"),
+		Search: c.Query("q"), States: queryList(c, "state"), TableIDs: queryList(c, "table"), ItemIDs: queryList(c, "item"),
 		AmountMin: optInt64(c.Query("amountMin")), AmountMax: optInt64(c.Query("amountMax")),
 	}
+	// Numbered paging: ?page=N (1-based) with ?limit=size → offset + total.
+	if pg := strings.TrimSpace(c.Query("page")); pg != "" {
+		if n, err := strconv.Atoi(pg); err == nil && n > 0 {
+			if limit <= 0 {
+				limit = 8
+			}
+			f.Offset = int32(n-1) * limit
+			f.WithTotal = true
+		}
+	}
 	httpx.Result(ct.ru, c, ct.svc.ArchiveOrdersFiltered(c.Request.Context(), biz, f, c.Query("cursor"), limit))
+}
+
+// ownerArchiveCounts backs the sales-history tab totals: same filters as the table, minus the tab itself.
+func (ct *controller) ownerArchiveCounts(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	var branch *uuid.UUID
+	if b := strings.TrimSpace(c.Query("branch")); b != "" {
+		id, err := uuid.Parse(b)
+		if err != nil {
+			ct.ru.FailCode(c, codes.ReqValidation)
+			return
+		}
+		branch = &id
+	}
+	f := ArchiveFilter{
+		BranchID: branch, Status: c.Query("status"), From: optTime(c.Query("from")), To: optTime(c.Query("to")),
+		Search: c.Query("q"), TableIDs: queryList(c, "table"), ItemIDs: queryList(c, "item"),
+		AmountMin: optInt64(c.Query("amountMin")), AmountMax: optInt64(c.Query("amountMax")),
+	}
+	httpx.Result(ct.ru, c, ct.svc.ArchiveCounts(c.Request.Context(), biz, f))
 }
 
 // queryList reads a repeatable or comma-separated query param (?state=paid&state=refunded or ?state=paid,refunded).

@@ -61,6 +61,11 @@ type ResolveReq struct {
 type RequestReq struct {
 	AccountID   string `json:"accountId"`
 	AmountMinor int64  `json:"amountMinor"`
+	// Note is an optional free-text label the requester adds ("Weekly payout"), shown on the payout.
+	Note string `json:"note"`
+	// RequestedBy is the user asking (set by the controller from the principal; nil = the system, e.g. an
+	// automatic payout). Never read from the request body.
+	RequestedBy *uuid.UUID `json:"-"`
 }
 
 // RejectReq carries an optional reason when a manager rejects a payout.
@@ -91,15 +96,25 @@ type NameView struct {
 
 // PayoutView is one payout.
 type PayoutView struct {
-	ID          string      `json:"id"`
-	AccountID   *string     `json:"accountId"`
-	Amount      money.Money `json:"amount"`
-	Status      string      `json:"status"`
-	ProviderRef *string     `json:"providerRef"`
-	ReceiptPdf  *string     `json:"receiptPdf"`
-	Reason      *string     `json:"failureReason"`
-	CreatedAt   string      `json:"createdAt"`
-	CompletedAt *string     `json:"completedAt"`
+	ID        string  `json:"id"`
+	Reference string  `json:"reference"` // "PO-1042"
+	Note      *string `json:"note"`
+	// RequestedBy is who asked; null for an automatic payout (the UI reads "Automatic").
+	RequestedBy *RequesterView `json:"requestedBy"`
+	AccountID   *string        `json:"accountId"`
+	Amount      money.Money    `json:"amount"`
+	Status      string         `json:"status"`
+	ProviderRef *string        `json:"providerRef"`
+	ReceiptPdf  *string        `json:"receiptPdf"`
+	Reason      *string        `json:"failureReason"`
+	CreatedAt   string         `json:"createdAt"`
+	CompletedAt *string        `json:"completedAt"`
+}
+
+// RequesterView names the user behind a payout request.
+type RequesterView struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // BalanceView is the available-to-pay-out balance (RFC §6d.iv).
@@ -153,6 +168,8 @@ func toAccountView(a db.PayoutAccount) AccountView {
 func toPayoutView(p db.Payout) PayoutView {
 	v := PayoutView{
 		ID:          p.ID.String(),
+		Reference:   p.Reference,
+		Note:        p.Note,
 		Amount:      money.New(p.AmountMinor, money.Currency(p.Currency)),
 		Status:      p.Status,
 		ProviderRef: p.ProviderRef,
@@ -164,6 +181,9 @@ func toPayoutView(p db.Payout) PayoutView {
 	if p.PayoutAccountID.Valid {
 		s := uuid.UUID(p.PayoutAccountID.Bytes).String()
 		v.AccountID = &s
+	}
+	if p.RequestedBy.Valid {
+		v.RequestedBy = &RequesterView{ID: uuid.UUID(p.RequestedBy.Bytes).String()}
 	}
 	return v
 }

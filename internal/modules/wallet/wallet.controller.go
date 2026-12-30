@@ -1,10 +1,12 @@
 package wallet
 
 import (
+	"context"
 	"strconv"
 
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
+	"servd/backend/internal/platform/pinref"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -17,6 +19,12 @@ type controller struct {
 	svc            Service
 	ru             *httpx.ResponseUtil
 	ownerPrincipal OwnerPrincipalFunc
+	hasPin         func(ctx context.Context, businessID string) (bool, error)
+}
+
+func (ct *controller) withHasPin(f func(ctx context.Context, businessID string) (bool, error)) *controller {
+	ct.hasPin = f
+	return ct
 }
 
 // OwnerPrincipalFunc pulls the business id off the gin context for the owner Finance read. Injected at
@@ -88,6 +96,18 @@ func (ct *controller) setOwnerAutoPayout(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		ct.ru.FailCode(c, codes.ReqMalformed)
 		return
+	}
+	if req.Enabled && ct.hasPin != nil {
+		// Turning automatic payouts ON needs a payout PIN to exist, so every later change is PIN-guarded.
+		has, err := ct.hasPin(c.Request.Context(), bizID.String())
+		if err != nil {
+			ct.ru.FailCode(c, codes.ServerFault)
+			return
+		}
+		if !has {
+			ct.ru.FailCode(c, pinref.CodeNotSet)
+			return
+		}
 	}
 	httpx.Result(ct.ru, c, ct.svc.SetOwnerAutoPayout(c.Request.Context(), bizID, req))
 }

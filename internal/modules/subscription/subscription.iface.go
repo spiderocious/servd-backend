@@ -27,6 +27,10 @@ type Repository interface {
 	// (sprint 016). GetForBusiness is the platform_plan shortcut.
 	GetForBusinessPurpose(ctx context.Context, businessID uuid.UUID, purpose string) (db.Subscription, bool, error)
 	GetSubscription(ctx context.Context, id uuid.UUID) (db.Subscription, bool, error)
+	// GetByCustomerRef resolves a subscription by the provider customer id stored at card-setup
+	// (sprint 016) — how the payment_method.saved webhook finds which subscription to activate, since
+	// the real Bachs event carries only the customer_id.
+	GetByCustomerRef(ctx context.Context, customerRef string) (db.Subscription, bool, error)
 	CreateSubscription(ctx context.Context, p db.CreateSubscriptionParams) (db.Subscription, error)
 	SetPlan(ctx context.Context, businessID, id, planID uuid.UUID, cycle string) (db.Subscription, error)
 	// SetCardAuth stores the reusable card identifiers (authRef + optional customerRef) + provider.
@@ -36,6 +40,9 @@ type Repository interface {
 	Activate(ctx context.Context, id uuid.UUID, authRef, customerRef string, remainderMinor int64, periodEnd time.Time) (db.Subscription, bool, error)
 	// SetRemainder sets/zeroes the remainder after the first cycle collects it (sprint 016).
 	SetRemainder(ctx context.Context, id uuid.UUID, remainderMinor int64) (db.Subscription, error)
+	// SetPendingCharge parks (ref != "") or clears (ref == "") the in-flight renewal charge id
+	// (sprint 016 hardening). Non-tx: used when a charge is still settling after the in-call poll.
+	SetPendingCharge(ctx context.Context, id uuid.UUID, chargeRef string) error
 	Pause(ctx context.Context, businessID, id uuid.UUID, until *time.Time) (db.Subscription, bool, error)
 	Resume(ctx context.Context, businessID, id uuid.UUID) (db.Subscription, bool, error)
 	ScheduleCancel(ctx context.Context, businessID, id uuid.UUID) (db.Subscription, error)
@@ -57,6 +64,8 @@ type TxRepository interface {
 	Renew(ctx context.Context, id uuid.UUID, periodEnd time.Time) (db.Subscription, error)
 	// ZeroRemainder clears a subscription's first-cycle remainder once it's collected (sprint 016).
 	ZeroRemainder(ctx context.Context, id uuid.UUID) error
+	// ClearPendingCharge clears the in-flight renewal charge id inside the finalize tx (sprint 016).
+	ClearPendingCharge(ctx context.Context, id uuid.UUID) error
 	MarkPastDue(ctx context.Context, id uuid.UUID) (db.Subscription, error)
 	CancelNow(ctx context.Context, id uuid.UUID) (db.Subscription, error)
 	CreateInvoice(ctx context.Context, p db.CreateInvoiceParams) (db.Invoice, error)

@@ -87,6 +87,13 @@ func (r *pgRepo) GetSubscription(ctx context.Context, id uuid.UUID) (db.Subscrip
 	}
 	return s, err == nil, err
 }
+func (r *pgRepo) GetByCustomerRef(ctx context.Context, customerRef string) (db.Subscription, bool, error) {
+	s, err := r.q.GetSubscriptionByCustomerRef(ctx, optStr(customerRef))
+	if noRows(err) {
+		return db.Subscription{}, false, nil
+	}
+	return s, err == nil, err
+}
 func (r *pgRepo) CreateSubscription(ctx context.Context, p db.CreateSubscriptionParams) (db.Subscription, error) {
 	return r.q.CreateSubscription(ctx, p)
 }
@@ -110,6 +117,9 @@ func (r *pgRepo) Activate(ctx context.Context, id uuid.UUID, authRef, customerRe
 }
 func (r *pgRepo) SetRemainder(ctx context.Context, id uuid.UUID, remainderMinor int64) (db.Subscription, error) {
 	return r.q.SetSubscriptionRemainder(ctx, db.SetSubscriptionRemainderParams{RemainderMinor: remainderMinor, ID: id})
+}
+func (r *pgRepo) SetPendingCharge(ctx context.Context, id uuid.UUID, chargeRef string) error {
+	return r.q.SetSubscriptionPendingCharge(ctx, db.SetSubscriptionPendingChargeParams{PendingChargeRef: optStr(chargeRef), ID: id})
 }
 func (r *pgRepo) Pause(ctx context.Context, businessID, id uuid.UUID, until *time.Time) (db.Subscription, bool, error) {
 	s, err := r.q.PauseSubscription(ctx, db.PauseSubscriptionParams{PausedUntil: until, ID: id, BusinessID: businessID})
@@ -180,6 +190,9 @@ func (r *txRepo) Renew(ctx context.Context, id uuid.UUID, pe time.Time) (db.Subs
 func (r *txRepo) ZeroRemainder(ctx context.Context, id uuid.UUID) error {
 	_, err := r.q.SetSubscriptionRemainder(ctx, db.SetSubscriptionRemainderParams{RemainderMinor: 0, ID: id})
 	return err
+}
+func (r *txRepo) ClearPendingCharge(ctx context.Context, id uuid.UUID) error {
+	return r.q.SetSubscriptionPendingCharge(ctx, db.SetSubscriptionPendingChargeParams{PendingChargeRef: nil, ID: id})
 }
 func (r *txRepo) MarkPastDue(ctx context.Context, id uuid.UUID) (db.Subscription, error) {
 	return r.q.MarkSubscriptionPastDue(ctx, id)

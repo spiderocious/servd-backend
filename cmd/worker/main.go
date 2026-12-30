@@ -86,7 +86,7 @@ func run() error {
 	sseDispatcher := sse.NewDispatcher(hub)
 	// Provider registry: shared by the OTP mailer (below) and the money-movement schedulers.
 	registry := server.BuildWorkerProviders(pg.Pool(), rc.Raw(), cfg, log)
-	dispatcher := server.BuildWorkerOutboxDispatcher(rc.Raw(), registry, sseDispatcher, cfg, log)
+	dispatcher := server.BuildWorkerOutboxDispatcher(pg.Pool(), rc.Raw(), registry, sseDispatcher, cfg, log)
 	worker := outbox.NewWorker(pg.Pool(), dispatcher, log)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -283,26 +283,31 @@ func runSettlementSweep(ctx context.Context, sw *wallet.Sweeper, log *slog.Logge
 	}
 }
 
-// runAutoPayouts ticks every 1h, creating + auto-approving a payout for every business that turned
-// automatic payouts on whose cleared balance clears its minimum (sprint 015 §8). Hourly is fine — the
-// feature is "send my balance daily at ~6am"; the per-business scheme carries the preferred time, and a
+// runAutoPayouts ticks every 5 minutes, creating + auto-approving a payout for every business that turned
+// automatic payouts on whose cleared balance clears its minimum (sprint 015 §8). Each business's scheme
+// carries its own Lagos-time schedule (RunAutoPayouts checks due-ness, once per period), so a frequent
+// tick lets a payout fire within minutes of the chosen time and a downed worker catch up the same day; a
 // created payout rides the normal execution loop. Errors per business are handled inside the service.
 func runAutoPayouts(ctx context.Context, svc payout.Service, log *slog.Logger) {
-	t := time.NewTicker(time.Hour)
+	run := func() {
+		n, err := svc.RunAutoPayouts(ctx, 200)
+		if err != nil {
+			log.Warn("auto-payout tick failed", "err", err.Error())
+			return
+		}
+		if n > 0 {
+			log.Info("automatic payouts created", "count", n)
+		}
+	}
+	run() // catch up straight away after a (re)start instead of waiting a whole tick
+	t := time.NewTicker(5 * time.Minute)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			n, err := svc.RunAutoPayouts(ctx, 200)
-			if err != nil {
-				log.Warn("auto-payout tick failed", "err", err.Error())
-				continue
-			}
-			if n > 0 {
-				log.Info("automatic payouts created", "count", n)
-			}
+			run()
 		}
 	}
 }

@@ -13,6 +13,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const areaInBusiness = `-- name: AreaInBusiness :one
+SELECT EXISTS (SELECT 1 FROM areas WHERE id = $1 AND business_id = $2)
+`
+
+type AreaInBusinessParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+func (q *Queries) AreaInBusiness(ctx context.Context, arg AreaInBusinessParams) (bool, error) {
+	row := q.db.QueryRow(ctx, areaInBusiness, arg.ID, arg.BusinessID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const assignTableMenuGroup = `-- name: AssignTableMenuGroup :exec
 INSERT INTO menu_group_tables (menu_group_id, table_id)
 VALUES ($1, $2)
@@ -72,6 +88,34 @@ func (q *Queries) CountTableScansSince(ctx context.Context, arg CountTableScansS
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const countTablesPage = `-- name: CountTablesPage :one
+SELECT count(*)::bigint FROM tables t
+WHERE t.business_id = $1
+  AND ($2::text IS NULL OR t.status = $2)
+  AND ($3::uuid IS NULL OR t.area_id = $3)
+  AND ($4::text IS NULL OR t.label ILIKE '%' || $4::text || '%'
+       OR EXISTS (SELECT 1 FROM areas a WHERE a.id = t.area_id AND a.name ILIKE '%' || $4::text || '%'))
+`
+
+type CountTablesPageParams struct {
+	BusinessID uuid.UUID
+	Status     *string
+	AreaID     pgtype.UUID
+	Search     *string
+}
+
+func (q *Queries) CountTablesPage(ctx context.Context, arg CountTablesPageParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countTablesPage,
+		arg.BusinessID,
+		arg.Status,
+		arg.AreaID,
+		arg.Search,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const deactivateTokensForTable = `-- name: DeactivateTokensForTable :exec
@@ -140,6 +184,52 @@ func (q *Queries) ListActiveTokensForBusiness(ctx context.Context, businessID uu
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTableIDsMatching = `-- name: ListTableIDsMatching :many
+SELECT t.id FROM tables t
+WHERE t.business_id = $1
+  AND ($2::text IS NULL OR t.status = $2)
+  AND ($3::uuid IS NULL OR t.area_id = $3)
+  AND ($4::text IS NULL OR t.label ILIKE '%' || $4::text || '%'
+       OR EXISTS (SELECT 1 FROM areas a WHERE a.id = t.area_id AND a.name ILIKE '%' || $4::text || '%'))
+ORDER BY t.label
+LIMIT $5
+`
+
+type ListTableIDsMatchingParams struct {
+	BusinessID uuid.UUID
+	Status     *string
+	AreaID     pgtype.UUID
+	Search     *string
+	Lim        int32
+}
+
+// The ids behind "Select all N tables": the same filters as the page, re-evaluated at execution time.
+func (q *Queries) ListTableIDsMatching(ctx context.Context, arg ListTableIDsMatchingParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listTableIDsMatching,
+		arg.BusinessID,
+		arg.Status,
+		arg.AreaID,
+		arg.Search,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -278,6 +368,99 @@ func (q *Queries) ListTablesForBusiness(ctx context.Context, arg ListTablesForBu
 	return items, nil
 }
 
+const listTablesPage = `-- name: ListTablesPage :many
+SELECT t.id, t.business_id, t.branch_id, t.area_id, t.label, t.seats, t.status, t.created_at, t.updated_at, t.tag, t.note, t.slug, t.qr_style, t.require_guest_name FROM tables t
+WHERE t.business_id = $1
+  AND ($2::text IS NULL OR t.status = $2)
+  AND ($3::uuid IS NULL OR t.area_id = $3)
+  AND ($4::text IS NULL OR t.label ILIKE '%' || $4::text || '%'
+       OR EXISTS (SELECT 1 FROM areas a WHERE a.id = t.area_id AND a.name ILIKE '%' || $4::text || '%'))
+ORDER BY t.label
+LIMIT $6 OFFSET $5
+`
+
+type ListTablesPageParams struct {
+	BusinessID uuid.UUID
+	Status     *string
+	AreaID     pgtype.UUID
+	Search     *string
+	RowOffset  int32
+	Lim        int32
+}
+
+// C-02 server-side paging: the same status/area filters as the full list plus a search over the table label
+// or its area name. Tenant-scoped on business_id.
+func (q *Queries) ListTablesPage(ctx context.Context, arg ListTablesPageParams) ([]Table, error) {
+	rows, err := q.db.Query(ctx, listTablesPage,
+		arg.BusinessID,
+		arg.Status,
+		arg.AreaID,
+		arg.Search,
+		arg.RowOffset,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Table{}
+	for rows.Next() {
+		var i Table
+		if err := rows.Scan(
+			&i.ID,
+			&i.BusinessID,
+			&i.BranchID,
+			&i.AreaID,
+			&i.Label,
+			&i.Seats,
+			&i.Status,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Tag,
+			&i.Note,
+			&i.Slug,
+			&i.QrStyle,
+			&i.RequireGuestName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const menuGroupLinksForTables = `-- name: MenuGroupLinksForTables :many
+SELECT table_id, menu_group_id FROM menu_group_tables WHERE table_id = ANY($1::text[]::uuid[])
+`
+
+type MenuGroupLinksForTablesRow struct {
+	TableID     uuid.UUID
+	MenuGroupID uuid.UUID
+}
+
+func (q *Queries) MenuGroupLinksForTables(ctx context.Context, tableIds []string) ([]MenuGroupLinksForTablesRow, error) {
+	rows, err := q.db.Query(ctx, menuGroupLinksForTables, tableIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MenuGroupLinksForTablesRow{}
+	for rows.Next() {
+		var i MenuGroupLinksForTablesRow
+		if err := rows.Scan(&i.TableID, &i.MenuGroupID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordTableScan = `-- name: RecordTableScan :exec
 
 INSERT INTO table_scans (business_id, branch_id, table_id, ua_class)
@@ -319,6 +502,44 @@ func (q *Queries) ResolveTableSlug(ctx context.Context, slug string) (ResolveTab
 	var i ResolveTableSlugRow
 	err := row.Scan(&i.ID, &i.BusinessID, &i.BranchID)
 	return i, err
+}
+
+const scansTodayForTables = `-- name: ScansTodayForTables :many
+SELECT table_id, count(*)::bigint AS n FROM table_scans
+WHERE business_id = $1 AND table_id = ANY($2::text[]::uuid[])
+  AND scanned_at >= $3
+GROUP BY table_id
+`
+
+type ScansTodayForTablesParams struct {
+	BusinessID uuid.UUID
+	TableIds   []string
+	Since      time.Time
+}
+
+type ScansTodayForTablesRow struct {
+	TableID uuid.UUID
+	N       int64
+}
+
+func (q *Queries) ScansTodayForTables(ctx context.Context, arg ScansTodayForTablesParams) ([]ScansTodayForTablesRow, error) {
+	rows, err := q.db.Query(ctx, scansTodayForTables, arg.BusinessID, arg.TableIds, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ScansTodayForTablesRow{}
+	for rows.Next() {
+		var i ScansTodayForTablesRow
+		if err := rows.Scan(&i.TableID, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const tableSlugTaken = `-- name: TableSlugTaken :one

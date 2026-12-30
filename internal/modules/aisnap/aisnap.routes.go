@@ -2,6 +2,8 @@ package aisnap
 
 import (
 	"context"
+
+	"github.com/google/uuid"
 	"log/slog"
 
 	"servd/backend/internal/platform/httpx"
@@ -30,6 +32,7 @@ type Deps struct {
 }
 
 type Module struct {
+	svc         *service
 	controller  *controller
 	repo        Repository
 	auth        gin.HandlerFunc
@@ -40,6 +43,7 @@ func New(d Deps) *Module {
 	repo := NewMongoRepo(d.Col)
 	svc := NewService(repo, d.AI, d.Queue, d.Gate, d.Publisher, d.Outbox, d.Currency, d.Log)
 	return &Module{
+		svc:         svc,
 		controller:  newController(svc, d.RU, d.Principal),
 		repo:        repo,
 		auth:        d.Auth,
@@ -64,5 +68,24 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		g.GET("", m.controller.list)
 		g.GET("/:id", m.controller.get)
 		g.POST("/:id/publish", m.controller.publish)
+		g.POST("/:id/retry", m.controller.retry)
 	}
+	// Draft photo sessions (C-05): add pages as they're taken, resume later, submit to read.
+	d := r.Group("/owner/aisnap/drafts")
+	d.Use(m.auth, m.requireEdit)
+	{
+		d.POST("", m.controller.createDraft)
+		d.POST("/:id/pages", m.controller.addPage)
+		d.DELETE("/:id/pages/:index", m.controller.removePage)
+		d.PUT("/:id/order", m.controller.reorderPages)
+		d.POST("/:id/submit", m.controller.submitDraft)
+		d.DELETE("/:id", m.controller.discardDraft)
+	}
+}
+
+// Drafts exposes the draft-attach seam (the phone handoff appends photos into the owner's draft).
+func (m *Module) Drafts() interface {
+	AttachPhoto(ctx context.Context, businessID uuid.UUID, draftID, ref string) error
+} {
+	return m.svc
 }

@@ -2,6 +2,9 @@ package table
 
 import (
 	"context"
+	"fmt"
+	"servd/backend/internal/platform/audit"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +49,70 @@ func (f *fakeRepo) Get(ctx context.Context, businessID, id uuid.UUID) (db.Table,
 	}
 	return t, true, nil
 }
+func (f *fakeRepo) matching(businessID uuid.UUID, flt TableListFilter) []db.Table {
+	var out []db.Table
+	for _, t := range f.tables {
+		if t.BusinessID != businessID {
+			continue
+		}
+		if flt.Status != nil && t.Status != *flt.Status {
+			continue
+		}
+		if flt.AreaID != nil && !(t.AreaID.Valid && t.AreaID.Bytes == *flt.AreaID) {
+			continue
+		}
+		if flt.Search != nil && !strings.Contains(strings.ToLower(t.Label), strings.ToLower(*flt.Search)) {
+			continue
+		}
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Label < out[j].Label })
+	return out
+}
+
+func (f *fakeRepo) ListPage(ctx context.Context, businessID uuid.UUID, flt TableListFilter, limit, offset int32) ([]db.Table, int64, error) {
+	all := f.matching(businessID, flt)
+	lo, hi := int(offset), int(offset+limit)
+	if lo > len(all) {
+		lo = len(all)
+	}
+	if hi > len(all) {
+		hi = len(all)
+	}
+	return all[lo:hi], int64(len(all)), nil
+}
+
+func (f *fakeRepo) ListIDsMatching(ctx context.Context, businessID uuid.UUID, flt TableListFilter, limit int32) ([]uuid.UUID, error) {
+	var out []uuid.UUID
+	for _, t := range f.matching(businessID, flt) {
+		if int32(len(out)) >= limit {
+			break
+		}
+		out = append(out, t.ID)
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) MenuGroupsForTables(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error) {
+	out := map[uuid.UUID][]uuid.UUID{}
+	for _, id := range ids {
+		out[id] = f.groups[id]
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) ScansTodayForTables(ctx context.Context, businessID uuid.UUID, ids []uuid.UUID, since time.Time) (map[uuid.UUID]int64, error) {
+	out := map[uuid.UUID]int64{}
+	for _, id := range ids {
+		out[id] = int64(f.scans[id])
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) AreaInBusiness(ctx context.Context, businessID, areaID uuid.UUID) (bool, error) {
+	return true, nil
+}
+
 func (f *fakeRepo) ListForBusiness(ctx context.Context, businessID uuid.UUID, flt TableListFilter) ([]db.Table, error) {
 	var out []db.Table
 	for _, t := range f.tables {
@@ -743,5 +810,111 @@ func TestTableViews_CarryTheQRLink(t *testing.T) {
 	}
 	if v := svc.Pause(ctx, biz, id).Value(); v.QRURL == nil {
 		t.Fatal("pause must keep the link")
+	}
+}
+
+// ---- C-02: paging + bulk ----
+
+type fakeAudit struct{ events []audit.Event }
+
+func (a *fakeAudit) Write(ctx context.Context, e audit.Event) error {
+	a.events = append(a.events, e)
+	return nil
+}
+
+func seedTables(f *fakeRepo, biz uuid.UUID, n int) []uuid.UUID {
+	ids := make([]uuid.UUID, 0, n)
+	for i := 0; i < n; i++ {
+		id := uuid.New()
+		f.tables[id] = db.Table{ID: id, BusinessID: biz, BranchID: uuid.New(), Label: fmt.Sprintf("T%02d", i+1), Seats: 2, Status: StatusActive}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func TestListPage_PagesAndTotals(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f)
+	biz := uuid.New()
+	seedTables(f, biz, 23)
+	seedTables(f, uuid.New(), 5) // another business — never counted
+	p1 := svc.ListPage(context.Background(), biz, TableListFilter{}, 1, 10)
+	if !p1.IsOk() || p1.Value().Total != 23 || len(p1.Value().Tables) != 10 || p1.Value().Tables[0].Label != "T01" {
+		t.Fatalf("page 1 wrong: %+v", p1.Value())
+	}
+	p3 := svc.ListPage(context.Background(), biz, TableListFilter{}, 3, 10)
+	if len(p3.Value().Tables) != 3 {
+		t.Fatalf("last page should hold 3, got %d", len(p3.Value().Tables))
+	}
+	q := "t2"
+	ps := svc.ListPage(context.Background(), biz, TableListFilter{Search: &q}, 1, 10)
+	if ps.Value().Total != 4 { // "t2" matches T20..T23 (T02 reads "t0" then "2")
+		t.Fatalf("search total = %d, want 4", ps.Value().Total)
+	}
+	if bad := svc.ListPage(context.Background(), biz, TableListFilter{}, 1, 7); bad.Value().PageSize != 10 {
+		t.Fatalf("an unsupported page size should fall back to 10, got %d", bad.Value().PageSize)
+	}
+}
+
+func TestBulk_PauseDeleteAllMatchingAndAudit(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f)
+	au := &fakeAudit{}
+	svc.WithAudit(au)
+	biz := uuid.New()
+	ids := seedTables(f, biz, 5)
+	other := seedTables(f, uuid.New(), 1)
+
+	// explicit ids incl. an already-paused one and a foreign-tenant id → per-table results, one audit entry
+	t0 := f.tables[ids[0]]
+	t0.Status = StatusPaused
+	f.tables[ids[0]] = t0
+	req := BulkReq{Action: BulkPause, IDs: []string{ids[0].String(), ids[1].String(), other[0].String()}}
+	res := svc.Bulk(context.Background(), biz, "user-1", req)
+	if !res.IsOk() {
+		t.Fatalf("bulk failed: %s", res.Failure().Code.Identity)
+	}
+	r := res.Value()
+	if r.Total != 3 || r.Succeeded != 2 || r.Failed != 1 {
+		t.Fatalf("want 2 ok (already-paused counts) + 1 failed (foreign tenant), got %+v", r)
+	}
+	if r.Results[2].OK || r.Results[2].Code != CodeTableNotFound.Identity {
+		t.Fatalf("a foreign-tenant id must report not-found, got %+v", r.Results[2])
+	}
+	if f.tables[other[0]].Status != StatusActive {
+		t.Fatalf("another tenant's table must be untouched")
+	}
+	if len(au.events) != 1 {
+		t.Fatalf("one audit entry per batch, got %d", len(au.events))
+	}
+
+	// all-matching delete re-evaluates the filter at execution time
+	q := "t0"
+	del := svc.Bulk(context.Background(), biz, "user-1", BulkReq{Action: BulkDelete, All: true, Filters: BulkFilters{Q: q}})
+	if !del.IsOk() || del.Value().Succeeded != 5 {
+		t.Fatalf("all-matching delete should remove all 5, got %+v", del.Value())
+	}
+	if len(f.matching(biz, TableListFilter{})) != 0 {
+		t.Fatalf("tables should be gone")
+	}
+}
+
+func TestBulk_ValidatesFirst(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f)
+	biz := uuid.New()
+	ids := seedTables(f, biz, 2)
+	assertFail(t, svc.Bulk(context.Background(), biz, "u", BulkReq{Action: "explode", IDs: []string{ids[0].String()}}), CodeBulkBadAction)
+	assertFail(t, svc.Bulk(context.Background(), biz, "u", BulkReq{Action: BulkPause}), CodeBulkNothing)
+	assertFail(t, svc.Bulk(context.Background(), biz, "u", BulkReq{Action: BulkPause, IDs: []string{"nope"}}), CodeValidation)
+	many := make([]string, BulkMaxTables+1)
+	for i := range many {
+		many[i] = uuid.NewString()
+	}
+	assertFail(t, svc.Bulk(context.Background(), biz, "u", BulkReq{Action: BulkPause, IDs: many}), CodeBulkTooMany)
+	bad := "not-a-uuid"
+	assertFail(t, svc.Bulk(context.Background(), biz, "u", BulkReq{Action: BulkMoveArea, IDs: []string{ids[0].String()}, Payload: BulkPayload{AreaID: &bad}}), CodeValidation)
+	if f.tables[ids[0]].Status != StatusActive {
+		t.Fatalf("a rejected request must change nothing")
 	}
 }

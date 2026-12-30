@@ -50,6 +50,7 @@ import (
 	"servd/backend/internal/platform/notify"
 	"servd/backend/internal/platform/otpdelivery"
 	"servd/backend/internal/platform/outbox"
+	"servd/backend/internal/platform/payoutalerts"
 	"servd/backend/internal/platform/pinref"
 	"servd/backend/internal/platform/postgres"
 	"servd/backend/internal/platform/providers"
@@ -169,13 +170,6 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		return nil, err
 	}
 	leadMod.Register(v1, demoLimiter.Middleware())
-
-	// Contact support (C-07): a public, per-IP rate-limited POST — the 404/error pages work signed out.
-	supportMod := support.New(support.Deps{Pool: pg.Pool(), RU: ru, Log: log})
-	if err := supportMod.Init(ctx); err != nil {
-		return nil, err
-	}
-	supportMod.Register(v1, demoLimiter.Middleware())
 
 	// Async OTP delivery: the request path issues the code into Redis + enqueues an outbox event; the
 	// worker (cmd/worker) sends it with retry/backoff, so a mail-provider outage can't stall login.
@@ -486,6 +480,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Auth:          identityMod.Authenticator(),
 		RequireOwner:  identityMod.RequireOwner(),
 		RequireActive: requireActiveBusiness,
+		// T2: managers (permission request-payouts) can ASK for a payout; owners approve.
+		RequireRequestPayouts: identityMod.RequirePerm(auth.PermRequestPayouts),
 		// C-08: a newly added payout account can receive payouts after this cooldown (default 24h; "0" disables).
 		AccountCooldown: payoutAccountCooldown(),
 		// C-08 T0: PIN references (verify route + route guards) — Redis-backed, lockout 5 wrong / 15 min.
@@ -523,6 +519,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		RequireTakeOrders:   identityMod.RequirePerm(auth.PermTakeOrders),
 		ScanLimiter:         scanLimiter.Middleware(),
 		Occupancy:           tableOccupancy{svc: orderMod.Service},
+		Audit:               auditLog,
 	})
 	if err := tableMod.Init(ctx); err != nil {
 		return nil, err
@@ -600,7 +597,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// AI-Snap "Snap with your phone" (C-05): a 10-minute, token-scoped handoff so a phone can add photos to the
 	// owner's AI-Snap job without logging in. Public phone routes are per-IP rate limited.
 	snapPhoneMod := snapphone.New(snapphone.Deps{
-		Redis: rc.Raw(), Presigner: uploadMod, RU: ru, Principal: menuPrincipal,
+		Drafts: aisnapMod.Drafts(),
+		Redis:  rc.Raw(), Presigner: uploadMod, RU: ru, Principal: menuPrincipal,
 		Auth: identityMod.Authenticator(), RequireOwner: identityMod.RequireOwner(),
 		PhoneBaseURL: getenvDefault("OWNER_BASE_URL", "https://owner.getservd.io"),
 	})
@@ -662,6 +660,46 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	}
 	adminMod.Register(v1)
 
+	// Support tickets (C-07). Public create (per-IP rate-limited; works signed out and links the ticket to the user when a
+	// token is present), the signed-in user's own conversations, and the team inbox (aud:admin + admin:support).
+	teamInbox := cfg.Mail.TeamRecipients
+	if len(teamInbox) == 0 {
+		teamInbox = []string{"team@getservd.io"}
+	}
+	supportMod := support.New(support.Deps{
+		Pool: pg.Pool(), RU: ru, Log: log,
+		Email:          registry,
+		TeamRecipients: teamInbox,
+		AppURL:         getenvDefault("OWNER_BASE_URL", "https://owner.getservd.io"),
+		Auth:           identityMod.Authenticator(),
+		OptionalAuth:   identityMod.OptionalAuthenticator(),
+		UserPrincipal: func(c *gin.Context) (uuid.UUID, uuid.UUID, bool) {
+			p, ok := identity.CurrentPrincipal(c)
+			if !ok || p.UserID == uuid.Nil {
+				return uuid.Nil, uuid.Nil, false
+			}
+			return p.UserID, p.BusinessID, true
+		},
+		AdminAuth:      adminMod.Authenticator(),
+		RequireSupport: adminMod.RequirePerm(auth.AdminPermSupport),
+		AdminPrincipal: func(c *gin.Context) (support.Admin, bool) {
+			p, ok := admin.CurrentAdmin(c)
+			if !ok {
+				return support.Admin{}, false
+			}
+			name := "Servd support"
+			var n string
+			if err := pg.Pool().QueryRow(c.Request.Context(), `SELECT COALESCE(NULLIF(name, ''), email) FROM admin_users WHERE id = $1`, p.AdminID).Scan(&n); err == nil && n != "" {
+				name = n
+			}
+			return support.Admin{ID: p.AdminID, Name: name}, true
+		},
+	})
+	if err := supportMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	supportMod.Register(v1, demoLimiter.Middleware())
+
 	// Wallet HTTP surface (sprint 015 §9/§10): the admin money console (Servd's own balances, a wallet
 	// directory by servd_account_number, a wallet's journal feed, an audited top-up from platform_funding,
 	// and freeze) + the owner Finance wallet read (available/pending). The posting engine + Reader are
@@ -676,6 +714,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		AdminAuth:         adminMod.Authenticator(),
 		RequireAdminMoney: adminMod.RequirePerm(auth.AdminPermMoney),
 		OwnerAuth:         identityMod.Authenticator(),
+		PinGuard:          payoutMod.PinGuard,
+		HasPin:            payoutMod.HasPin,
 		OwnerPrincipal: func(c *gin.Context) (string, bool) {
 			p, ok := identity.CurrentPrincipal(c)
 			if !ok {
@@ -717,10 +757,11 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 // BuildWorkerOutboxDispatcher is the worker's outbox dispatcher: OTP-delivery events go to the OTP
 // mailer (reads the live code from Redis, sends via the active provider); everything else goes to
 // the SSE fan-out as before.
-func BuildWorkerOutboxDispatcher(rdb *goredis.Client, reg *providers.Registry, sse outbox.Dispatcher, cfg config.Config, log *slog.Logger) outbox.Dispatcher {
+func BuildWorkerOutboxDispatcher(pool *pgxpool.Pool, rdb *goredis.Client, reg *providers.Registry, sse outbox.Dispatcher, cfg config.Config, log *slog.Logger) outbox.Dispatcher {
 	return otpdelivery.Mux{
-		OTP:     otpdelivery.NewDispatcher(auth.NewOTPStore(rdb), reg, log),
-		Default: sse,
+		OTP: otpdelivery.NewDispatcher(auth.NewOTPStore(rdb), reg, log),
+		// Everything else rides SSE; payout lifecycle events also email the owners (C-08 alerts).
+		Default: payoutalerts.New(pool, reg, sse, log),
 	}
 }
 

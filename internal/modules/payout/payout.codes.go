@@ -37,19 +37,21 @@ var (
 	CodePayoutNotFound  = codes.New("SV-PO-ERR-0011", "payout.not_found", codes.SevNotFound, http.StatusNotFound)
 
 	// business-rule conflicts
-	CodeUnverifiedAccount    = codes.New("SV-PO-ERR-0020", "payout.account_unverified", codes.SevConflict, http.StatusConflict)
-	CodeInsufficientFunds    = codes.New("SV-PO-ERR-0021", "payout.insufficient_funds", codes.SevConflict, http.StatusConflict)
-	CodeNotApprovable        = codes.New("SV-PO-ERR-0022", "payout.not_approvable", codes.SevConflict, http.StatusConflict)
-	CodeNameMismatch         = codes.New("SV-PO-ERR-0023", "payout.name_unresolved", codes.SevConflict, http.StatusConflict)
-	CodeAccountDuplicate     = codes.New("SV-PO-ERR-0024", "payout.account_duplicate", codes.SevConflict, http.StatusConflict)
-	CodeAccountChallengeGone = codes.New("SV-PO-ERR-0025", "payout.account_challenge_gone", codes.SevConflict, http.StatusConflict)
-	CodeAccountOTPWrong      = codes.New("SV-PO-ERR-0026", "payout.account_otp_wrong", codes.SevBodyValidation, http.StatusUnprocessableEntity)
-	CodeAccountOTPTooMany    = codes.New("SV-PO-ERR-0027", "payout.account_otp_too_many", codes.SevRateLimited, http.StatusTooManyRequests)
-	CodePinInvalid           = codes.New("SV-PO-ERR-0003", "payout.pin_invalid", codes.SevBodyValidation, http.StatusUnprocessableEntity)
-	CodePinRequired          = codes.New("SV-PO-ERR-0032", "payout.pin_required", codes.SevBodyValidation, http.StatusUnprocessableEntity)
-	CodePinWrong             = codes.New("SV-PO-ERR-0031", "payout.pin_wrong", codes.SevConflict, http.StatusConflict)
-	CodeAccountCoolingDown   = codes.New("SV-PO-ERR-0029", "payout.account_cooling_down", codes.SevConflict, http.StatusConflict)
-	CodeAccountOTPResend     = codes.New("SV-PO-ERR-0028", "payout.account_otp_resend_too_soon", codes.SevRateLimited, http.StatusTooManyRequests)
+	CodeUnverifiedAccount     = codes.New("SV-PO-ERR-0020", "payout.account_unverified", codes.SevConflict, http.StatusConflict)
+	CodeInsufficientFunds     = codes.New("SV-PO-ERR-0021", "payout.insufficient_funds", codes.SevConflict, http.StatusConflict)
+	CodeNotApprovable         = codes.New("SV-PO-ERR-0022", "payout.not_approvable", codes.SevConflict, http.StatusConflict)
+	CodeNameMismatch          = codes.New("SV-PO-ERR-0023", "payout.name_unresolved", codes.SevConflict, http.StatusConflict)
+	CodeAccountDuplicate      = codes.New("SV-PO-ERR-0024", "payout.account_duplicate", codes.SevConflict, http.StatusConflict)
+	CodeAccountChallengeGone  = codes.New("SV-PO-ERR-0025", "payout.account_challenge_gone", codes.SevConflict, http.StatusConflict)
+	CodeAccountOTPWrong       = codes.New("SV-PO-ERR-0026", "payout.account_otp_wrong", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeAccountOTPTooMany     = codes.New("SV-PO-ERR-0027", "payout.account_otp_too_many", codes.SevRateLimited, http.StatusTooManyRequests)
+	CodePinInvalid            = codes.New("SV-PO-ERR-0003", "payout.pin_invalid", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodePinRequired           = codes.New("SV-PO-ERR-0032", "payout.pin_required", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodePinWrong              = codes.New("SV-PO-ERR-0031", "payout.pin_wrong", codes.SevConflict, http.StatusConflict)
+	CodeManagersCannotRequest = codes.New("SV-PO-ERR-0034", "payout.managers_cannot_request", codes.SevForbidden, http.StatusForbidden)
+	CodeBelowMinimum          = codes.New("SV-PO-ERR-0033", "payout.below_minimum", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeAccountCoolingDown    = codes.New("SV-PO-ERR-0029", "payout.account_cooling_down", codes.SevConflict, http.StatusConflict)
+	CodeAccountOTPResend      = codes.New("SV-PO-ERR-0028", "payout.account_otp_resend_too_soon", codes.SevRateLimited, http.StatusTooManyRequests)
 
 	// provider / persistence
 	CodeProviderDown = codes.New("SV-PO-ERR-0030", "payout.provider_error", codes.SevServerFault, http.StatusBadGateway)
@@ -76,6 +78,8 @@ func init() {
 		"payout.pin_status":                  "Payout PIN status.",
 		"payout.pin_invalid":                 "The PIN must be exactly 4 digits.",
 		"payout.pin_wrong":                   "That current PIN is incorrect.",
+		"payout.managers_cannot_request":     "The owner has turned off payout requests from managers.",
+		"payout.below_minimum":               "That is below your minimum payout amount. Lower the minimum in Settings, or request a larger amount.",
 		"payout.pin_required":                "Enter your payout PIN to continue.",
 		"payout.account_cooling_down":        "This account was added recently. It can receive payouts 24 hours after it was added.",
 		"payout.account_challenge_gone":      "This confirmation has expired. Start adding the account again.",
@@ -107,6 +111,6 @@ func requiredMessageKeys() []string {
 		"payout.name_unresolved", "payout.provider_error", "payout.persist",
 		"payout.account_otp_sent", "payout.account_duplicate", "payout.account_challenge_gone",
 		"payout.account_otp_wrong", "payout.account_otp_too_many", "payout.account_otp_resend_too_soon",
-		"payout.account_cooling_down", "payout.pin_saved", "payout.pin_verified", "payout.pin_status", "payout.pin_invalid", "payout.pin_wrong", "payout.pin_required",
+		"payout.account_cooling_down", "payout.pin_saved", "payout.pin_verified", "payout.pin_status", "payout.pin_invalid", "payout.pin_wrong", "payout.pin_required", "payout.below_minimum", "payout.managers_cannot_request",
 	}
 }

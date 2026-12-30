@@ -15,6 +15,7 @@ type Repository interface {
 	Insert(ctx context.Context, d jobDoc) error
 	Get(ctx context.Context, businessID, id string) (jobDoc, bool, error)
 	List(ctx context.Context, businessID string, limit int64) ([]jobDoc, error)
+	Delete(ctx context.Context, businessID, id string) error
 	Update(ctx context.Context, d jobDoc) error
 	EnsureIndexes(ctx context.Context) error
 }
@@ -79,4 +80,13 @@ type controllerService interface {
 	GetJob(ctx context.Context, businessID uuid.UUID, id string) httpx.ServiceResult[JobView]
 	ListJobs(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]JobView]
 	Publish(ctx context.Context, businessID uuid.UUID, id string, req PublishReq) httpx.ServiceResult[JobView]
+
+	// Draft sessions (C-05): photos survive a refresh/crash; submitting reads them; a failed read can be retried.
+	CreateDraft(ctx context.Context, businessID uuid.UUID, req DraftReq) httpx.ServiceResult[JobView]
+	AddPage(ctx context.Context, businessID uuid.UUID, id string, req AddPageReq) httpx.ServiceResult[JobView]
+	RemovePage(ctx context.Context, businessID uuid.UUID, id string, index int) httpx.ServiceResult[JobView]
+	ReorderPages(ctx context.Context, businessID uuid.UUID, id string, req ReorderReq) httpx.ServiceResult[JobView]
+	SubmitDraft(ctx context.Context, businessID uuid.UUID, id string, req SubmitReq) httpx.ServiceResult[JobView]
+	RetryJob(ctx context.Context, businessID uuid.UUID, id string) httpx.ServiceResult[JobView]
+	DiscardDraft(ctx context.Context, businessID uuid.UUID, id string) httpx.ServiceResult[struct{}]
 }

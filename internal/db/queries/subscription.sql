@@ -76,10 +76,26 @@ SET remainder_minor = sqlc.arg(remainder_minor), updated_at = now()
 WHERE id = sqlc.arg(id)
 RETURNING *;
 
+-- name: SetSubscriptionPendingCharge :exec
+-- Park (or clear, with NULL) the in-flight renewal charge id (sprint 016 hardening). Set when a charge
+-- is still settling after the in-call poll; cleared when it reaches a terminal state.
+UPDATE subscriptions
+SET pending_charge_ref = sqlc.narg(pending_charge_ref), updated_at = now()
+WHERE id = sqlc.arg(id);
+
 -- name: GetSubscriptionByReference :one
 -- Resolve a pending subscription from the reference we minted at Start (echoed on the provider's
 -- card-setup webhook). Used by the payment_method.saved handler to find which subscription to activate.
 SELECT * FROM subscriptions WHERE id = sqlc.arg(id);
+
+-- name: GetSubscriptionByCustomerRef :one
+-- Resolve a subscription by the provider customer id we stored at card-setup (sprint 016). The real
+-- Bachs payment_method.saved event carries only the customer_id (no reference/metadata), so this is how
+-- the handler finds which subscription to activate. Prefers a pending_setup row (the one awaiting its
+-- card); if none, returns the most recent match so a re-save still resolves.
+SELECT * FROM subscriptions WHERE card_customer_ref = sqlc.arg(card_customer_ref)
+ORDER BY (status = 'pending_setup') DESC, updated_at DESC
+LIMIT 1;
 
 -- name: SetSubscriptionStatus :one
 UPDATE subscriptions

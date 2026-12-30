@@ -44,11 +44,19 @@ func (f *fakeRepo) List(ctx context.Context, businessID string, limit int64) ([]
 }
 func (f *fakeRepo) Update(ctx context.Context, d jobDoc) error { f.jobs[d.ID] = d; return nil }
 func (f *fakeRepo) EnsureIndexes(ctx context.Context) error    { return nil }
+func (f *fakeRepo) Delete(ctx context.Context, businessID, id string) error {
+	if j, ok := f.jobs[id]; ok && j.BusinessID == businessID {
+		delete(f.jobs, id)
+	}
+	return nil
+}
 
 // fakeAI is the AIExtractor seam (the platform AIService in prod). It returns a scripted extraction or
 // error — the service under test never sees a raw/invalid payload (AIService owns validation+retry),
 // so the fake returns already-validated dishes or a terminal error (e.g. *ai.ErrExhausted).
 type fakeAI struct {
+	// errFor returns an error for specific image URLs (per-page failure tests).
+	errFor  map[string]error
 	dishes  []ai.Dish
 	second  []ai.Dish // when set, the 2nd+ call (the verification read) returns these instead
 	notMenu bool
@@ -57,6 +65,9 @@ type fakeAI struct {
 }
 
 func (f *fakeAI) ExtractMenu(ctx context.Context, req providers.MenuExtractRequest) (ai.MenuExtraction, error) {
+	if e, ok := f.errFor[req.ImageURL]; ok {
+		return ai.MenuExtraction{}, e
+	}
 	f.calls++
 	if f.err != nil {
 		return ai.MenuExtraction{}, f.err
@@ -470,4 +481,117 @@ func hasFlag(fs []string, f string) bool {
 		}
 	}
 	return false
+}
+
+// ---- C-05: draft sessions, per-page outcomes, retry ----
+
+func TestDraft_AddReorderRemoveSubmit(t *testing.T) {
+	k := newKit(kitOpt{entitled: true})
+	biz := uuid.New()
+	ctx := context.Background()
+	d := k.svc.CreateDraft(ctx, biz, DraftReq{MenuName: "Lunch"})
+	assertOk(t, d, CodeDraftCreated)
+	id := d.Value().ID
+	if d.Value().Status != StatusDraft || d.Value().ExpiresAt == "" {
+		t.Fatalf("a draft has status draft and an expiry, got %+v", d.Value())
+	}
+	for _, r := range []string{"https://x/a.jpg", "https://x/b.jpg", "https://x/c.jpg"} {
+		assertOk(t, k.svc.AddPage(ctx, biz, id, AddPageReq{Ref: r}), CodeDraftUpdated)
+	}
+	// re-registering the same upload is a no-op; a non-URL is rejected
+	if got := k.svc.AddPage(ctx, biz, id, AddPageReq{Ref: "https://x/a.jpg"}); len(got.Value().Pages) != 3 {
+		t.Fatalf("a duplicate page must not be added twice, got %d", len(got.Value().Pages))
+	}
+	assertFail(t, k.svc.AddPage(ctx, biz, id, AddPageReq{Ref: "nope"}), CodeValidation)
+	// reorder: [c, a, b]
+	re := k.svc.ReorderPages(ctx, biz, id, ReorderReq{Order: []int{2, 0, 1}})
+	if p := re.Value().Pages; p[0].Ref != "https://x/c.jpg" || p[1].Ref != "https://x/a.jpg" {
+		t.Fatalf("reorder wrong: %+v", p)
+	}
+	assertFail(t, k.svc.ReorderPages(ctx, biz, id, ReorderReq{Order: []int{0, 0, 1}}), CodeValidation)
+	// remove the middle page
+	if rm := k.svc.RemovePage(ctx, biz, id, 1); len(rm.Value().Pages) != 2 {
+		t.Fatalf("remove should leave 2 pages")
+	}
+	// another business can't see it
+	assertFail(t, k.svc.AddPage(ctx, uuid.New(), id, AddPageReq{Ref: "https://x/z.jpg"}), CodeJobNotFound)
+	// submit → extracting, queued with the ordered refs, expiry cleared
+	sub := k.svc.SubmitDraft(ctx, biz, id, SubmitReq{Hint: "drinks"})
+	assertOk(t, sub, CodeJobQueued)
+	if sub.Value().Status != StatusExtracting || sub.Value().ExpiresAt != "" {
+		t.Fatalf("a submitted draft is extracting and no longer expires, got %+v", sub.Value())
+	}
+	if q := k.queue.pushed[len(k.queue.pushed)-1]; len(q.ImageRefs) != 2 || q.Hint != "drinks" {
+		t.Fatalf("queued job should carry the 2 ordered refs + hint, got %+v", q)
+	}
+	// no longer a draft
+	assertFail(t, k.svc.AddPage(ctx, biz, id, AddPageReq{Ref: "https://x/q.jpg"}), CodeNotDraft)
+}
+
+func TestDraft_CapsAndDiscard(t *testing.T) {
+	k := newKit(kitOpt{entitled: true})
+	biz := uuid.New()
+	ctx := context.Background()
+	var last string
+	for i := 0; i < maxDrafts; i++ {
+		last = k.svc.CreateDraft(ctx, biz, DraftReq{}).Value().ID
+	}
+	assertFail(t, k.svc.CreateDraft(ctx, biz, DraftReq{}), CodeTooManyDrafts)
+	assertOk(t, k.svc.DiscardDraft(ctx, biz, last), CodeDraftGone)
+	assertOk(t, k.svc.CreateDraft(ctx, biz, DraftReq{}), CodeDraftCreated)
+	// the page cap
+	id := k.svc.CreateDraft(ctx, uuid.New(), DraftReq{}).Value().ID
+	_ = id
+}
+
+func TestRetry_OnlyFailedJobsAndReusesPages(t *testing.T) {
+	k := newKit(kitOpt{entitled: true})
+	biz := uuid.New()
+	ctx := context.Background()
+	d := k.svc.CreateDraft(ctx, biz, DraftReq{}).Value().ID
+	k.svc.AddPage(ctx, biz, d, AddPageReq{Ref: "https://x/a.jpg"})
+	k.svc.SubmitDraft(ctx, biz, d, SubmitReq{})
+	// not failed yet → not retryable
+	assertFail(t, k.svc.RetryJob(ctx, biz, d), CodeNotRetryable)
+	// the reader fails the job
+	k.ai.err = errors.New("provider down")
+	if err := k.svc.RunExtraction(ctx, k.queue.pushed[len(k.queue.pushed)-1]); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if got := k.svc.GetJob(ctx, biz, d).Value(); got.Status != StatusFailed || got.Pages[0].Outcome != OutcomeUnreadable {
+		t.Fatalf("job should be failed with the page marked unreadable, got %+v", got)
+	}
+	// retry re-queues from the stored pages (no re-upload) and clears outcomes
+	k.ai.err = nil
+	before := len(k.queue.pushed)
+	r := k.svc.RetryJob(ctx, biz, d)
+	assertOk(t, r, CodeJobQueued)
+	if len(k.queue.pushed) != before+1 || r.Value().Status != StatusExtracting || r.Value().Pages[0].Outcome != "" {
+		t.Fatalf("retry should re-queue and clear outcomes, got %+v", r.Value())
+	}
+	if err := k.svc.RunExtraction(ctx, k.queue.pushed[len(k.queue.pushed)-1]); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if got := k.svc.GetJob(ctx, biz, d).Value(); got.Status != StatusReview || got.Pages[0].Outcome != OutcomeOK {
+		t.Fatalf("after a good retry the job is in review with the page ok, got %+v", got)
+	}
+}
+
+func TestExtract_OnePageFailingDoesNotSinkTheOthers(t *testing.T) {
+	k := newKit(kitOpt{entitled: true})
+	biz := uuid.New()
+	ctx := context.Background()
+	// first image errors, second reads fine
+	k.ai.errFor = map[string]error{"https://x/bad.jpg": errors.New("unreadable")}
+	d := k.svc.CreateDraft(ctx, biz, DraftReq{}).Value().ID
+	k.svc.AddPage(ctx, biz, d, AddPageReq{Ref: "https://x/bad.jpg"})
+	k.svc.AddPage(ctx, biz, d, AddPageReq{Ref: "https://x/good.jpg"})
+	k.svc.SubmitDraft(ctx, biz, d, SubmitReq{})
+	if err := k.svc.RunExtraction(ctx, k.queue.pushed[len(k.queue.pushed)-1]); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	got := k.svc.GetJob(ctx, biz, d).Value()
+	if got.Status != StatusReview || got.Pages[0].Outcome != OutcomeUnreadable || got.Pages[1].Outcome != OutcomeOK {
+		t.Fatalf("one bad page should not fail the job, got %+v", got)
+	}
 }

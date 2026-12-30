@@ -17,6 +17,12 @@ type Repository interface {
 	Get(ctx context.Context, businessID, id uuid.UUID) (db.Table, bool, error)
 	ListForBusiness(ctx context.Context, businessID uuid.UUID, f TableListFilter) ([]db.Table, error)
 	ListForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.Table, error)
+	// C-02: numbered paging + the ids behind an "all matching" bulk selection.
+	ListPage(ctx context.Context, businessID uuid.UUID, f TableListFilter, limit, offset int32) ([]db.Table, int64, error)
+	ListIDsMatching(ctx context.Context, businessID uuid.UUID, f TableListFilter, limit int32) ([]uuid.UUID, error)
+	MenuGroupsForTables(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error)
+	ScansTodayForTables(ctx context.Context, businessID uuid.UUID, ids []uuid.UUID, since time.Time) (map[uuid.UUID]int64, error)
+	AreaInBusiness(ctx context.Context, businessID, areaID uuid.UUID) (bool, error)
 	Update(ctx context.Context, p db.UpdateTableParams) (db.Table, error)
 	SetStatus(ctx context.Context, businessID, id uuid.UUID, status string) error
 	Delete(ctx context.Context, businessID, id uuid.UUID) error
@@ -72,6 +78,8 @@ type Resolver interface {
 type controllerService interface {
 	Create(ctx context.Context, businessID uuid.UUID, req CreateTableReq) httpx.ServiceResult[TableView]
 	List(ctx context.Context, businessID uuid.UUID, f TableListFilter) httpx.ServiceResult[[]TableView]
+	ListPage(ctx context.Context, businessID uuid.UUID, f TableListFilter, page, pageSize int32) httpx.ServiceResult[TablePageView]
+	Bulk(ctx context.Context, businessID uuid.UUID, actor string, req BulkReq) httpx.ServiceResult[BulkResult]
 	ListForBranch(ctx context.Context, businessID, branchID uuid.UUID) httpx.ServiceResult[[]TableView]
 	Get(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[TableView]
 	Update(ctx context.Context, businessID, id uuid.UUID, req UpdateTableReq) httpx.ServiceResult[TableView]

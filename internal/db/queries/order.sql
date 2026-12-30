@@ -129,7 +129,7 @@ ORDER BY placed_at DESC LIMIT sqlc.arg(lim);
 -- 200-row cap. The cursor is the last row of the previous page; NULL cursor = first page. Tie-break
 -- on id keeps the order total within one placed_at instant. Callers ask for lim+1 to detect "more".
 SELECT * FROM orders
-WHERE business_id = sqlc.arg(business_id)
+WHERE orders.business_id = sqlc.arg(business_id)
   AND (sqlc.narg(branch_id)::uuid IS NULL OR branch_id = sqlc.narg(branch_id))
   AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status))
   AND (sqlc.narg(from_ts)::timestamptz IS NULL OR placed_at >= sqlc.narg(from_ts))
@@ -142,6 +142,8 @@ WHERE business_id = sqlc.arg(business_id)
   )
   AND (sqlc.narg(amount_min)::bigint IS NULL OR total_minor >= sqlc.narg(amount_min))
   AND (sqlc.narg(amount_max)::bigint IS NULL OR total_minor <= sqlc.narg(amount_max))
+  AND (sqlc.narg(search)::text IS NULL OR ref ILIKE '%' || sqlc.narg(search)::text || '%'
+       OR orders.table_id IN (SELECT t.id FROM tables t WHERE t.business_id = orders.business_id AND t.label ILIKE '%' || sqlc.narg(search)::text || '%'))
   AND (sqlc.narg(table_ids)::text[] IS NULL OR table_id = ANY(sqlc.narg(table_ids)::text[]::uuid[]))
   AND (sqlc.narg(item_ids)::text[] IS NULL OR EXISTS (
         SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND ol.item_id = ANY(sqlc.narg(item_ids)::text[]::uuid[])))
@@ -150,7 +152,60 @@ WHERE business_id = sqlc.arg(business_id)
     OR (placed_at, id) < (sqlc.narg(cursor_placed_at)::timestamptz, sqlc.narg(cursor_id)::uuid)
   )
 ORDER BY placed_at DESC, id DESC
-LIMIT sqlc.arg(lim);
+LIMIT sqlc.arg(lim) OFFSET COALESCE(sqlc.narg(row_offset)::int, 0);
+
+-- name: CountOrdersArchive :one
+-- Total rows matching the SAME filters as ListOrdersArchive (no cursor/limit) — numbered paging
+-- ("Showing 8 of 412").
+SELECT count(*)::bigint FROM orders
+WHERE orders.business_id = sqlc.arg(business_id)
+  AND (sqlc.narg(branch_id)::uuid IS NULL OR branch_id = sqlc.narg(branch_id))
+  AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status))
+  AND (sqlc.narg(from_ts)::timestamptz IS NULL OR placed_at >= sqlc.narg(from_ts))
+  AND (sqlc.narg(to_ts)::timestamptz IS NULL OR placed_at <= sqlc.narg(to_ts))
+  AND (
+    (sqlc.narg(payment_states)::text[] IS NULL AND NOT sqlc.arg(want_voided)::bool)
+    OR (sqlc.narg(payment_states)::text[] IS NOT NULL AND payment_state = ANY(sqlc.narg(payment_states)::text[]))
+    OR (sqlc.arg(want_voided)::bool AND status = 'voided')
+  )
+  AND (sqlc.narg(amount_min)::bigint IS NULL OR total_minor >= sqlc.narg(amount_min))
+  AND (sqlc.narg(amount_max)::bigint IS NULL OR total_minor <= sqlc.narg(amount_max))
+  AND (sqlc.narg(search)::text IS NULL OR ref ILIKE '%' || sqlc.narg(search)::text || '%'
+       OR orders.table_id IN (SELECT t.id FROM tables t WHERE t.business_id = orders.business_id AND t.label ILIKE '%' || sqlc.narg(search)::text || '%'))
+  AND (sqlc.narg(table_ids)::text[] IS NULL OR table_id = ANY(sqlc.narg(table_ids)::text[]::uuid[]))
+  AND (sqlc.narg(item_ids)::text[] IS NULL OR EXISTS (
+        SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND ol.item_id = ANY(sqlc.narg(item_ids)::text[]::uuid[])));
+
+-- name: CountOrdersArchiveByState :many
+-- Tab totals: counts per payment state (+ voided as 'cancelled') under every filter EXCEPT the payment-state
+-- one, so "All · Paid · Refunded" stay meaningful while another tab is selected.
+SELECT (CASE WHEN status = 'voided' THEN 'cancelled' ELSE payment_state END)::text AS state, count(*)::bigint AS n
+FROM orders
+WHERE orders.business_id = sqlc.arg(business_id)
+  AND (sqlc.narg(branch_id)::uuid IS NULL OR branch_id = sqlc.narg(branch_id))
+  AND (sqlc.narg(from_ts)::timestamptz IS NULL OR placed_at >= sqlc.narg(from_ts))
+  AND (sqlc.narg(to_ts)::timestamptz IS NULL OR placed_at <= sqlc.narg(to_ts))
+  AND (sqlc.narg(amount_min)::bigint IS NULL OR total_minor >= sqlc.narg(amount_min))
+  AND (sqlc.narg(amount_max)::bigint IS NULL OR total_minor <= sqlc.narg(amount_max))
+  AND (sqlc.narg(search)::text IS NULL OR ref ILIKE '%' || sqlc.narg(search)::text || '%'
+       OR orders.table_id IN (SELECT t.id FROM tables t WHERE t.business_id = orders.business_id AND t.label ILIKE '%' || sqlc.narg(search)::text || '%'))
+  AND (sqlc.narg(table_ids)::text[] IS NULL OR table_id = ANY(sqlc.narg(table_ids)::text[]::uuid[]))
+  AND (sqlc.narg(item_ids)::text[] IS NULL OR EXISTS (
+        SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND ol.item_id = ANY(sqlc.narg(item_ids)::text[]::uuid[])))
+GROUP BY 1;
+
+-- name: ArchiveLineCounts :many
+-- Items per order for one archive page (sum of quantities).
+SELECT order_id, COALESCE(SUM(qty), 0)::bigint AS items
+FROM order_lines WHERE order_id = ANY(sqlc.arg(order_ids)::text[]::uuid[]) GROUP BY order_id;
+
+-- name: ArchivePaymentMethods :many
+-- The settling payment's method per order for one archive page (latest successful/refunded/partial payment).
+SELECT DISTINCT ON (order_id) order_id, method, provider
+FROM payments
+WHERE business_id = sqlc.arg(business_id) AND order_id = ANY(sqlc.arg(order_ids)::text[]::uuid[])
+  AND status IN ('successful','refunded','partial')
+ORDER BY order_id, paid_at DESC NULLS LAST, created_at DESC;
 
 -- name: SetOrderStatus :one
 UPDATE orders SET status = sqlc.arg(status),

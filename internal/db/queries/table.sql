@@ -30,6 +30,49 @@ WHERE business_id = sqlc.arg(business_id)
   AND (sqlc.narg(area_id)::uuid IS NULL OR area_id = sqlc.narg(area_id))
 ORDER BY label;
 
+-- name: ListTablesPage :many
+-- C-02 server-side paging: the same status/area filters as the full list plus a search over the table label
+-- or its area name. Tenant-scoped on business_id.
+SELECT t.* FROM tables t
+WHERE t.business_id = sqlc.arg(business_id)
+  AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status))
+  AND (sqlc.narg(area_id)::uuid IS NULL OR t.area_id = sqlc.narg(area_id))
+  AND (sqlc.narg(search)::text IS NULL OR t.label ILIKE '%' || sqlc.narg(search)::text || '%'
+       OR EXISTS (SELECT 1 FROM areas a WHERE a.id = t.area_id AND a.name ILIKE '%' || sqlc.narg(search)::text || '%'))
+ORDER BY t.label
+LIMIT sqlc.arg(lim) OFFSET sqlc.arg(row_offset);
+
+-- name: CountTablesPage :one
+SELECT count(*)::bigint FROM tables t
+WHERE t.business_id = sqlc.arg(business_id)
+  AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status))
+  AND (sqlc.narg(area_id)::uuid IS NULL OR t.area_id = sqlc.narg(area_id))
+  AND (sqlc.narg(search)::text IS NULL OR t.label ILIKE '%' || sqlc.narg(search)::text || '%'
+       OR EXISTS (SELECT 1 FROM areas a WHERE a.id = t.area_id AND a.name ILIKE '%' || sqlc.narg(search)::text || '%'));
+
+-- name: ListTableIDsMatching :many
+-- The ids behind "Select all N tables": the same filters as the page, re-evaluated at execution time.
+SELECT t.id FROM tables t
+WHERE t.business_id = sqlc.arg(business_id)
+  AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status))
+  AND (sqlc.narg(area_id)::uuid IS NULL OR t.area_id = sqlc.narg(area_id))
+  AND (sqlc.narg(search)::text IS NULL OR t.label ILIKE '%' || sqlc.narg(search)::text || '%'
+       OR EXISTS (SELECT 1 FROM areas a WHERE a.id = t.area_id AND a.name ILIKE '%' || sqlc.narg(search)::text || '%'))
+ORDER BY t.label
+LIMIT sqlc.arg(lim);
+
+-- name: MenuGroupLinksForTables :many
+SELECT table_id, menu_group_id FROM menu_group_tables WHERE table_id = ANY(sqlc.arg(table_ids)::text[]::uuid[]);
+
+-- name: ScansTodayForTables :many
+SELECT table_id, count(*)::bigint AS n FROM table_scans
+WHERE business_id = sqlc.arg(business_id) AND table_id = ANY(sqlc.arg(table_ids)::text[]::uuid[])
+  AND scanned_at >= sqlc.arg(since)
+GROUP BY table_id;
+
+-- name: AreaInBusiness :one
+SELECT EXISTS (SELECT 1 FROM areas WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id));
+
 -- name: ListTablesForBranch :many
 -- GAP 3: the floor staff (kitchen/waiter) need table labels/areas/seats for their branch, which the
 -- owner-only ListTablesForBusiness didn't give them. Branch-scoped so a staff token sees only its

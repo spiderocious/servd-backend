@@ -129,7 +129,8 @@ func (s *service) RunExtraction(ctx context.Context, j ExtractionJob) error {
 		return nil
 	}
 
-	cats, extractErr := s.extract(ctx, j.ImageRefs, j.Currency, j.Hint)
+	cats, outcomes, extractErr := s.extract(ctx, j.ImageRefs, j.Currency, j.Hint)
+	job.Pages = applyOutcomes(job, j.ImageRefs, outcomes) // per-page results, kept on success AND failure
 	if extractErr != nil {
 		// Distinguish "model gave invalid output 3×" (exhausted) from a hard provider/transport failure
 		// so the code trail is precise; both land the job in `failed` with the detail as failureReason.
@@ -170,20 +171,33 @@ func normName(n string) string { return strings.Join(strings.Fields(strings.ToLo
 // With price verification on, each image is read a second time and any dish whose price differs between
 // the two reads is flagged `price_unverified` (and its confidence capped) — silent wrong prices were the
 // worst failure on blurry/dark photos. Low-confidence / no-price dishes keep their review flags.
-func (s *service) extract(ctx context.Context, imageRefs []string, currency, hint string) ([]extractedCat, error) {
+func (s *service) extract(ctx context.Context, imageRefs []string, currency, hint string) ([]extractedCat, []string, error) {
 	var order []string
 	byName := map[string]*extractedCat{}
 	notMenu := 0
+	outcomes := make([]string, len(imageRefs))
+	var lastErr error
+	failed := 0
 
-	for _, ref := range imageRefs {
+	for idx, ref := range imageRefs {
 		req := providers.MenuExtractRequest{ImageURL: ref, Currency: currency, Hint: hint}
 		res, err := s.ai.ExtractMenu(ctx, req)
 		if err != nil {
-			return nil, err
+			// One unreadable page must not sink the others: record it and carry on; the job fails only if EVERY page does.
+			outcomes[idx] = OutcomeUnreadable
+			lastErr = err
+			failed++
+			continue
 		}
 		if res.NotMenu {
+			outcomes[idx] = OutcomeNotMenu
 			notMenu++
 			continue
+		}
+		if len(res.Dishes) == 0 {
+			outcomes[idx] = OutcomeNoDishes
+		} else {
+			outcomes[idx] = OutcomeOK
 		}
 
 		// second, independent read — best effort (its failure never fails the job).
@@ -225,14 +239,35 @@ func (s *service) extract(ctx context.Context, imageRefs []string, currency, hin
 			c.Dishes = append(c.Dishes, extractedDish{Name: d.Name, PriceMinor: d.PriceMinor, Confidence: conf, Flags: flags})
 		}
 	}
+	if failed == len(imageRefs) && lastErr != nil {
+		return nil, outcomes, lastErr
+	}
 	if notMenu == len(imageRefs) {
-		return nil, errNotAMenu
+		return nil, outcomes, errNotAMenu
 	}
 	cats := make([]extractedCat, 0, len(order))
 	for _, k := range order {
 		cats = append(cats, *byName[k])
 	}
-	return cats, nil
+	return cats, outcomes, nil
+}
+
+// applyOutcomes writes the per-page read results onto the job's pages (creating the page list from the refs for a
+// job that predates drafts). The slice is aligned with `refs`, which is the order the read ran in.
+func applyOutcomes(job jobDoc, refs []string, outcomes []string) []pageDoc {
+	pages := job.Pages
+	if len(pages) != len(refs) {
+		pages = make([]pageDoc, len(refs))
+		for i, r := range refs {
+			pages[i] = pageDoc{Ref: r}
+		}
+	}
+	for i := range pages {
+		if i < len(outcomes) {
+			pages[i].Outcome = outcomes[i]
+		}
+	}
+	return pages
 }
 
 // failJob flips a job to `failed`, records the reason, emits the failed event, and returns the given

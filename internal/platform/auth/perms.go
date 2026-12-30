@@ -18,13 +18,14 @@ const (
 	PermViewReports     = "view-reports"
 	PermManageStaff     = "manage-staff"
 	PermManageBranches  = "manage-branches"
+	PermRequestPayouts  = "request-payouts" // ask for a payout; an owner approves
 )
 
 // AllPerms is the full catalogue, served to the owner roles UI (GET /owner/permissions).
 var AllPerms = []string{
 	PermTakeOrders, PermTableCalls, PermMarkServed, PermEditOrders, PermCancelOrders,
 	PermCollectPayments, PermPrintBills, PermIssueRefunds, PermSoldOut, PermEditMenus,
-	PermManageTables, PermViewReports, PermManageStaff, PermManageBranches,
+	PermManageTables, PermViewReports, PermManageStaff, PermManageBranches, PermRequestPayouts,
 }
 
 // OwnerPerms is every permission — the owner role holds all of them and can't be changed.
@@ -62,12 +63,13 @@ const (
 	AdminPermMoney         = "admin:money"          // ledger/payout/refund/webhook-replay (§7d.iii)
 	AdminPermDashboards    = "admin:dashboards"     // ops dashboards + trace-a-code (§7e)
 	AdminPermCallReasons   = "admin:call-reasons"   // manage platform call reasons
+	AdminPermSupport       = "admin:support"        // the support inbox: read, reply, assign, note (C-07)
 )
 
 // AdminAllPerms is the full admin catalogue.
 var AdminAllPerms = []string{
 	AdminPermConfig, AdminPermProviders, AdminPermBusinesses, AdminPermUsers,
-	AdminPermMoney, AdminPermDashboards, AdminPermCallReasons,
+	AdminPermMoney, AdminPermDashboards, AdminPermCallReasons, AdminPermSupport,
 }
 
 // Admin roles.
@@ -86,7 +88,7 @@ func AdminRolePerms(role string) []string {
 		copy(out, AdminAllPerms)
 		return out
 	case AdminRoleSupport:
-		return []string{AdminPermBusinesses, AdminPermUsers, AdminPermDashboards, AdminPermCallReasons}
+		return []string{AdminPermBusinesses, AdminPermUsers, AdminPermDashboards, AdminPermCallReasons, AdminPermSupport}
 	case AdminRoleFinanceOps:
 		return []string{AdminPermMoney, AdminPermBusinesses, AdminPermDashboards}
 	case AdminRoleReadOnly:

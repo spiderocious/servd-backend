@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/modules/wallet"
 	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/providers"
@@ -174,4 +175,66 @@ func TestLifecycle_EnsureTrialing_GraceWindowNotChargedByScheduler(t *testing.T)
 	if gain := readSubRevenue(t, h).Amount() - before.Amount(); gain != 0 {
 		t.Fatalf("a pending_setup grace-window sub must NOT be charged, revenue moved by %d", gain)
 	}
+}
+
+// verifyOnlyProvider wraps the mock: ChargeAuthorization ERRORS (so if a parked renewal wrongly
+// re-charges, the test fails), but VerifyCharge reports success — so a renewal with a PARKED in-flight
+// charge finalizes by RE-VERIFYING, never re-charging (sprint 016 hardening).
+type verifyOnlyProvider struct{ *providers.MockPayment }
+
+func (verifyOnlyProvider) ChargeAuthorization(ctx context.Context, req providers.AuthChargeReq) (providers.ChargeResult, error) {
+	return providers.ChargeResult{}, context.Canceled // any error: a re-charge must NOT happen
+}
+func (verifyOnlyProvider) VerifyCharge(ctx context.Context, ref string) (providers.ChargeResult, error) {
+	return providers.ChargeResult{ProviderRef: ref, Status: "successful"}, nil
+}
+
+type verifyOnlySel struct{ p providers.PaymentProvider }
+
+func (s verifyOnlySel) Payment(ctx context.Context) (providers.PaymentProvider, error) { return s.p, nil }
+func (s verifyOnlySel) PaymentNamed(ctx context.Context, name string) (providers.PaymentProvider, error) {
+	return s.p, nil
+}
+
+func TestHardening_ParkedCharge_ReVerifiesWithoutRecharging(t *testing.T) {
+	h := testinfra.New(t)
+	ctx := context.Background()
+	mock := providers.NewMockPayment(testLog)
+	svc := NewService(NewRepo(h.Pool), verifyOnlySel{p: verifyOnlyProvider{mock}}, testLog)
+	biz := seedBusiness(t, h)
+
+	// an active sub with a card AND a PARKED in-flight charge, due now.
+	plan, _, _ := svc.repo.GetPlanByCode(ctx, "pro")
+	past := time.Now().Add(-time.Hour)
+	authRef, custRef, parked := "pm_card", "cust_x", "ch_parked_42"
+	sub, err := svc.repo.CreateSubscription(ctx, db.CreateSubscriptionParams{
+		BusinessID: biz, PlanID: plan.ID, Cycle: CycleMonthly, Status: StatusActive, Provider: "mock",
+		Purpose: PurposePlatformPlan, CardAuthRef: &authRef, CurrentPeriodEnd: &past,
+	})
+	if err != nil {
+		t.Fatalf("create sub: %v", err)
+	}
+	// stash the card customer + park the in-flight charge directly (as a prior tick would have)
+	if _, err := svc.repo.SetCardAuth(ctx, biz, sub.ID, authRef, custRef, "mock"); err != nil {
+		t.Fatalf("set card: %v", err)
+	}
+	if err := svc.repo.SetPendingCharge(ctx, sub.ID, parked); err != nil {
+		t.Fatalf("park charge: %v", err)
+	}
+
+	before := readSubRevenue(t, h)
+	if _, err := svc.RunDueRenewals(ctx, 10); err != nil {
+		t.Fatalf("RunDueRenewals: %v", err)
+	}
+	// the renewal must have finalized by RE-VERIFYING the parked charge (ChargeAuthorization errors, so
+	// if it had re-charged, no revenue would move and the sub would not advance).
+	if gain := readSubRevenue(t, h).Amount() - before.Amount(); gain != 1500000 {
+		t.Fatalf("parked-charge renewal revenue gain = %d, want 1500000 (re-verified, not re-charged)", gain)
+	}
+	var status, pending string
+	h.Pool.QueryRow(ctx, `SELECT status, COALESCE(pending_charge_ref,'') FROM subscriptions WHERE id=$1`, sub.ID).Scan(&status, &pending)
+	if status != StatusActive || pending != "" {
+		t.Fatalf("after finalize: status=%s pending=%q (want active + cleared)", status, pending)
+	}
+	assertBalanced(t, h)
 }

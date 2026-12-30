@@ -24,6 +24,8 @@ var (
 	CodeScanRecorded  = codes.New("SV-TBL-OK-0010", "table.scan_recorded", codes.SevOK, http.StatusOK)
 	CodeScanCount     = codes.New("SV-TBL-OK-0011", "table.scan_count", codes.SevOK, http.StatusOK)
 
+	CodeBulkDone = codes.New("SV-TBL-OK-0013", "table.bulk_done", codes.SevOK, http.StatusOK)
+
 	// validation
 	CodeSlugChecked = codes.New("SV-TBL-OK-0012", "table.slug_checked", codes.SevOK, http.StatusOK)
 
@@ -39,6 +41,10 @@ var (
 	// persistence
 	// note-2 #42: the table link (slug).
 	CodeSlugTaken = codes.New("SV-TBL-ERR-0022", "table.slug_taken", codes.SevConflict, http.StatusConflict)
+
+	CodeBulkTooMany   = codes.New("SV-TBL-ERR-0002", "table.bulk_too_many", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeBulkBadAction = codes.New("SV-TBL-ERR-0003", "table.bulk_bad_action", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeBulkNothing   = codes.New("SV-TBL-ERR-0004", "table.bulk_nothing", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 
 	CodePersist = codes.New("SV-TBL-ERR-0040", "table.persist", codes.SevServerFault, http.StatusInternalServerError)
 )
@@ -63,6 +69,10 @@ func init() {
 		"table.already_paused":  "That table is already paused.",
 		"table.already_active":  "That table is already active.",
 		"table.persist":         "Something went wrong with the table.",
+		"table.bulk_done":       "Done.",
+		"table.bulk_too_many":   "That is too many tables at once. Select up to 500.",
+		"table.bulk_bad_action": "That bulk action is not supported.",
+		"table.bulk_nothing":    "No tables to update.",
 	} {
 		messages.Register(messages.DefaultLocale, k, v)
 	}
@@ -74,5 +84,6 @@ func requiredMessageKeys() []string {
 		"table.paused", "table.resumed", "table.menu_groups_set", "table.qr", "table.scan_recorded",
 		"table.scan_count", "table.validation", "table.not_found", "table.already_paused",
 		"table.already_active", "table.persist", "table.slug_checked", "table.slug_taken",
+		"table.bulk_done", "table.bulk_too_many", "table.bulk_bad_action", "table.bulk_nothing",
 	}
 }

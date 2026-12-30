@@ -31,9 +31,9 @@ RETURNING *;
 
 -- name: CreatePayout :one
 INSERT INTO payouts (business_id, payout_account_id, amount_minor, currency, status,
-                     idempotency_key, requested_by)
+                     idempotency_key, requested_by, note)
 VALUES (sqlc.arg(business_id), sqlc.narg(payout_account_id), sqlc.arg(amount_minor),
-        sqlc.arg(currency), sqlc.arg(status), sqlc.arg(idempotency_key), sqlc.narg(requested_by))
+        sqlc.arg(currency), sqlc.arg(status), sqlc.arg(idempotency_key), sqlc.narg(requested_by), sqlc.narg(note))
 RETURNING *;
 
 -- name: GetPayout :one
@@ -119,3 +119,11 @@ INSERT INTO payout_pins (business_id, pin_hash, changed_at)
 VALUES (sqlc.arg(business_id), sqlc.arg(pin_hash), now())
 ON CONFLICT (business_id) DO UPDATE SET pin_hash = EXCLUDED.pin_hash, changed_at = now()
 RETURNING *;
+
+-- name: UserNamesByIDs :many
+-- Display names for the "Requested by" column (one read per list page).
+SELECT id, name FROM users WHERE business_id = sqlc.arg(business_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]);
+
+-- name: ManagersCanRequestPayouts :one
+-- The business's "Managers can request payouts" preference (default ON when never saved).
+SELECT COALESCE((SELECT (settings ->> 'managersCanRequestPayouts')::boolean FROM business_settings WHERE business_id = sqlc.arg(business_id)), true)::boolean;

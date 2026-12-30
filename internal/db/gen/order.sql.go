@@ -13,6 +13,77 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const archiveLineCounts = `-- name: ArchiveLineCounts :many
+SELECT order_id, COALESCE(SUM(qty), 0)::bigint AS items
+FROM order_lines WHERE order_id = ANY($1::text[]::uuid[]) GROUP BY order_id
+`
+
+type ArchiveLineCountsRow struct {
+	OrderID uuid.UUID
+	Items   int64
+}
+
+// Items per order for one archive page (sum of quantities).
+func (q *Queries) ArchiveLineCounts(ctx context.Context, orderIds []string) ([]ArchiveLineCountsRow, error) {
+	rows, err := q.db.Query(ctx, archiveLineCounts, orderIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ArchiveLineCountsRow{}
+	for rows.Next() {
+		var i ArchiveLineCountsRow
+		if err := rows.Scan(&i.OrderID, &i.Items); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const archivePaymentMethods = `-- name: ArchivePaymentMethods :many
+SELECT DISTINCT ON (order_id) order_id, method, provider
+FROM payments
+WHERE business_id = $1 AND order_id = ANY($2::text[]::uuid[])
+  AND status IN ('successful','refunded','partial')
+ORDER BY order_id, paid_at DESC NULLS LAST, created_at DESC
+`
+
+type ArchivePaymentMethodsParams struct {
+	BusinessID uuid.UUID
+	OrderIds   []string
+}
+
+type ArchivePaymentMethodsRow struct {
+	OrderID  pgtype.UUID
+	Method   string
+	Provider string
+}
+
+// The settling payment's method per order for one archive page (latest successful/refunded/partial payment).
+func (q *Queries) ArchivePaymentMethods(ctx context.Context, arg ArchivePaymentMethodsParams) ([]ArchivePaymentMethodsRow, error) {
+	rows, err := q.db.Query(ctx, archivePaymentMethods, arg.BusinessID, arg.OrderIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ArchivePaymentMethodsRow{}
+	for rows.Next() {
+		var i ArchivePaymentMethodsRow
+		if err := rows.Scan(&i.OrderID, &i.Method, &i.Provider); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const bumpPrepTarget = `-- name: BumpPrepTarget :one
 UPDATE orders SET prep_target_minutes = prep_target_minutes + $1, updated_at = now()
 WHERE id = $2 AND business_id = $3
@@ -108,6 +179,130 @@ func (q *Queries) CountAutoAdvanceCandidates(ctx context.Context, delaySeconds i
 	for rows.Next() {
 		var i CountAutoAdvanceCandidatesRow
 		if err := rows.Scan(&i.ID, &i.BusinessID, &i.BranchID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countOrdersArchive = `-- name: CountOrdersArchive :one
+SELECT count(*)::bigint FROM orders
+WHERE orders.business_id = $1
+  AND ($2::uuid IS NULL OR branch_id = $2)
+  AND ($3::text IS NULL OR status = $3)
+  AND ($4::timestamptz IS NULL OR placed_at >= $4)
+  AND ($5::timestamptz IS NULL OR placed_at <= $5)
+  AND (
+    ($6::text[] IS NULL AND NOT $7::bool)
+    OR ($6::text[] IS NOT NULL AND payment_state = ANY($6::text[]))
+    OR ($7::bool AND status = 'voided')
+  )
+  AND ($8::bigint IS NULL OR total_minor >= $8)
+  AND ($9::bigint IS NULL OR total_minor <= $9)
+  AND ($10::text IS NULL OR ref ILIKE '%' || $10::text || '%'
+       OR orders.table_id IN (SELECT t.id FROM tables t WHERE t.business_id = orders.business_id AND t.label ILIKE '%' || $10::text || '%'))
+  AND ($11::text[] IS NULL OR table_id = ANY($11::text[]::uuid[]))
+  AND ($12::text[] IS NULL OR EXISTS (
+        SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND ol.item_id = ANY($12::text[]::uuid[])))
+`
+
+type CountOrdersArchiveParams struct {
+	BusinessID    uuid.UUID
+	BranchID      pgtype.UUID
+	Status        *string
+	FromTs        *time.Time
+	ToTs          *time.Time
+	PaymentStates []string
+	WantVoided    bool
+	AmountMin     *int64
+	AmountMax     *int64
+	Search        *string
+	TableIds      []string
+	ItemIds       []string
+}
+
+// Total rows matching the SAME filters as ListOrdersArchive (no cursor/limit) — numbered paging
+// ("Showing 8 of 412").
+func (q *Queries) CountOrdersArchive(ctx context.Context, arg CountOrdersArchiveParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOrdersArchive,
+		arg.BusinessID,
+		arg.BranchID,
+		arg.Status,
+		arg.FromTs,
+		arg.ToTs,
+		arg.PaymentStates,
+		arg.WantVoided,
+		arg.AmountMin,
+		arg.AmountMax,
+		arg.Search,
+		arg.TableIds,
+		arg.ItemIds,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countOrdersArchiveByState = `-- name: CountOrdersArchiveByState :many
+SELECT (CASE WHEN status = 'voided' THEN 'cancelled' ELSE payment_state END)::text AS state, count(*)::bigint AS n
+FROM orders
+WHERE orders.business_id = $1
+  AND ($2::uuid IS NULL OR branch_id = $2)
+  AND ($3::timestamptz IS NULL OR placed_at >= $3)
+  AND ($4::timestamptz IS NULL OR placed_at <= $4)
+  AND ($5::bigint IS NULL OR total_minor >= $5)
+  AND ($6::bigint IS NULL OR total_minor <= $6)
+  AND ($7::text IS NULL OR ref ILIKE '%' || $7::text || '%'
+       OR orders.table_id IN (SELECT t.id FROM tables t WHERE t.business_id = orders.business_id AND t.label ILIKE '%' || $7::text || '%'))
+  AND ($8::text[] IS NULL OR table_id = ANY($8::text[]::uuid[]))
+  AND ($9::text[] IS NULL OR EXISTS (
+        SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND ol.item_id = ANY($9::text[]::uuid[])))
+GROUP BY 1
+`
+
+type CountOrdersArchiveByStateParams struct {
+	BusinessID uuid.UUID
+	BranchID   pgtype.UUID
+	FromTs     *time.Time
+	ToTs       *time.Time
+	AmountMin  *int64
+	AmountMax  *int64
+	Search     *string
+	TableIds   []string
+	ItemIds    []string
+}
+
+type CountOrdersArchiveByStateRow struct {
+	State string
+	N     int64
+}
+
+// Tab totals: counts per payment state (+ voided as 'cancelled') under every filter EXCEPT the payment-state
+// one, so "All · Paid · Refunded" stay meaningful while another tab is selected.
+func (q *Queries) CountOrdersArchiveByState(ctx context.Context, arg CountOrdersArchiveByStateParams) ([]CountOrdersArchiveByStateRow, error) {
+	rows, err := q.db.Query(ctx, countOrdersArchiveByState,
+		arg.BusinessID,
+		arg.BranchID,
+		arg.FromTs,
+		arg.ToTs,
+		arg.AmountMin,
+		arg.AmountMax,
+		arg.Search,
+		arg.TableIds,
+		arg.ItemIds,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountOrdersArchiveByStateRow{}
+	for rows.Next() {
+		var i CountOrdersArchiveByStateRow
+		if err := rows.Scan(&i.State, &i.N); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -739,7 +934,7 @@ func (q *Queries) ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]Orde
 
 const listOrdersArchive = `-- name: ListOrdersArchive :many
 SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name FROM orders
-WHERE business_id = $1
+WHERE orders.business_id = $1
   AND ($2::uuid IS NULL OR branch_id = $2)
   AND ($3::text IS NULL OR status = $3)
   AND ($4::timestamptz IS NULL OR placed_at >= $4)
@@ -752,15 +947,17 @@ WHERE business_id = $1
   )
   AND ($8::bigint IS NULL OR total_minor >= $8)
   AND ($9::bigint IS NULL OR total_minor <= $9)
-  AND ($10::text[] IS NULL OR table_id = ANY($10::text[]::uuid[]))
-  AND ($11::text[] IS NULL OR EXISTS (
-        SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND ol.item_id = ANY($11::text[]::uuid[])))
+  AND ($10::text IS NULL OR ref ILIKE '%' || $10::text || '%'
+       OR orders.table_id IN (SELECT t.id FROM tables t WHERE t.business_id = orders.business_id AND t.label ILIKE '%' || $10::text || '%'))
+  AND ($11::text[] IS NULL OR table_id = ANY($11::text[]::uuid[]))
+  AND ($12::text[] IS NULL OR EXISTS (
+        SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND ol.item_id = ANY($12::text[]::uuid[])))
   AND (
-    $12::timestamptz IS NULL
-    OR (placed_at, id) < ($12::timestamptz, $13::uuid)
+    $13::timestamptz IS NULL
+    OR (placed_at, id) < ($13::timestamptz, $14::uuid)
   )
 ORDER BY placed_at DESC, id DESC
-LIMIT $14
+LIMIT $16 OFFSET COALESCE($15::int, 0)
 `
 
 type ListOrdersArchiveParams struct {
@@ -773,10 +970,12 @@ type ListOrdersArchiveParams struct {
 	WantVoided     bool
 	AmountMin      *int64
 	AmountMax      *int64
+	Search         *string
 	TableIds       []string
 	ItemIds        []string
 	CursorPlacedAt *time.Time
 	CursorID       pgtype.UUID
+	RowOffset      *int32
 	Lim            int32
 }
 
@@ -796,10 +995,12 @@ func (q *Queries) ListOrdersArchive(ctx context.Context, arg ListOrdersArchivePa
 		arg.WantVoided,
 		arg.AmountMin,
 		arg.AmountMax,
+		arg.Search,
 		arg.TableIds,
 		arg.ItemIds,
 		arg.CursorPlacedAt,
 		arg.CursorID,
+		arg.RowOffset,
 		arg.Lim,
 	)
 	if err != nil {

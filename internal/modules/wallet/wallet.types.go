@@ -31,6 +31,9 @@ type SetAutoPayoutReq struct {
 	AccountID      string `json:"accountId"`
 	MinAmountMinor int64  `json:"minAmountMinor"`
 	Time           string `json:"time"`
+	// Frequency: "daily" (default) | "weekdays" | "weekly"; Weekday 0=Sun…6=Sat for weekly. Times are Lagos time.
+	Frequency string `json:"frequency"`
+	Weekday   int    `json:"weekday"`
 }
 
 // ===== wire responses =====
@@ -88,6 +91,16 @@ type AutoPayoutView struct {
 	AccountID      string `json:"accountId"`
 	MinAmountMinor int64  `json:"minAmountMinor"`
 	Time           string `json:"time"`
+	Frequency      string `json:"frequency"`
+	Weekday        int    `json:"weekday"`
+}
+
+func autoPayoutView(ap AutoPayout) AutoPayoutView {
+	ap.NormaliseSchedule()
+	return AutoPayoutView{
+		Enabled: ap.Enabled, AccountID: ap.AccountID, MinAmountMinor: ap.MinAmountMinor, Time: ap.Time,
+		Frequency: ap.Frequency, Weekday: ap.Weekday,
+	}
 }
 
 // ===== mappers =====

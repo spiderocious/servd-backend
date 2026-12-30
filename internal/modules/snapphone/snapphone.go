@@ -18,6 +18,7 @@ import (
 	"servd/backend/internal/platform/messages"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	goredis "github.com/redis/go-redis/v9"
 )
 
@@ -57,7 +58,15 @@ type Presigner interface {
 
 type PrincipalFunc func(c *gin.Context) (businessID, branchScope, userID string, ok bool)
 
+// DraftAttacher appends a photo to the owner's AI-Snap draft (aisnap.Module.Drafts()). Optional: without it (or without
+// a draft on the session) photos live only in the session's Redis list, as before.
+type DraftAttacher interface {
+	AttachPhoto(ctx context.Context, businessID uuid.UUID, draftID, ref string) error
+}
+
 type Deps struct {
+	// Drafts, when set, makes a phone photo land IN the owner's draft job so the desktop and the phone share one page list.
+	Drafts       DraftAttacher
 	Redis        *goredis.Client
 	Presigner    Presigner
 	RU           *httpx.ResponseUtil
@@ -113,7 +122,12 @@ func (m *Module) create(c *gin.Context) {
 	}
 	token := newToken()
 	ctx := c.Request.Context()
-	if err := m.d.Redis.HSet(ctx, key(token, "s"), "biz", biz, "user", user, "connected", "0").Err(); err != nil {
+	// An optional draft id ties the session to the owner's AI-Snap draft (body {"draftId": "..."}).
+	var body struct {
+		DraftID string `json:"draftId"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	if err := m.d.Redis.HSet(ctx, key(token, "s"), "biz", biz, "user", user, "connected", "0", "draft", strings.TrimSpace(body.DraftID)).Err(); err != nil {
 		m.d.RU.Fail(c, httpx.NewFailure(codes.ServerFault).WithDiagnostic(err.Error()))
 		return
 	}
@@ -213,6 +227,14 @@ func (m *Module) phoneAddPhoto(c *gin.Context) {
 		return
 	}
 	m.d.Redis.SRem(ctx, key(token, "allowed"), in.URL)
+	// Into the owner's draft too (best-effort: the Redis list below still reports the photo if the draft is gone).
+	if m.d.Drafts != nil {
+		draft, _ := m.d.Redis.HGet(ctx, key(token, "s"), "draft").Result()
+		biz, _ := m.d.Redis.HGet(ctx, key(token, "s"), "biz").Result()
+		if bid, err := uuid.Parse(biz); err == nil && draft != "" {
+			_ = m.d.Drafts.AttachPhoto(ctx, bid, draft, in.URL)
+		}
+	}
 	m.d.Redis.RPush(ctx, key(token, "photos"), in.URL)
 	m.d.Redis.Expire(ctx, key(token, "photos"), sessionTTL)
 	httpx.Result(m.d.RU, c, httpx.Ok(map[string]string{"url": in.URL}, CodePhotoAdded))

@@ -677,6 +677,23 @@ func (q *Queries) PendingToSweep(ctx context.Context, arg PendingToSweepParams) 
 	return items, nil
 }
 
+const setWalletAutoPayoutLastPeriod = `-- name: SetWalletAutoPayoutLastPeriod :exec
+UPDATE wallets
+SET scheme = jsonb_set(scheme, '{auto_payout,last_period}', to_jsonb($1::text), true), updated_at = now()
+WHERE id = $2 AND scheme ? 'auto_payout'
+`
+
+type SetWalletAutoPayoutLastPeriodParams struct {
+	Period   string
+	WalletID uuid.UUID
+}
+
+// Once-per-period guard for automatic payouts: stamps the Lagos day a payout was created for.
+func (q *Queries) SetWalletAutoPayoutLastPeriod(ctx context.Context, arg SetWalletAutoPayoutLastPeriodParams) error {
+	_, err := q.db.Exec(ctx, setWalletAutoPayoutLastPeriod, arg.Period, arg.WalletID)
+	return err
+}
+
 const setWalletScheme = `-- name: SetWalletScheme :one
 UPDATE wallets SET scheme = $1, updated_at = now() WHERE id = $2 RETURNING id, owner_type, owner_id, kind, type, currency, servd_account_no, scheme, limits, status, metadata, created_at, updated_at
 `

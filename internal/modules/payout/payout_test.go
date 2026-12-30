@@ -2,6 +2,7 @@ package payout
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -36,6 +37,9 @@ type fakeRepo struct {
 	// availInTx is what AvailableInTx returns inside the execute hold tx (BUG-06 solvency check).
 	// Default huge so the existing single-payout tests always pass the check; a test can lower it.
 	availInTx int64
+	// T2: user display names + the "managers can request" preference.
+	names       map[uuid.UUID]string
+	managersOff bool
 }
 
 func newFakeRepo() *fakeRepo {
@@ -104,9 +108,21 @@ func (f *fakeRepo) SetDefault(ctx context.Context, businessID, id uuid.UUID) (db
 func (f *fakeRepo) CreatePayout(ctx context.Context, p db.CreatePayoutParams) (db.Payout, error) {
 	po := db.Payout{ID: uuid.New(), BusinessID: p.BusinessID, PayoutAccountID: p.PayoutAccountID,
 		AmountMinor: p.AmountMinor, Currency: p.Currency, Status: p.Status, IdempotencyKey: p.IdempotencyKey,
-		RequestedBy: p.RequestedBy}
+		RequestedBy: p.RequestedBy, Note: p.Note, Reference: fmt.Sprintf("PO-%d", 1001+len(f.payouts))}
 	f.payouts[po.ID] = po
 	return po, nil
+}
+func (f *fakeRepo) UserNames(ctx context.Context, businessID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]string, error) {
+	out := map[uuid.UUID]string{}
+	for _, id := range ids {
+		if n, ok := f.names[id]; ok {
+			out[id] = n
+		}
+	}
+	return out, nil
+}
+func (f *fakeRepo) ManagersCanRequest(ctx context.Context, businessID uuid.UUID) (bool, error) {
+	return !f.managersOff, nil
 }
 func (f *fakeRepo) GetPayout(ctx context.Context, businessID, id uuid.UUID) (db.Payout, bool, error) {
 	p, ok := f.payouts[id]
@@ -121,7 +137,7 @@ func (f *fakeRepo) Approve(ctx context.Context, businessID, id, approvedBy uuid.
 		return db.Payout{}, false, nil
 	}
 	p.Status = StatusApproved
-	p.ApprovedBy = pgtype.UUID{Bytes: approvedBy, Valid: true}
+	p.ApprovedBy = pgtype.UUID{Bytes: approvedBy, Valid: approvedBy != uuid.Nil}
 	f.payouts[id] = p
 	return p, true, nil
 }
@@ -211,7 +227,13 @@ func (p scriptedProvider) Payment(ctx context.Context) (providers.PaymentProvide
 	return p.m, nil
 }
 
-type fakeBalances struct{ available int64 }
+type fakeBalances struct {
+	available int64
+	min       int64
+	cands     []wallet.AutoPayoutCandidate
+	// stamped records the periods MarkAutoPayoutRan was called with (shared across value copies).
+	stamped *[]string
+}
 
 func (b fakeBalances) Available(ctx context.Context, businessID uuid.UUID, cur money.Currency) (money.Money, error) {
 	return money.New(b.available, cur), nil
@@ -220,7 +242,27 @@ func (b fakeBalances) Available(ctx context.Context, businessID uuid.UUID, cur m
 // ListAutoPayouts: these unit tests exercise the manual request/approve/execute path, not auto-payout,
 // so the fake returns none.
 func (b fakeBalances) ListAutoPayouts(ctx context.Context, cur money.Currency) ([]wallet.AutoPayoutCandidate, error) {
-	return nil, nil
+	// Like the real reader, a candidate whose period is already stamped keeps its LastPeriod.
+	out := make([]wallet.AutoPayoutCandidate, len(b.cands))
+	copy(out, b.cands)
+	if b.stamped != nil {
+		for i := range out {
+			if n := len(*b.stamped); n > 0 {
+				out[i].Policy.LastPeriod = (*b.stamped)[n-1]
+			}
+		}
+	}
+	return out, nil
+}
+
+func (b fakeBalances) MarkAutoPayoutRan(ctx context.Context, walletID uuid.UUID, period string) error {
+	if b.stamped != nil {
+		*b.stamped = append(*b.stamped, period)
+	}
+	return nil
+}
+func (b fakeBalances) AutoPayoutMin(ctx context.Context, businessID uuid.UUID, cur money.Currency) (int64, error) {
+	return b.min, nil
 }
 
 // ============================ helpers ============================
@@ -721,4 +763,92 @@ func TestRequest_AccountCoolingDown(t *testing.T) {
 	a.UsableFrom = time.Now().Add(2 * time.Hour)
 	f.accounts[a.ID] = a
 	assertFail(t, svc.Request(context.Background(), biz, RequestReq{AccountID: a.ID.String(), AmountMinor: 100_000}), CodeAccountCoolingDown)
+}
+
+func TestRequest_BelowConfiguredMinimum(t *testing.T) {
+	f := newFakeRepo()
+	svc := NewService(f, newScriptedProvider(providers.OutcomeSuccess), fakeBalances{available: 1_000_000, min: 500_000}, StaticBanks{}, testLog)
+	biz := uuid.New()
+	a := f.seedAccount(biz, true)
+	assertFail(t, svc.Request(context.Background(), biz, RequestReq{AccountID: a.ID.String(), AmountMinor: 100_000}), CodeBelowMinimum)
+	assertOk(t, svc.Request(context.Background(), biz, RequestReq{AccountID: a.ID.String(), AmountMinor: 500_000}), CodePayoutRequested)
+}
+
+func TestRequest_RecordsRequesterNoteAndReference(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f, providers.OutcomeSuccess, 1_000_000)
+	biz, user := uuid.New(), uuid.New()
+	f.names = map[uuid.UUID]string{user: "Adaeze Okafor"}
+	a := f.seedAccount(biz, true)
+	res := svc.Request(context.Background(), biz, RequestReq{AccountID: a.ID.String(), AmountMinor: 100_000, Note: "Weekly payout", RequestedBy: &user})
+	assertOk(t, res, CodePayoutRequested)
+	if res.Value().Note == nil || *res.Value().Note != "Weekly payout" || res.Value().Reference == "" {
+		t.Fatalf("note + reference should be on the view, got %+v", res.Value())
+	}
+	list := svc.ListPayouts(context.Background(), biz)
+	if rb := list.Value()[0].RequestedBy; rb == nil || rb.Name != "Adaeze Okafor" {
+		t.Fatalf("the list should name the requester, got %+v", rb)
+	}
+	long := make([]rune, 141)
+	for i := range long {
+		long[i] = 'x'
+	}
+	assertFail(t, svc.Request(context.Background(), biz, RequestReq{AccountID: a.ID.String(), AmountMinor: 100_000, Note: string(long)}), CodeValidation)
+	// an automatic payout (no requester) reads as null
+	auto := svc.Request(context.Background(), biz, RequestReq{AccountID: a.ID.String(), AmountMinor: 100_000})
+	if auto.Value().RequestedBy != nil {
+		t.Fatalf("a payout with no requester has requestedBy null")
+	}
+}
+
+func TestRequestAsManager_RespectsOwnerSetting(t *testing.T) {
+	f := newFakeRepo()
+	svc := newSvc(f, providers.OutcomeSuccess, 1_000_000)
+	biz, mgr := uuid.New(), uuid.New()
+	a := f.seedAccount(biz, true)
+	req := RequestReq{AccountID: a.ID.String(), AmountMinor: 100_000, RequestedBy: &mgr}
+	assertOk(t, svc.RequestAsManager(context.Background(), biz, req), CodePayoutRequested)
+	f.managersOff = true
+	assertFail(t, svc.RequestAsManager(context.Background(), biz, req), CodeManagersCannotRequest)
+	// the request is NOT auto-approved
+	for _, p := range f.payouts {
+		if p.Status != StatusRequested {
+			t.Fatalf("a manager request must stay awaiting approval, got %s", p.Status)
+		}
+	}
+}
+
+// The automatic-payout loop: due → request + SYSTEM approval (approved_by stays NULL — it is a users FK, and a business
+// id is not a user; found by running the real worker), once per period even when run again.
+func TestRunAutoPayouts_CreatesOncePerPeriodAndApprovesAsSystem(t *testing.T) {
+	f := newFakeRepo()
+	biz := uuid.New()
+	a := f.seedAccount(biz, true)
+	stamped := []string{}
+	bal := fakeBalances{available: 5_000_000, stamped: &stamped, cands: []wallet.AutoPayoutCandidate{{
+		BusinessID: biz, WalletID: uuid.New(), Currency: money.NGN, Spendable: money.New(5_000_000, money.NGN),
+		Policy: wallet.AutoPayout{Enabled: true, AccountID: a.ID.String(), Time: "06:00", Frequency: wallet.FreqDaily, MinAmountMinor: 100},
+	}}}
+	svc := NewService(f, newScriptedProvider(providers.OutcomeSuccess), bal, StaticBanks{}, testLog)
+	svc.now = func() time.Time { return time.Date(2026, 12, 30, 9, 0, 0, 0, wallet.Lagos) }
+
+	n, err := svc.RunAutoPayouts(context.Background(), 10)
+	if err != nil || n != 1 {
+		t.Fatalf("first run should create 1 payout, got %d err=%v", n, err)
+	}
+	var po db.Payout
+	for _, p := range f.payouts {
+		po = p
+	}
+	if po.Status != StatusApproved || po.ApprovedBy.Valid || po.RequestedBy.Valid {
+		t.Fatalf("auto payout must be approved by the SYSTEM (NULL approver/requester), got %+v", po)
+	}
+	if len(stamped) != 1 || stamped[0] != "2026-12-30" {
+		t.Fatalf("the Lagos day should be stamped, got %v", stamped)
+	}
+	// run again the same day (a later tick): nothing new
+	n, _ = svc.RunAutoPayouts(context.Background(), 10)
+	if n != 0 || len(f.payouts) != 1 {
+		t.Fatalf("a second tick in the same period must not create another payout, got n=%d payouts=%d", n, len(f.payouts))
+	}
 }
