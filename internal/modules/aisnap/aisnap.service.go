@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"servd/backend/internal/platform/ai"
@@ -27,6 +28,9 @@ type ExtractionJob struct {
 	Currency   string   `json:"currency"`
 	Hint       string   `json:"hint"`
 }
+
+// extractConcurrency is how many pages are read at once (provider rate limits stay comfortable at 4).
+const extractConcurrency = 4
 
 // lowConfidence flags a dish for owner attention in review (RFC §3h.ii flags[]).
 const lowConfidence = 0.80
@@ -179,9 +183,44 @@ func (s *service) extract(ctx context.Context, imageRefs []string, currency, hin
 	var lastErr error
 	failed := 0
 
+	// Read the pages CONCURRENTLY (bounded): a 10-page menu used to take ~7 minutes read one after another with a
+	// verification pass each. Results are collected per page and merged below IN PAGE ORDER, so the output is the same.
+	type pageRead struct {
+		res    ai.MenuExtraction
+		second map[string]int64
+		err    error
+	}
+	reads := make([]pageRead, len(imageRefs))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, extractConcurrency)
 	for idx, ref := range imageRefs {
-		req := providers.MenuExtractRequest{ImageURL: ref, Currency: currency, Hint: hint}
-		res, err := s.ai.ExtractMenu(ctx, req)
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, ref string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			req := providers.MenuExtractRequest{ImageURL: ref, Currency: currency, Hint: hint}
+			res, err := s.ai.ExtractMenu(ctx, req)
+			if err != nil || res.NotMenu {
+				reads[idx] = pageRead{res: res, err: err}
+				return
+			}
+			// second, independent read — best effort (its failure never fails the job).
+			second := map[string]int64{}
+			if s.verify {
+				if r2, err2 := s.ai.ExtractMenu(ctx, req); err2 == nil && !r2.NotMenu {
+					for _, d := range r2.Dishes {
+						second[normName(d.Name)] = d.PriceMinor
+					}
+				}
+			}
+			reads[idx] = pageRead{res: res, second: second}
+		}(idx, ref)
+	}
+	wg.Wait()
+
+	for idx := range imageRefs {
+		res, err, second := reads[idx].res, reads[idx].err, reads[idx].second
 		if err != nil {
 			// One unreadable page must not sink the others: record it and carry on; the job fails only if EVERY page does.
 			outcomes[idx] = OutcomeUnreadable
@@ -198,16 +237,6 @@ func (s *service) extract(ctx context.Context, imageRefs []string, currency, hin
 			outcomes[idx] = OutcomeNoDishes
 		} else {
 			outcomes[idx] = OutcomeOK
-		}
-
-		// second, independent read — best effort (its failure never fails the job).
-		second := map[string]int64{}
-		if s.verify {
-			if r2, err2 := s.ai.ExtractMenu(ctx, req); err2 == nil && !r2.NotMenu {
-				for _, d := range r2.Dishes {
-					second[normName(d.Name)] = d.PriceMinor
-				}
-			}
 		}
 
 		for _, d := range res.Dishes {

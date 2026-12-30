@@ -17,6 +17,8 @@ const (
 	maxDrafts = 5
 	// draftTTL is how long an untouched draft is kept before the Mongo TTL index removes it.
 	draftTTL = 7 * 24 * time.Hour
+	// staleExtracting is how long a read may run before the owner can retry it.
+	staleExtracting = 10 * time.Minute
 )
 
 // DraftReq starts a photo session. Everything is optional; the name/group can also be given at submit.
@@ -238,7 +240,10 @@ func (s *service) RetryJob(ctx context.Context, businessID uuid.UUID, id string)
 	if !found {
 		return fail[JobView](CodeJobNotFound)
 	}
-	if job.Status != StatusFailed || len(job.SourceImageRefs) == 0 {
+	// Retryable: a failed read, or one stuck "extracting" for over staleExtracting (a worker restart/crash loses the
+	// in-flight queue item, and the job would otherwise sit there forever).
+	stale := job.Status == StatusExtracting && s.now().Sub(job.UpdatedAt) > staleExtracting
+	if (job.Status != StatusFailed && !stale) || len(job.SourceImageRefs) == 0 {
 		return fail[JobView](CodeNotRetryable)
 	}
 	job.Status = StatusExtracting

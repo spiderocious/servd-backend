@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 
 	"servd/backend/internal/platform/ai"
@@ -55,6 +56,7 @@ func (f *fakeRepo) Delete(ctx context.Context, businessID, id string) error {
 // error — the service under test never sees a raw/invalid payload (AIService owns validation+retry),
 // so the fake returns already-validated dishes or a terminal error (e.g. *ai.ErrExhausted).
 type fakeAI struct {
+	mu sync.Mutex
 	// errFor returns an error for specific image URLs (per-page failure tests).
 	errFor  map[string]error
 	dishes  []ai.Dish
@@ -68,14 +70,17 @@ func (f *fakeAI) ExtractMenu(ctx context.Context, req providers.MenuExtractReque
 	if e, ok := f.errFor[req.ImageURL]; ok {
 		return ai.MenuExtraction{}, e
 	}
+	f.mu.Lock()
 	f.calls++
+	n := f.calls
+	f.mu.Unlock()
 	if f.err != nil {
 		return ai.MenuExtraction{}, f.err
 	}
 	if f.notMenu {
 		return ai.MenuExtraction{NotMenu: true, NotMenuReason: "a plate of food"}, nil
 	}
-	if f.calls > 1 && f.second != nil {
+	if n > 1 && f.second != nil {
 		return ai.MenuExtraction{Dishes: f.second, Model: "fake"}, nil
 	}
 	return ai.MenuExtraction{Dishes: f.dishes, Model: "fake"}, nil
