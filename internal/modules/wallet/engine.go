@@ -49,6 +49,18 @@ func (e *Engine) Ensure(ctx context.Context, tx pgx.Tx, owner Owner, kind string
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return db.Wallet{}, fmt.Errorf("wallet: get %s wallet %s: %w", owner.Type, kind, err)
 	}
+	// First use of this pot. Two transactions creating it at once used to collide on the UNIQUE index, which
+	// aborts the whole transaction (so the "re-read" below could never run) and the caller saw a spurious
+	// failure — the first concurrent payments of a new restaurant. Serialise the creation per (owner, kind,
+	// currency) with a transaction-scoped advisory lock, then look again before inserting. QA 2026-12-31.
+	if _, lerr := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "wallet:"+owner.Type+":"+owner.ID.String()+":"+kind+":"+string(cur)); lerr != nil {
+		return db.Wallet{}, fmt.Errorf("wallet: lock %s wallet %s: %w", owner.Type, kind, lerr)
+	}
+	if w, err = q.GetBusinessWallet(ctx, db.GetBusinessWalletParams{
+		OwnerType: owner.Type, OwnerID: ownerIDArg(owner), Kind: kind, Currency: string(cur),
+	}); err == nil {
+		return w, nil
+	}
 	return e.insert(ctx, q, owner, kind, cur)
 }
 

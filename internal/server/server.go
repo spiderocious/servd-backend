@@ -339,6 +339,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		RequireSoldOut: superseded,
 		GuestLimiter:   menuGuestLimiter.Middleware(),
 		PreviewSecret:  cfg.JWTSecret,
+		Audit:          auditLog,
 	})
 	if err := menuMod.Init(ctx); err != nil {
 		return nil, err
@@ -1097,10 +1098,10 @@ func (s *Server) healthz(c *gin.Context) {
 	}
 	redisState := "ok"
 	if err := s.redis.Ping(c.Request.Context()); err != nil {
-		redisState = "unreachable" // noted, but not fatal (fail-open limiter)
+		redisState = "unreachable" // HTTP stays 200 (the limiter fails open) but the body says degraded so monitors can alarm
 	}
 	c.JSON(status, gin.H{
-		"status":   map[bool]string{true: "ok", false: "degraded"}[status == http.StatusOK],
+		"status":   map[bool]string{true: "ok", false: "degraded"}[status == http.StatusOK && redisState == "ok"],
 		"postgres": pgState,
 		"mongo":    mongoState,
 		"redis":    redisState,

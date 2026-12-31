@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -50,14 +51,49 @@ func (r *pgRepo) GetHeader(ctx context.Context, businessID uuid.UUID, phone stri
 	return row, err == nil, err
 }
 
-func (r *pgRepo) ListOrders(ctx context.Context, businessID uuid.UUID, phone string, limit, offset int32) ([]db.ListCustomerOrdersRow, error) {
+// pgUUID wraps an optional uuid for a nullable sqlc pgtype.UUID arg.
+func pgUUID(id *uuid.UUID) pgtype.UUID {
+	if id == nil {
+		return pgtype.UUID{}
+	}
+	return pgtype.UUID{Bytes: *id, Valid: true}
+}
+
+func optStr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func (r *pgRepo) ListOrders(ctx context.Context, businessID uuid.UUID, phone string, f OrderFilter, limit, offset int32) ([]db.ListCustomerOrdersRow, error) {
 	return r.q.ListCustomerOrders(ctx, db.ListCustomerOrdersParams{
-		BusinessID: businessID, Phone: &phone, Lim: limit, RowOffset: offset,
+		BusinessID:   businessID,
+		Phone:        &phone,
+		Search:       optStr(f.Search),
+		Since:        f.Since,
+		Until:        f.Until,
+		TableID:      pgUUID(f.TableID),
+		PaymentState: optStr(f.PaymentState),
+		Lim:          limit,
+		RowOffset:    offset,
 	})
 }
 
-func (r *pgRepo) CountOrders(ctx context.Context, businessID uuid.UUID, phone string) (int64, error) {
-	return r.q.CountCustomerOrders(ctx, db.CountCustomerOrdersParams{BusinessID: businessID, Phone: &phone})
+func (r *pgRepo) CountOrders(ctx context.Context, businessID uuid.UUID, phone string, f OrderFilter) (int64, error) {
+	return r.q.CountCustomerOrders(ctx, db.CountCustomerOrdersParams{
+		BusinessID:   businessID,
+		Phone:        &phone,
+		Search:       optStr(f.Search),
+		Since:        f.Since,
+		Until:        f.Until,
+		TableID:      pgUUID(f.TableID),
+		PaymentState: optStr(f.PaymentState),
+	})
+}
+
+func (r *pgRepo) ListOrderTables(ctx context.Context, businessID uuid.UUID, phone string) ([]db.ListCustomerOrderTablesRow, error) {
+	return r.q.ListCustomerOrderTables(ctx, db.ListCustomerOrderTablesParams{BusinessID: businessID, Phone: &phone})
 }
 
 func (r *pgRepo) ListUsualItems(ctx context.Context, businessID uuid.UUID, phone string, limit int32) ([]db.ListCustomerUsualItemsRow, error) {
@@ -78,4 +114,31 @@ func (r *pgRepo) ListNotes(ctx context.Context, businessID uuid.UUID, phone stri
 
 func (r *pgRepo) DeletePII(ctx context.Context, businessID uuid.UUID, phone string) (int64, error) {
 	return r.q.DeleteCustomerPII(ctx, db.DeleteCustomerPIIParams{BusinessID: businessID, Phone: &phone})
+}
+
+func (r *pgRepo) ListStaffNotes(ctx context.Context, businessID uuid.UUID, phone string, limit int32) ([]db.ListCustomerStaffNotesRow, error) {
+	return r.q.ListCustomerStaffNotes(ctx, db.ListCustomerStaffNotesParams{BusinessID: businessID, Phone: phone, Lim: limit})
+}
+
+func (r *pgRepo) CreateStaffNote(ctx context.Context, businessID, authorID uuid.UUID, phone, body string) (db.CreateCustomerStaffNoteRow, error) {
+	return r.q.CreateCustomerStaffNote(ctx, db.CreateCustomerStaffNoteParams{
+		BusinessID: businessID, Phone: phone, AuthorUserID: authorID, Body: body,
+	})
+}
+
+// authorNameFor resolves a just-created note's author display name (the create query returns only the
+// row; the thread read resolves names via the join, so for the create response we fetch the name once).
+func (r *pgRepo) authorNameFor(ctx context.Context, authorID uuid.UUID) (string, error) {
+	row, err := r.q.GetUserByID(ctx, authorID)
+	if noRows(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return row.Name, nil
+}
+
+func (r *pgRepo) DeleteStaffNotes(ctx context.Context, businessID uuid.UUID, phone string) (int64, error) {
+	return r.q.DeleteCustomerStaffNotes(ctx, db.DeleteCustomerStaffNotesParams{BusinessID: businessID, Phone: phone})
 }

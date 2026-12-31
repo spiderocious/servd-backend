@@ -91,6 +91,7 @@ type Querier interface {
 	CountBusinessCallReasons(ctx context.Context, businessID pgtype.UUID) (int64, error)
 	CountBusinessScansSince(ctx context.Context, arg CountBusinessScansSinceParams) (int64, error)
 	CountCustomRoles(ctx context.Context, businessID uuid.UUID) (int64, error)
+	// Count under the SAME filters as ListCustomerOrders (for "Showing N of M").
 	CountCustomerOrders(ctx context.Context, arg CountCustomerOrdersParams) (int64, error)
 	// Total distinct customers (phones) under the SAME filter as ListCustomers — for "Showing 6 of 48".
 	CountCustomers(ctx context.Context, arg CountCustomersParams) (int64, error)
@@ -133,6 +134,8 @@ type Querier interface {
 	CreateCall(ctx context.Context, arg CreateCallParams) (Call, error)
 	CreateCallReason(ctx context.Context, arg CreateCallReasonParams) (CallReason, error)
 	CreateCategory(ctx context.Context, arg CreateCategoryParams) (Category, error)
+	// Add a staff note to a customer's thread. Author is the signed-in staff member.
+	CreateCustomerStaffNote(ctx context.Context, arg CreateCustomerStaffNoteParams) (CreateCustomerStaffNoteRow, error)
 	CreateDevice(ctx context.Context, arg CreateDeviceParams) (Device, error)
 	// Generic async export-job engine (internal/platform/exportjob, note-01 #11). Producer-agnostic: the
 	// engine never knows what a job renders — `producer` names a registered Renderer, `kind`/`params` are
@@ -208,9 +211,13 @@ type Querier interface {
 	// "Delete customer": strip the name + phone from every order under this phone so the customer
 	// disappears from the Customers section, but the orders stay in reports (anonymised). Business-scoped.
 	DeleteCustomerPII(ctx context.Context, arg DeleteCustomerPIIParams) (int64, error)
+	// Remove a customer's staff notes when their PII is deleted (the customer disappears entirely).
+	DeleteCustomerStaffNotes(ctx context.Context, arg DeleteCustomerStaffNotesParams) (int64, error)
 	DeleteItem(ctx context.Context, arg DeleteItemParams) error
 	DeleteMembershipGrant(ctx context.Context, arg DeleteMembershipGrantParams) error
 	DeleteMenuGroup(ctx context.Context, arg DeleteMenuGroupParams) error
+	// Undo the per-item refund attribution when the provider refused the refund after the ledger posted.
+	DeleteRefundLines(ctx context.Context, refundID uuid.UUID) error
 	DeleteRole(ctx context.Context, arg DeleteRoleParams) error
 	DeleteScheduledShift(ctx context.Context, arg DeleteScheduledShiftParams) error
 	// Hard-delete a staff user, tenant-scoped. Returns the affected-row count so the service can tell a
@@ -448,8 +455,16 @@ type Querier interface {
 	// The "Note for kitchen" text this customer left across orders — only orders that actually carry a
 	// note. Newest first.
 	ListCustomerNotes(ctx context.Context, arg ListCustomerNotesParams) ([]ListCustomerNotesRow, error)
-	// One customer's order history (phone-scoped), newest first, paged. Table label resolved for display.
+	// The distinct tables this customer has ordered from (for the order-filter "Table" dropdown). Excludes
+	// takeaway (NULL table). Newest-used first by a simple label sort.
+	ListCustomerOrderTables(ctx context.Context, arg ListCustomerOrderTablesParams) ([]ListCustomerOrderTablesRow, error)
+	// One customer's order history (phone-scoped), newest first, paged. Optional filters (all narg, a NULL
+	// no-ops): search (order ref or a dish name on the order), a since/until date window on placed_at,
+	// a specific table, and a payment state. Table label resolved for display.
 	ListCustomerOrders(ctx context.Context, arg ListCustomerOrdersParams) ([]ListCustomerOrdersRow, error)
+	// The "Staff notes" thread on the customer sidebar (sprint 019 F3): team notes a staff member wrote
+	// about this guest, newest first, with the author's display name resolved from users.name.
+	ListCustomerStaffNotes(ctx context.Context, arg ListCustomerStaffNotesParams) ([]ListCustomerStaffNotesRow, error)
 	// "Usually orders": per-dish rollup for one customer — how many times each item was ordered, total
 	// spend on it, when last ordered, and the "usual choice" (the dish's most-frequent variation/modifier
 	// across this guest's orders, e.g. "Beef · extra yaji"). Top row (most ordered) is the "Top pick".
@@ -884,9 +899,11 @@ type Querier interface {
 	SumPartnerAccrualsSince(ctx context.Context, arg SumPartnerAccrualsSinceParams) (int64, error)
 	// The "Paid out so far" tile: total of this partner's completed payouts.
 	SumPartnerPaidOut(ctx context.Context, partnerID uuid.UUID) (SumPartnerPaidOutRow, error)
-	// Total already-refunded minor units for a payment: sum of DEBIT lines on the BUSINESS pending/available
-	// across that payment's refund journals. Used by the refund path to reject a cumulative over-refund.
-	// (Refund debits whichever of pending/available currently holds the net; both are the restaurant's.)
+	// Total GROSS minor units actually refunded for a payment, for the cumulative over-refund ceiling: what the
+	// refund journals credited back to the payer (platform external), minus what a reversal journal took back out
+	// when the provider refused that refund. (It used to sum the business net debits of refund journals only:
+	// that excluded the fee/VAT share, so the ceiling could be exceeded, and it never netted a refused refund,
+	// so one provider failure blocked later legitimate refunds. QA 2026-12-31.)
 	SumRefundedMinorForWalletPayment(ctx context.Context, paymentID pgtype.UUID) (int64, error)
 	// The signed-in sender's name + email (for prefill, the confirmation email and reply emails).
 	SupportUserContact(ctx context.Context, id uuid.UUID) (SupportUserContactRow, error)

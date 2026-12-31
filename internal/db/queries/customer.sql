@@ -80,7 +80,9 @@ WHERE o.business_id = sqlc.arg(business_id)
 GROUP BY o.guest_phone, o.business_id;
 
 -- name: ListCustomerOrders :many
--- One customer's order history (phone-scoped), newest first, paged. Table label resolved for display.
+-- One customer's order history (phone-scoped), newest first, paged. Optional filters (all narg, a NULL
+-- no-ops): search (order ref or a dish name on the order), a since/until date window on placed_at,
+-- a specific table, and a payment state. Table label resolved for display.
 SELECT
   o.id, o.ref, o.placed_at, o.total_minor, o.payment_state, o.status,
   t.label AS table_label,
@@ -90,14 +92,31 @@ LEFT JOIN tables t ON t.id = o.table_id
 WHERE o.business_id = sqlc.arg(business_id)
   AND o.guest_phone = sqlc.arg(phone)
   AND o.status <> 'voided'
+  AND (sqlc.narg(search)::text IS NULL
+       OR o.ref ILIKE '%' || sqlc.narg(search)::text || '%'
+       OR EXISTS (SELECT 1 FROM order_lines ol WHERE ol.order_id = o.id
+                  AND ol.item_name_snapshot ILIKE '%' || sqlc.narg(search)::text || '%'))
+  AND (sqlc.narg(since)::timestamptz IS NULL OR o.placed_at >= sqlc.narg(since)::timestamptz)
+  AND (sqlc.narg(until)::timestamptz IS NULL OR o.placed_at <= sqlc.narg(until)::timestamptz)
+  AND (sqlc.narg(table_id)::uuid IS NULL OR o.table_id = sqlc.narg(table_id)::uuid)
+  AND (sqlc.narg(payment_state)::text IS NULL OR o.payment_state = sqlc.narg(payment_state)::text)
 ORDER BY o.placed_at DESC
 LIMIT sqlc.arg(lim) OFFSET sqlc.arg(row_offset);
 
 -- name: CountCustomerOrders :one
+-- Count under the SAME filters as ListCustomerOrders (for "Showing N of M").
 SELECT COUNT(*)::bigint FROM orders o
 WHERE o.business_id = sqlc.arg(business_id)
   AND o.guest_phone = sqlc.arg(phone)
-  AND o.status <> 'voided';
+  AND o.status <> 'voided'
+  AND (sqlc.narg(search)::text IS NULL
+       OR o.ref ILIKE '%' || sqlc.narg(search)::text || '%'
+       OR EXISTS (SELECT 1 FROM order_lines ol WHERE ol.order_id = o.id
+                  AND ol.item_name_snapshot ILIKE '%' || sqlc.narg(search)::text || '%'))
+  AND (sqlc.narg(since)::timestamptz IS NULL OR o.placed_at >= sqlc.narg(since)::timestamptz)
+  AND (sqlc.narg(until)::timestamptz IS NULL OR o.placed_at <= sqlc.narg(until)::timestamptz)
+  AND (sqlc.narg(table_id)::uuid IS NULL OR o.table_id = sqlc.narg(table_id)::uuid)
+  AND (sqlc.narg(payment_state)::text IS NULL OR o.payment_state = sqlc.narg(payment_state)::text);
 
 -- name: ListCustomerUsualItems :many
 -- "Usually orders": per-dish rollup for one customer — how many times each item was ordered, total
@@ -169,4 +188,38 @@ LIMIT sqlc.arg(lim);
 -- disappears from the Customers section, but the orders stay in reports (anonymised). Business-scoped.
 UPDATE orders
 SET guest_name = NULL, guest_phone = NULL, updated_at = now()
+WHERE business_id = sqlc.arg(business_id) AND guest_phone = sqlc.arg(phone);
+
+-- name: ListCustomerOrderTables :many
+-- The distinct tables this customer has ordered from (for the order-filter "Table" dropdown). Excludes
+-- takeaway (NULL table). Newest-used first by a simple label sort.
+SELECT DISTINCT o.table_id AS table_id, t.label AS label
+FROM orders o
+JOIN tables t ON t.id = o.table_id
+WHERE o.business_id = sqlc.arg(business_id)
+  AND o.guest_phone = sqlc.arg(phone)
+  AND o.status <> 'voided'
+  AND o.table_id IS NOT NULL
+ORDER BY t.label;
+
+-- name: ListCustomerStaffNotes :many
+-- The "Staff notes" thread on the customer sidebar (sprint 019 F3): team notes a staff member wrote
+-- about this guest, newest first, with the author's display name resolved from users.name.
+SELECT n.id, n.body, n.created_at, COALESCE(u.name, '')::text AS author_name
+FROM customer_staff_notes n
+LEFT JOIN users u ON u.id = n.author_user_id
+WHERE n.business_id = sqlc.arg(business_id)
+  AND n.guest_phone = sqlc.arg(phone)
+ORDER BY n.created_at DESC
+LIMIT sqlc.arg(lim);
+
+-- name: CreateCustomerStaffNote :one
+-- Add a staff note to a customer's thread. Author is the signed-in staff member.
+INSERT INTO customer_staff_notes (business_id, guest_phone, author_user_id, body)
+VALUES (sqlc.arg(business_id), sqlc.arg(phone), sqlc.arg(author_user_id), sqlc.arg(body))
+RETURNING id, body, created_at;
+
+-- name: DeleteCustomerStaffNotes :execrows
+-- Remove a customer's staff notes when their PII is deleted (the customer disappears entirely).
+DELETE FROM customer_staff_notes
 WHERE business_id = sqlc.arg(business_id) AND guest_phone = sqlc.arg(phone);

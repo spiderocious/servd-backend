@@ -5,6 +5,8 @@ import (
 
 	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/money"
+
+	"github.com/google/uuid"
 )
 
 // --- wire types (owner Customers section) ---
@@ -54,12 +56,30 @@ type CustomerOrderRow struct {
 	Total        money.Money `json:"total"`
 }
 
-// CustomerOrders is the paged order-history payload.
+// CustomerOrders is the paged order-history payload. `tables` is the set of tables this customer has
+// used (for the order-filter "Table" dropdown); it does not change with the active filter.
 type CustomerOrders struct {
 	Orders   []CustomerOrderRow `json:"orders"`
 	Total    int64              `json:"total"`
 	Page     int                `json:"page"`
 	PageSize int                `json:"pageSize"`
+	Tables   []TableOption      `json:"tables"`
+}
+
+// OrderFilter is the optional order-history filter set (the "Filter orders" sheet). A zero value means
+// no filter. Dates are inclusive; TableID/PaymentState are matched exactly when set.
+type OrderFilter struct {
+	Search       string
+	Since        *time.Time
+	Until        *time.Time
+	TableID      *uuid.UUID
+	PaymentState string
+}
+
+// TableOption is one entry in the order-filter "Table" dropdown (the tables this customer has used).
+type TableOption struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
 }
 
 // UsualItemRow is a dish in the "Usually orders" tab.
@@ -91,6 +111,15 @@ type NoteRow struct {
 	PlacedAt   time.Time `json:"placedAt"`
 	TableLabel string    `json:"tableLabel"`
 	Note       string    `json:"note"`
+}
+
+// StaffNoteRow is one entry in the "Staff notes" thread on the customer sidebar — a note a staff
+// member wrote about this guest (distinct from the guest-left kitchen notes).
+type StaffNoteRow struct {
+	ID        string    `json:"id"`
+	Author    string    `json:"author"` // staff display name ("" if the author was removed)
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // --- mappers (row → wire) ---

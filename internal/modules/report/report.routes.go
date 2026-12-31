@@ -1,10 +1,10 @@
 package report
 
 import (
-	"servd/backend/internal/cosmos"
-	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"log/slog"
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 
 	"servd/backend/internal/platform/exportjob"
 	"servd/backend/internal/platform/httpx"
@@ -66,11 +66,11 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		g.GET("/sales/items", cosmos.Require(catalogue.PermReportSalesView), m.controller.salesItems)              // FLAG-21: per-item breakdown (?top=N)
 		g.GET("/sales/items/export", cosmos.Require(catalogue.PermReportExportCsv), m.controller.salesItemsExport) // #20: CSV export of the per-item sales
 		g.GET("/payments", cosmos.Require(catalogue.PermReportPaymentsView), m.controller.payments)
-		g.GET("/payments/items", cosmos.Require(catalogue.PermReportOrdersView), m.controller.paymentItems)              // #18: itemized per-payment history
-		g.GET("/payments/items/export", cosmos.Require(catalogue.PermReportExportCsv), m.controller.paymentItemsExport) // #20: CSV export of the payments history
+		g.GET("/payments/items", cosmos.RequireAny(catalogue.PermReportOrdersView, catalogue.PermReportPaymentsView), m.controller.paymentItems) // #18: itemized per-payment history
+		g.GET("/payments/items/export", cosmos.Require(catalogue.PermReportExportCsv), m.controller.paymentItemsExport)                          // #20: CSV export of the payments history
 		g.GET("/waiter-calls", cosmos.Require(catalogue.PermReportWaiterCallsView), m.controller.waiterCalls)
 		g.GET("/waiter-calls/breakdown", cosmos.Require(catalogue.PermReportWaiterCallsView), m.controller.waiterCallsBreakdown) // FLAG-21: by waiter + reason
-		g.GET("/prep-time", cosmos.Require(catalogue.PermReportPrepTimeView), m.controller.prepTime)                          // honest average kitchen prep time
+		g.GET("/prep-time", cosmos.Require(catalogue.PermReportPrepTimeView), m.controller.prepTime)                             // honest average kitchen prep time
 
 		// PDF export (sprint-013, note-01 #11) via the shared export engine: POST to enqueue, GET to
 		// poll/list. Each POST names the report kind; the controller maps it to the "report" producer.

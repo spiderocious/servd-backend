@@ -1,10 +1,10 @@
 package customer
 
 import (
-	"servd/backend/internal/cosmos"
-	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"log/slog"
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
@@ -53,10 +53,12 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	owner.Use(m.auth, m.requireManageTables)
 	{
 		owner.GET("", cosmos.Require(catalogue.PermCustomerList), m.controller.list)
-		owner.GET("/:phone", cosmos.Require(catalogue.PermCustomerOrdersView), m.controller.detail)
-		owner.GET("/:phone/orders", cosmos.Require(catalogue.PermCustomerNotesView), m.controller.orders)
-		owner.GET("/:phone/usual", cosmos.Require(catalogue.PermCustomerDelete), m.controller.usual)
-		owner.GET("/:phone/notes", cosmos.Require(catalogue.PermCustomerUsualView), m.controller.notes)
-		owner.DELETE("/:phone", cosmos.Require(catalogue.PermCustomerView), m.controller.del)
+		owner.GET("/:phone", cosmos.Require(catalogue.PermCustomerView), m.controller.detail)
+		owner.GET("/:phone/orders", cosmos.Require(catalogue.PermCustomerOrdersView), m.controller.orders)
+		owner.GET("/:phone/usual", cosmos.Require(catalogue.PermCustomerUsualView), m.controller.usual)
+		owner.GET("/:phone/notes", cosmos.Require(catalogue.PermCustomerNotesView), m.controller.notes)
+		owner.GET("/:phone/staff-notes", cosmos.Require(catalogue.PermCustomerNotesView), m.controller.staffNotes)
+		owner.POST("/:phone/staff-notes", cosmos.Require(catalogue.PermCustomerNotesView), m.controller.addStaffNote)
+		owner.DELETE("/:phone", cosmos.Require(catalogue.PermCustomerDelete), m.controller.del)
 	}
 }

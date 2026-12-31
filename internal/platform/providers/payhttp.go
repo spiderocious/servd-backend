@@ -138,6 +138,13 @@ func NewProviderErrorForTest(provider string, status int, code string) error {
 // ProviderErrorCode returns the provider's machine error code from an error if it is a
 // providerHTTPError (e.g. "EMAIL_NOT_DELIVERABLE"), else "". A caller uses it to map a specific,
 // actionable 4xx to a clean validation code.
+// IsProviderClientError reports whether err is a 4xx the provider answered (a refusal), as opposed to a
+// network failure, timeout or 5xx (an outage worth retrying).
+func IsProviderClientError(err error) bool {
+	var pe *providerHTTPError
+	return errors.As(err, &pe) && pe.Status >= 400 && pe.Status < 500
+}
+
 func ProviderErrorCode(err error) string {
 	var pe *providerHTTPError
 	if errors.As(err, &pe) {

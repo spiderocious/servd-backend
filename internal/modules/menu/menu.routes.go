@@ -4,6 +4,7 @@ import (
 	"context"
 	"servd/backend/internal/cosmos"
 	"servd/backend/internal/cosmos/catalogue"
+	"servd/backend/internal/platform/audit"
 
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
@@ -30,6 +31,8 @@ type Deps struct {
 	// PreviewSecret signs menu-preview tokens (the server passes its JWT secret; the module derives a
 	// purpose-separated key). Empty ⇒ preview links are disabled.
 	PreviewSecret string
+	// Audit is optional: one audit entry per bulk action (dishes / menus).
+	Audit audit.Writer
 }
 
 // Module is the assembled menu feature. Its Service is the pricing seam the order module uses.
@@ -47,6 +50,9 @@ func New(d Deps) *Module {
 	repo := NewRepo(d.Pool)
 	svc := NewService(repo, d.Tokens, d.Business, d.Currency)
 	svc.previewSecret = d.PreviewSecret
+	if d.Audit != nil {
+		svc = svc.WithAudit(d.Audit)
+	}
 	return &Module{
 		Service:        svc,
 		controller:     newController(svc, d.RU, d.Principal),
@@ -120,6 +126,16 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		ownerItems.PATCH("/:itemId", cosmos.Require(catalogue.PermMenuItemsUpdate), m.controller.updateItem)
 		ownerItems.DELETE("/:itemId", cosmos.Require(catalogue.PermMenuItemsDelete), m.controller.deleteItem)
 	}
+
+	// bulk actions over many dishes / many menus. Own prefixes so the static path never collides with the
+	// /:itemId and /:id wildcards above (same reason as /owner/table-bulk). Each action is re-checked against
+	// the single-row permission it stands for in the controller.
+	itemBulk := r.Group("/owner/item-bulk")
+	itemBulk.Use(m.auth, m.requireEdit)
+	itemBulk.POST("", cosmos.RequireAny(catalogue.PermMenuItemsCreate, catalogue.PermMenuItemsUpdate, catalogue.PermMenuItemsDelete), m.controller.itemsBulk)
+	groupBulk := r.Group("/owner/menu-group-bulk")
+	groupBulk.Use(m.auth, m.requireEdit)
+	groupBulk.POST("", cosmos.RequireAny(catalogue.PermMenuGroupsPublish, catalogue.PermMenuGroupsDelete), m.controller.groupsBulk)
 
 	// kitchen 86-board — auth + sold-out
 	kitchen := r.Group("/kitchen")

@@ -102,6 +102,8 @@ type TxRepository interface {
 	// apportioned refund line.
 	ListOrderLinesForPayment(ctx context.Context, paymentID uuid.UUID) ([]RefundableLine, error)
 	InsertRefundLine(ctx context.Context, in RefundLineWrite) error
+	// DeleteRefundLines removes one refund's per-item attribution (the provider refused it after the ledger posted).
+	DeleteRefundLines(ctx context.Context, refundID uuid.UUID) error
 	Enqueue(ctx context.Context, kind string, businessID, branchID *uuid.UUID, payload any) error
 }
 

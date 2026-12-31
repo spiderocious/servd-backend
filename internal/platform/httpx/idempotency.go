@@ -6,12 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"servd/backend/internal/platform/codes"
-	"servd/backend/internal/platform/logging"
 
 	"github.com/gin-gonic/gin"
 	goredis "github.com/redis/go-redis/v9"
@@ -31,6 +32,10 @@ var IdemMismatch = codes.New("SV-REQ-ERR-0010", "request.idempotency_mismatch", 
 
 // IdemMissing — a money endpoint was called without the required Idempotency-Key header.
 var IdemMissing = codes.New("SV-REQ-ERR-0011", "request.idempotency_missing", codes.SevBodyValidation, http.StatusBadRequest)
+
+// IdemUnavailable — the idempotency store (Redis) is unreachable, so a money endpoint cannot guarantee a retry
+// will not repeat the action. Such endpoints fail CLOSED (503) instead of running unprotected. QA 2026-12-31.
+var IdemUnavailable = codes.New("SV-REQ-ERR-0012", "request.idempotency_unavailable", codes.SevUpstream, http.StatusServiceUnavailable)
 
 type storedResponse struct {
 	Status      int             `json:"status"`
@@ -75,7 +80,13 @@ func Idempotency(rdb *goredis.Client, ru *ResponseUtil, scope string, require bo
 		redisKey := "idem:" + scope + ":" + key
 		ctx := c.Request.Context()
 
-		if existing, err := rdb.Get(ctx, redisKey).Bytes(); err == nil {
+		existing, gerr := rdb.Get(ctx, redisKey).Bytes()
+		if gerr != nil && !errors.Is(gerr, goredis.Nil) && require {
+			ru.FailCode(c, IdemUnavailable)
+			c.Abort()
+			return
+		}
+		if err := gerr; err == nil {
 			var sr storedResponse
 			if json.Unmarshal(existing, &sr) == nil {
 				if sr.RequestHash != reqHash {
@@ -86,7 +97,7 @@ func Idempotency(rdb *goredis.Client, ru *ResponseUtil, scope string, require bo
 				// replay the stored response verbatim
 				c.Data(sr.Status, "application/json; charset=utf-8", sr.Body)
 				c.Abort()
-				logging.FromContext(ctx, nil).Debug("idempotent replay", "scope", scope)
+				slog.Default().Debug("idempotent replay", "scope", scope) // was logging.FromContext(ctx, nil): nil logger => panic after the replay was already written
 				return
 			}
 		}

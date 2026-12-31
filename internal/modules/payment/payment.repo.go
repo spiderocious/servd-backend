@@ -193,6 +193,10 @@ func (r *txRepo) InsertRefundLine(ctx context.Context, in RefundLineWrite) error
 	})
 }
 
+func (r *txRepo) DeleteRefundLines(ctx context.Context, refundID uuid.UUID) error {
+	return r.q.DeleteRefundLines(ctx, refundID)
+}
+
 func (r *txRepo) Enqueue(ctx context.Context, kind string, businessID, branchID *uuid.UUID, payload any) error {
 	return outbox.Enqueue(ctx, r.tx, kind, businessID, branchID, payload)
 }

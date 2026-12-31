@@ -41,6 +41,9 @@ var (
 	CodePreviewLink  = codes.New("SV-MENU-OK-0020", "menu.preview_link", codes.SevOK, http.StatusCreated)
 	CodeGuestPreview = codes.New("SV-MENU-OK-0021", "menu.guest_preview", codes.SevOK, http.StatusOK)
 
+	// bulk actions over many dishes / many menus (POST /owner/item-bulk, /owner/menu-group-bulk)
+	CodeBulkDone = codes.New("SV-MENU-OK-0022", "menu.bulk_done", codes.SevOK, http.StatusOK)
+
 	// failures
 	CodeValidation    = codes.New("SV-MENU-ERR-0001", "menu.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 	CodeGroupNotFound = codes.New("SV-MENU-ERR-0002", "menu.group_not_found", codes.SevNotFound, http.StatusNotFound)
@@ -51,6 +54,9 @@ var (
 	// CodeMenuClosed: the table's menus are live but none is being served at this moment (outside every
 	// schedule window) — distinct from "nothing is published" (0004) so the guest is told to try later.
 	CodeMenuClosed       = codes.New("SV-MENU-ERR-0008", "menu.closed", codes.SevNotFound, http.StatusNotFound)
+	CodeBulkBadAction    = codes.New("SV-MENU-ERR-0009", "menu.bulk_bad_action", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeBulkNothing      = codes.New("SV-MENU-ERR-0010", "menu.bulk_nothing", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeBulkTooMany      = codes.New("SV-MENU-ERR-0011", "menu.bulk_too_many", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 	CodeCategoryNotFound = codes.New("SV-MENU-ERR-0007", "menu.category_not_found", codes.SevNotFound, http.StatusNotFound) // #23 update a missing/foreign category
 )
 
@@ -85,6 +91,10 @@ func init() {
 		"menu.closed":             "The menu isn't being served right now.",
 		"menu.bad_token":          "This table's menu link isn't active.",
 		"menu.persist":            "Something went wrong. Please try again.",
+		"menu.bulk_done":          "Done.",
+		"menu.bulk_bad_action":    "That bulk action is not supported.",
+		"menu.bulk_nothing":       "Nothing selected to update.",
+		"menu.bulk_too_many":      "That is too many at once. Select up to 500.",
 	} {
 		messages.Register(messages.DefaultLocale, k, v)
 	}
@@ -99,5 +109,6 @@ func requiredMessageKeys() []string {
 		"menu.availability_set", "menu.addon_saved", "menu.group_detail", "menu.preview_link", "menu.guest_preview",
 		"menu.validation", "menu.group_not_found", "menu.item_not_found", "menu.no_live_menu", "menu.closed",
 		"menu.bad_token", "menu.persist",
+		"menu.bulk_done", "menu.bulk_bad_action", "menu.bulk_nothing", "menu.bulk_too_many",
 	}
 }

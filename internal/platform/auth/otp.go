@@ -102,6 +102,22 @@ func (s *OTPStore) Verify(ctx context.Context, id, code string) error {
 	return nil
 }
 
+// Reinstate puts a just-consumed code back for the rest of its life. It is used when the code was valid but
+// the sign-in was refused for a reason that is not the person's fault (a paused membership): the person has
+// learned why, and once re-enabled they can use the same code or ask for a new one without the cooldown.
+func (s *OTPStore) Reinstate(ctx context.Context, id, code string) error {
+	if !isSixDigits(code) {
+		return nil // nothing was verified on this path (e.g. an identity token carried the sign-in)
+	}
+	pipe := s.rdb.TxPipeline()
+	pipe.Set(ctx, codeKey(id), code, s.ttl)
+	pipe.Del(ctx, resendKey(id), triesKey(id))
+	if _, err := pipe.Exec(ctx); err != nil {
+		return fmt.Errorf("otp reinstate: %w", err)
+	}
+	return nil
+}
+
 func gen6() string {
 	n, _ := rand.Int(rand.Reader, big.NewInt(1000000))
 	return fmt.Sprintf("%06d", n.Int64())

@@ -757,20 +757,23 @@ func (q *Queries) SetWalletStatus(ctx context.Context, arg SetWalletStatusParams
 }
 
 const sumRefundedMinorForWalletPayment = `-- name: SumRefundedMinorForWalletPayment :one
-SELECT COALESCE(SUM(l.amount_minor), 0)::bigint AS refunded
+SELECT COALESCE(SUM(CASE
+    WHEN j.kind = 'refund'   AND l.direction = 'credit' THEN l.amount_minor
+    WHEN j.kind = 'reversal' AND l.direction = 'debit'  THEN -l.amount_minor
+    ELSE 0 END), 0)::bigint AS refunded
 FROM journals j
 JOIN lines l ON l.journal_id = j.id
 JOIN wallets w ON w.id = l.wallet_id
 WHERE j.payment_id = $1
-  AND j.kind = 'refund'
-  AND w.owner_type = 'business'
-  AND w.kind IN ('available','pending')
-  AND l.direction = 'debit'
+  AND w.owner_type = 'platform'
+  AND w.kind = 'external'
 `
 
-// Total already-refunded minor units for a payment: sum of DEBIT lines on the BUSINESS pending/available
-// across that payment's refund journals. Used by the refund path to reject a cumulative over-refund.
-// (Refund debits whichever of pending/available currently holds the net; both are the restaurant's.)
+// Total GROSS minor units actually refunded for a payment, for the cumulative over-refund ceiling: what the
+// refund journals credited back to the payer (platform external), minus what a reversal journal took back out
+// when the provider refused that refund. (It used to sum the business net debits of refund journals only:
+// that excluded the fee/VAT share, so the ceiling could be exceeded, and it never netted a refused refund,
+// so one provider failure blocked later legitimate refunds. QA 2026-12-31.)
 func (q *Queries) SumRefundedMinorForWalletPayment(ctx context.Context, paymentID pgtype.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, sumRefundedMinorForWalletPayment, paymentID)
 	var refunded int64

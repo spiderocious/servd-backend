@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"servd/backend/internal/platform/audit"
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/money"
@@ -55,6 +56,7 @@ type service struct {
 	// previewSecret signs/verifies menu-preview tokens (see menu.preview.go). Empty ⇒ previews are off.
 	previewSecret string
 	now           func() time.Time // test clock; nil ⇒ time.Now
+	audit         audit.Writer     // optional: bulk actions write ONE audit entry per batch
 }
 
 func NewService(repo Repository, tokens TokenResolver, biz BusinessInfo, currency string) *service {

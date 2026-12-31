@@ -34,10 +34,12 @@ var (
 	errRefundChargeRefMissing = errors.New("payment: charge id not yet captured for this provider's refund")
 )
 
-// isUniqueViolation reports whether err is a Postgres unique-constraint violation (SQLSTATE 23505).
-func isUniqueViolation(err error) bool {
+// isOnePaymentPerOrderViolation is the ONE unique violation that means "this order was already settled": the
+// partial unique index on payments (one successful payment per order). Any other unique violation (a wallet,
+// a journal key) is a different problem and must not be reported to the cashier as "already paid".
+func isOnePaymentPerOrderViolation(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "uq_payment_one_successful_per_order"
 }
 
 type service struct {
@@ -238,6 +240,15 @@ func apportionRefund(refundID, paymentID uuid.UUID, orderID *uuid.UUID, amt int6
 // partial they are proportional to this slice. vatTotal is the order's frozen tax (0 for a taxless sale).
 // A ₦0 slice on any component is omitted (keeps every line positive).
 func refundLines(businessID uuid.UUID, cur money.Currency, gross, vatTotal, prior, amt int64) (lines []wallet.Entry, feeForThis, vatForThis int64) {
+	lines, feeForThis, vatForThis, _ = refundLinesSplit(businessID, cur, gross, vatTotal, prior, amt, 0)
+	return lines, feeForThis, vatForThis
+}
+
+// refundLinesSplit is refundLines with a pending budget: for a CARD payment still in its clearing window
+// the net lives in the business PENDING wallet (capture credits it there), so up to pendingBudget of the net
+// is debited from pending first and only the rest from available. pendingUsed is returned so a provider
+// failure can put the same buckets back. pendingBudget 0 reproduces the old behaviour exactly.
+func refundLinesSplit(businessID uuid.UUID, cur money.Currency, gross, vatTotal, prior, amt, pendingBudget int64) (lines []wallet.Entry, feeForThis, vatForThis, pendingUsed int64) {
 	// fee + vat are both tracked by CUMULATIVE share so the slices sum to EXACTLY the originals under
 	// integer truncation (a per-slice floor drifts by a minor unit — caught by the round-trip test).
 	// Each slice = cumulative(prior+amt) − cumulative(prior); the completing refund (prior+amt ≥ gross)
@@ -264,10 +275,22 @@ func refundLines(businessID uuid.UUID, cur money.Currency, gross, vatTotal, prio
 		lines = append(lines, wallet.Debit(plat, wallet.KindTaxHeld, money.New(vatForThis, cur)))
 	}
 	if netForThis > 0 {
-		lines = append(lines, wallet.Debit(biz, wallet.KindAvailable, money.New(netForThis, cur)))
+		pendingUsed = pendingBudget
+		if pendingUsed > netForThis {
+			pendingUsed = netForThis
+		}
+		if pendingUsed < 0 {
+			pendingUsed = 0
+		}
+		if pendingUsed > 0 {
+			lines = append(lines, wallet.Debit(biz, wallet.KindPending, money.New(pendingUsed, cur)))
+		}
+		if rest := netForThis - pendingUsed; rest > 0 {
+			lines = append(lines, wallet.Debit(biz, wallet.KindAvailable, money.New(rest, cur)))
+		}
 	}
 	lines = append(lines, wallet.Credit(plat, wallet.KindExternal, money.New(amt, cur)))
-	return lines, feeForThis, vatForThis
+	return lines, feeForThis, vatForThis, pendingUsed
 }
 
 // proRata returns floor(total * part / whole) with whole>0 (0 when whole<=0). Used to split VAT across
@@ -448,7 +471,7 @@ func (s *service) RecordCash(ctx context.Context, businessID uuid.UUID, req Reco
 			return fail[PaymentView](CodeAlreadyPaid)
 		case errors.Is(txErr, errOrderGone):
 			return fail[PaymentView](CodeOrderNotFound)
-		case isUniqueViolation(txErr):
+		case isOnePaymentPerOrderViolation(txErr):
 			// the partial unique index (one successful payment per order) rejected a racing
 			// second settle that slipped past the lock check — same outcome as already-paid.
 			return fail[PaymentView](CodeAlreadyPaid)
@@ -767,14 +790,17 @@ func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundRe
 	}
 
 	var (
-		out        db.Payment
-		amtMinor   int64
-		feeForThis int64 // fee portion reversed by this refund; threaded to reverseRefund
-		vatForThis int64 // VAT portion reversed by this refund; threaded to reverseRefund
-		orderState string
-		orderIDOpt *uuid.UUID
-		pref       string // the id sent to the provider as the refund target
-		cur        money.Currency
+		out         db.Payment
+		amtMinor    int64
+		feeForThis  int64  // fee portion reversed by this refund; threaded to reverseRefund
+		vatForThis  int64  // VAT portion reversed by this refund; threaded to reverseRefund
+		pendingUsed int64  // net taken from the business pending wallet (card still clearing); threaded to reverseRefund
+		prevStatus  string // payment status before this refund (restored if the provider refuses it)
+		prevOrder   string // order payment_state before this refund
+		orderState  string
+		orderIDOpt  *uuid.UUID
+		pref        string // the id sent to the provider as the refund target
+		cur         money.Currency
 	)
 	txErr := s.repo.Tx(ctx, func(tr TxRepository) error {
 		pmt, found, err := tr.LockPaymentForUpdate(ctx, businessID, paymentID)
@@ -794,6 +820,7 @@ func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundRe
 		if pmt.Status != StatusSuccessful && pmt.Status != StatusPartial {
 			return errRefundNotRefundable
 		}
+		prevStatus = pmt.Status
 		amtMinor = pmt.AmountMinor
 		if req.AmountMinor != nil {
 			amtMinor = *req.AmountMinor
@@ -812,6 +839,10 @@ func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundRe
 			return errRefundTooMuch
 		}
 		cur = money.Currency(pmt.Currency)
+		prevOrder = "paid"
+		if prior > 0 {
+			prevOrder = "partial"
+		}
 
 		if pmt.OrderID.Valid {
 			oid := uuid.UUID(pmt.OrderID.Bytes)
@@ -831,7 +862,16 @@ func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundRe
 		// the lock) lets the completing refund true fee + VAT up to exactly what capture took. vatTotal
 		// is the order's frozen tax (0 for a taxless/non-order payment).
 		vatTotal := orderVAT(ctx, tr.Tx(), orderIDOpt).Amount()
-		lines, fee, vat := refundLines(businessID, cur, pmt.AmountMinor, vatTotal, prior, amtMinor)
+		// A card payment's net sits in the business PENDING wallet until the clearing sweep moves it to
+		// available. Refund from pending first (QA decision 2026-12-31), then from available.
+		var pendingBudget int64
+		if pmt.Method == MethodCard {
+			if pb, perr := wallet.NewReader(tr.Tx()).Pending(ctx, businessID, cur); perr == nil {
+				pendingBudget = pb.Amount()
+			}
+		}
+		lines, fee, vat, pUsed := refundLinesSplit(businessID, cur, pmt.AmountMinor, vatTotal, prior, amtMinor, pendingBudget)
+		pendingUsed = pUsed
 		feeForThis = fee
 		vatForThis = vat
 		if _, err := wallet.Post(ctx, tr.Tx(), wallet.Spec{
@@ -894,6 +934,8 @@ func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundRe
 			return fail[PaymentView](CodeRefundTooMuch)
 		case errors.Is(txErr, errRefundChargeRefMissing):
 			return fail[PaymentView](CodeRefundChargeRefMissing)
+		case errors.Is(txErr, wallet.ErrOverdraw):
+			return fail[PaymentView](CodeRefundFundsShort)
 		}
 		return persist[PaymentView]("refund", txErr)
 	}
@@ -905,7 +947,11 @@ func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundRe
 	if _, rerr := refundProvider.Refund(ctx, providers.RefundReq{
 		ProviderRef: pref, Amount: money.New(amtMinor, cur), Reference: "refund-" + refundID.String(),
 	}); rerr != nil {
-		s.reverseRefund(ctx, businessID, refundID, cur, amtMinor, feeForThis, vatForThis)
+		s.log.Error("refund: provider refused", "refund", refundID.String(), "payment", paymentID.String(), "provider", refundProvider.Name(), "err", rerr.Error())
+		s.reverseRefund(ctx, businessID, refundID, cur, amtMinor, feeForThis, vatForThis, pendingUsed, paymentID, orderIDOpt, prevStatus, prevOrder)
+		if providers.IsProviderClientError(rerr) {
+			return fail[PaymentView](CodeRefundProviderDeclined) // the provider said no (4xx): not an outage, retrying will not help
+		}
 		return fail[PaymentView](CodeProviderDown)
 	}
 	return httpx.Ok(toPaymentView(out), CodeRefunded)
@@ -917,7 +963,7 @@ func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundRe
 // take the full amt back out of external — not credit the whole amount to available, which would
 // re-open the imbalance the split exists to prevent. Best-effort: a reversal failure is logged (the
 // imbalance gauge also surfaces it), never masked as success — the caller already returns provider-down.
-func (s *service) reverseRefund(ctx context.Context, businessID, refundID uuid.UUID, cur money.Currency, amtMinor, feeForThis, vatForThis int64) {
+func (s *service) reverseRefund(ctx context.Context, businessID, refundID uuid.UUID, cur money.Currency, amtMinor, feeForThis, vatForThis, pendingUsed int64, paymentID uuid.UUID, orderID *uuid.UUID, prevStatus, prevOrder string) {
 	biz := wallet.Business(businessID)
 	plat := wallet.Platform()
 	netForThis := amtMinor - feeForThis - vatForThis
@@ -933,16 +979,44 @@ func (s *service) reverseRefund(ctx context.Context, businessID, refundID uuid.U
 		lines = append(lines, wallet.Credit(plat, wallet.KindTaxHeld, money.New(vatForThis, cur)))
 	}
 	if netForThis > 0 {
-		lines = append(lines, wallet.Credit(biz, wallet.KindAvailable, money.New(netForThis, cur)))
+		back := pendingUsed
+		if back > netForThis {
+			back = netForThis
+		}
+		if back > 0 {
+			lines = append(lines, wallet.Credit(biz, wallet.KindPending, money.New(back, cur)))
+		}
+		if rest := netForThis - back; rest > 0 {
+			lines = append(lines, wallet.Credit(biz, wallet.KindAvailable, money.New(rest, cur)))
+		}
 	}
 	lines = append(lines, wallet.Debit(plat, wallet.KindExternal, money.New(amtMinor, cur)))
 	err := s.repo.Tx(ctx, func(tr TxRepository) error {
 		_, e := wallet.Post(ctx, tr.Tx(), wallet.Spec{
 			BusinessID: businessID, Kind: wallet.JKindReversal, IdempotencyKey: "refund-rev:" + refundID.String(),
-			Memo:  "refund reversal " + refundID.String(),
-			Lines: lines,
+			Memo:      "refund reversal " + refundID.String(),
+			PaymentID: &paymentID,
+			Lines:     lines,
 		})
-		return e
+		if e != nil {
+			return e
+		}
+		// The ledger is back; put the bookkeeping back too, so a refund the provider refused leaves no trace in
+		// the payment status, the order state or the per-item refund report (found by the real-Bachs QA run).
+		if e := tr.DeleteRefundLines(ctx, refundID); e != nil {
+			return e
+		}
+		if prevStatus != "" {
+			if e := tr.SetRefundStatus(ctx, businessID, paymentID, prevStatus); e != nil {
+				return e
+			}
+		}
+		if orderID != nil && prevOrder != "" {
+			if e := tr.SetOrderPaymentState(ctx, businessID, *orderID, prevOrder); e != nil {
+				return e
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		s.log.Error("refund provider failed AND reversal failed — needs reconciliation",

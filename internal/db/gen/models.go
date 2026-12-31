@@ -163,6 +163,15 @@ type Currency struct {
 	Active     bool
 }
 
+type CustomerStaffNote struct {
+	ID           uuid.UUID
+	BusinessID   uuid.UUID
+	GuestPhone   string
+	AuthorUserID uuid.UUID
+	Body         string
+	CreatedAt    time.Time
+}
+
 type Device struct {
 	ID         uuid.UUID
 	BusinessID uuid.UUID

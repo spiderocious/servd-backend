@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const countCustomerOrders = `-- name: CountCustomerOrders :one
@@ -17,15 +18,37 @@ SELECT COUNT(*)::bigint FROM orders o
 WHERE o.business_id = $1
   AND o.guest_phone = $2
   AND o.status <> 'voided'
+  AND ($3::text IS NULL
+       OR o.ref ILIKE '%' || $3::text || '%'
+       OR EXISTS (SELECT 1 FROM order_lines ol WHERE ol.order_id = o.id
+                  AND ol.item_name_snapshot ILIKE '%' || $3::text || '%'))
+  AND ($4::timestamptz IS NULL OR o.placed_at >= $4::timestamptz)
+  AND ($5::timestamptz IS NULL OR o.placed_at <= $5::timestamptz)
+  AND ($6::uuid IS NULL OR o.table_id = $6::uuid)
+  AND ($7::text IS NULL OR o.payment_state = $7::text)
 `
 
 type CountCustomerOrdersParams struct {
-	BusinessID uuid.UUID
-	Phone      *string
+	BusinessID   uuid.UUID
+	Phone        *string
+	Search       *string
+	Since        *time.Time
+	Until        *time.Time
+	TableID      pgtype.UUID
+	PaymentState *string
 }
 
+// Count under the SAME filters as ListCustomerOrders (for "Showing N of M").
 func (q *Queries) CountCustomerOrders(ctx context.Context, arg CountCustomerOrdersParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countCustomerOrders, arg.BusinessID, arg.Phone)
+	row := q.db.QueryRow(ctx, countCustomerOrders,
+		arg.BusinessID,
+		arg.Phone,
+		arg.Search,
+		arg.Since,
+		arg.Until,
+		arg.TableID,
+		arg.PaymentState,
+	)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -53,6 +76,38 @@ func (q *Queries) CountCustomers(ctx context.Context, arg CountCustomersParams) 
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const createCustomerStaffNote = `-- name: CreateCustomerStaffNote :one
+INSERT INTO customer_staff_notes (business_id, guest_phone, author_user_id, body)
+VALUES ($1, $2, $3, $4)
+RETURNING id, body, created_at
+`
+
+type CreateCustomerStaffNoteParams struct {
+	BusinessID   uuid.UUID
+	Phone        string
+	AuthorUserID uuid.UUID
+	Body         string
+}
+
+type CreateCustomerStaffNoteRow struct {
+	ID        uuid.UUID
+	Body      string
+	CreatedAt time.Time
+}
+
+// Add a staff note to a customer's thread. Author is the signed-in staff member.
+func (q *Queries) CreateCustomerStaffNote(ctx context.Context, arg CreateCustomerStaffNoteParams) (CreateCustomerStaffNoteRow, error) {
+	row := q.db.QueryRow(ctx, createCustomerStaffNote,
+		arg.BusinessID,
+		arg.Phone,
+		arg.AuthorUserID,
+		arg.Body,
+	)
+	var i CreateCustomerStaffNoteRow
+	err := row.Scan(&i.ID, &i.Body, &i.CreatedAt)
+	return i, err
 }
 
 const customerUsualTable = `-- name: CustomerUsualTable :one
@@ -106,6 +161,25 @@ type DeleteCustomerPIIParams struct {
 // disappears from the Customers section, but the orders stay in reports (anonymised). Business-scoped.
 func (q *Queries) DeleteCustomerPII(ctx context.Context, arg DeleteCustomerPIIParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteCustomerPII, arg.BusinessID, arg.Phone)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteCustomerStaffNotes = `-- name: DeleteCustomerStaffNotes :execrows
+DELETE FROM customer_staff_notes
+WHERE business_id = $1 AND guest_phone = $2
+`
+
+type DeleteCustomerStaffNotesParams struct {
+	BusinessID uuid.UUID
+	Phone      string
+}
+
+// Remove a customer's staff notes when their PII is deleted (the customer disappears entirely).
+func (q *Queries) DeleteCustomerStaffNotes(ctx context.Context, arg DeleteCustomerStaffNotesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteCustomerStaffNotes, arg.BusinessID, arg.Phone)
 	if err != nil {
 		return 0, err
 	}
@@ -240,6 +314,49 @@ func (q *Queries) ListCustomerNotes(ctx context.Context, arg ListCustomerNotesPa
 	return items, nil
 }
 
+const listCustomerOrderTables = `-- name: ListCustomerOrderTables :many
+SELECT DISTINCT o.table_id AS table_id, t.label AS label
+FROM orders o
+JOIN tables t ON t.id = o.table_id
+WHERE o.business_id = $1
+  AND o.guest_phone = $2
+  AND o.status <> 'voided'
+  AND o.table_id IS NOT NULL
+ORDER BY t.label
+`
+
+type ListCustomerOrderTablesParams struct {
+	BusinessID uuid.UUID
+	Phone      *string
+}
+
+type ListCustomerOrderTablesRow struct {
+	TableID pgtype.UUID
+	Label   string
+}
+
+// The distinct tables this customer has ordered from (for the order-filter "Table" dropdown). Excludes
+// takeaway (NULL table). Newest-used first by a simple label sort.
+func (q *Queries) ListCustomerOrderTables(ctx context.Context, arg ListCustomerOrderTablesParams) ([]ListCustomerOrderTablesRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerOrderTables, arg.BusinessID, arg.Phone)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCustomerOrderTablesRow{}
+	for rows.Next() {
+		var i ListCustomerOrderTablesRow
+		if err := rows.Scan(&i.TableID, &i.Label); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCustomerOrders = `-- name: ListCustomerOrders :many
 SELECT
   o.id, o.ref, o.placed_at, o.total_minor, o.payment_state, o.status,
@@ -250,15 +367,28 @@ LEFT JOIN tables t ON t.id = o.table_id
 WHERE o.business_id = $1
   AND o.guest_phone = $2
   AND o.status <> 'voided'
+  AND ($3::text IS NULL
+       OR o.ref ILIKE '%' || $3::text || '%'
+       OR EXISTS (SELECT 1 FROM order_lines ol WHERE ol.order_id = o.id
+                  AND ol.item_name_snapshot ILIKE '%' || $3::text || '%'))
+  AND ($4::timestamptz IS NULL OR o.placed_at >= $4::timestamptz)
+  AND ($5::timestamptz IS NULL OR o.placed_at <= $5::timestamptz)
+  AND ($6::uuid IS NULL OR o.table_id = $6::uuid)
+  AND ($7::text IS NULL OR o.payment_state = $7::text)
 ORDER BY o.placed_at DESC
-LIMIT $4 OFFSET $3
+LIMIT $9 OFFSET $8
 `
 
 type ListCustomerOrdersParams struct {
-	BusinessID uuid.UUID
-	Phone      *string
-	RowOffset  int32
-	Lim        int32
+	BusinessID   uuid.UUID
+	Phone        *string
+	Search       *string
+	Since        *time.Time
+	Until        *time.Time
+	TableID      pgtype.UUID
+	PaymentState *string
+	RowOffset    int32
+	Lim          int32
 }
 
 type ListCustomerOrdersRow struct {
@@ -272,11 +402,18 @@ type ListCustomerOrdersRow struct {
 	Items        int64
 }
 
-// One customer's order history (phone-scoped), newest first, paged. Table label resolved for display.
+// One customer's order history (phone-scoped), newest first, paged. Optional filters (all narg, a NULL
+// no-ops): search (order ref or a dish name on the order), a since/until date window on placed_at,
+// a specific table, and a payment state. Table label resolved for display.
 func (q *Queries) ListCustomerOrders(ctx context.Context, arg ListCustomerOrdersParams) ([]ListCustomerOrdersRow, error) {
 	rows, err := q.db.Query(ctx, listCustomerOrders,
 		arg.BusinessID,
 		arg.Phone,
+		arg.Search,
+		arg.Since,
+		arg.Until,
+		arg.TableID,
+		arg.PaymentState,
 		arg.RowOffset,
 		arg.Lim,
 	)
@@ -296,6 +433,56 @@ func (q *Queries) ListCustomerOrders(ctx context.Context, arg ListCustomerOrders
 			&i.Status,
 			&i.TableLabel,
 			&i.Items,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCustomerStaffNotes = `-- name: ListCustomerStaffNotes :many
+SELECT n.id, n.body, n.created_at, COALESCE(u.name, '')::text AS author_name
+FROM customer_staff_notes n
+LEFT JOIN users u ON u.id = n.author_user_id
+WHERE n.business_id = $1
+  AND n.guest_phone = $2
+ORDER BY n.created_at DESC
+LIMIT $3
+`
+
+type ListCustomerStaffNotesParams struct {
+	BusinessID uuid.UUID
+	Phone      string
+	Lim        int32
+}
+
+type ListCustomerStaffNotesRow struct {
+	ID         uuid.UUID
+	Body       string
+	CreatedAt  time.Time
+	AuthorName string
+}
+
+// The "Staff notes" thread on the customer sidebar (sprint 019 F3): team notes a staff member wrote
+// about this guest, newest first, with the author's display name resolved from users.name.
+func (q *Queries) ListCustomerStaffNotes(ctx context.Context, arg ListCustomerStaffNotesParams) ([]ListCustomerStaffNotesRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerStaffNotes, arg.BusinessID, arg.Phone, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCustomerStaffNotesRow{}
+	for rows.Next() {
+		var i ListCustomerStaffNotesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Body,
+			&i.CreatedAt,
+			&i.AuthorName,
 		); err != nil {
 			return nil, err
 		}

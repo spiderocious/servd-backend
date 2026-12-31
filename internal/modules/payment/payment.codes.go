@@ -43,6 +43,12 @@ var (
 	CodeRefundChargeRefMissing = codes.New("SV-PAY-ERR-0025", "payment.refund_charge_ref_missing", codes.SevConflict, http.StatusConflict)
 
 	// webhook
+	// The refund would take more than the business holds in settled + clearing funds (e.g. money already paid out).
+	CodeRefundFundsShort = codes.New("SV-PAY-ERR-0026", "payment.refund_funds_short", codes.SevConflict, http.StatusConflict)
+
+	// The provider answered 4xx (e.g. Bachs: a charge that is already partially refunded cannot be refunded again).
+	CodeRefundProviderDeclined = codes.New("SV-PAY-ERR-0027", "payment.refund_provider_declined", codes.SevConflict, http.StatusConflict)
+
 	CodeWebhookBadSig = codes.New("SV-PAY-ERR-0030", "payment.webhook_bad_signature", codes.SevForbidden, http.StatusUnauthorized)
 
 	// persistence
@@ -51,24 +57,26 @@ var (
 
 func init() {
 	for k, v := range map[string]string{
-		"payment.charge_initiated":      "Payment started.",
-		"payment.detail":                "OK",
-		"payment.list":                  "OK",
-		"payment.cash_recorded":         "Cash payment recorded.",
-		"payment.refunded":              "Refund issued.",
-		"payment.webhook_accepted":      "OK",
-		"payment.captured":              "Payment captured.",
-		"payment.validation":            "Some fields need attention.",
-		"payment.bad_amount":            "The amount isn't valid.",
-		"payment.order_not_found":       "We couldn't find that order.",
-		"payment.not_found":             "We couldn't find that payment.",
-		"payment.already_paid":          "That order is already paid.",
-		"payment.provider_error":        "The payment provider is unavailable. Please try again.",
-		"payment.refund_too_much":       "A refund can't exceed what was paid.",
-		"payment.not_refundable":        "That payment can't be refunded.",
-		"payment.amount_mismatch":       "The paid amount doesn't match this order. We're reviewing it.",
-		"payment.webhook_bad_signature": "Invalid webhook signature.",
-		"payment.persist":               "Something went wrong with the payment.",
+		"payment.charge_initiated":         "Payment started.",
+		"payment.detail":                   "OK",
+		"payment.list":                     "OK",
+		"payment.cash_recorded":            "Cash payment recorded.",
+		"payment.refunded":                 "Refund issued.",
+		"payment.webhook_accepted":         "OK",
+		"payment.captured":                 "Payment captured.",
+		"payment.validation":               "Some fields need attention.",
+		"payment.bad_amount":               "The amount isn't valid.",
+		"payment.order_not_found":          "We couldn't find that order.",
+		"payment.not_found":                "We couldn't find that payment.",
+		"payment.already_paid":             "That order is already paid.",
+		"payment.provider_error":           "The payment provider is unavailable. Please try again.",
+		"payment.refund_too_much":          "A refund can't exceed what was paid.",
+		"payment.not_refundable":           "That payment can't be refunded.",
+		"payment.amount_mismatch":          "The paid amount doesn't match this order. We're reviewing it.",
+		"payment.webhook_bad_signature":    "Invalid webhook signature.",
+		"payment.refund_provider_declined": "The payment provider declined this refund. This payment may already have been refunded.",
+		"payment.refund_funds_short":       "There isn't enough balance to cover this refund right now.",
+		"payment.persist":                  "Something went wrong with the payment.",
 	} {
 		messages.Register(messages.DefaultLocale, k, v)
 	}
@@ -80,6 +88,6 @@ func requiredMessageKeys() []string {
 		"payment.refunded", "payment.webhook_accepted", "payment.captured",
 		"payment.validation", "payment.bad_amount", "payment.order_not_found", "payment.not_found",
 		"payment.already_paid", "payment.provider_error", "payment.refund_too_much", "payment.not_refundable",
-		"payment.amount_mismatch", "payment.webhook_bad_signature", "payment.persist",
+		"payment.amount_mismatch", "payment.webhook_bad_signature", "payment.persist", "payment.refund_funds_short", "payment.refund_provider_declined",
 	}
 }

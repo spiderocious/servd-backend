@@ -587,6 +587,12 @@ type fakeOTP struct {
 	issueErr   error
 	verifyErr  error
 	lastIssued string
+	reinstated int
+}
+
+func (o *fakeOTP) Reinstate(ctx context.Context, id, code string) error {
+	o.reinstated++
+	return nil
 }
 
 func (o *fakeOTP) Issue(ctx context.Context, id string) (string, error) {

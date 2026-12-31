@@ -120,6 +120,16 @@ func (q *Queries) DecideRefundRequest(ctx context.Context, arg DecideRefundReque
 	return i, err
 }
 
+const deleteRefundLines = `-- name: DeleteRefundLines :exec
+DELETE FROM refund_lines WHERE refund_id = $1
+`
+
+// Undo the per-item refund attribution when the provider refused the refund after the ledger posted.
+func (q *Queries) DeleteRefundLines(ctx context.Context, refundID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteRefundLines, refundID)
+	return err
+}
+
 const getPayment = `-- name: GetPayment :one
 SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref FROM payments WHERE id = $1 AND business_id = $2
 `

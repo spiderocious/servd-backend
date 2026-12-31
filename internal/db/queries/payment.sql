@@ -94,6 +94,10 @@ INSERT INTO refund_lines (refund_id, payment_id, order_id, order_line_id, item_i
 VALUES (sqlc.arg(refund_id), sqlc.arg(payment_id), sqlc.narg(order_id), sqlc.arg(order_line_id),
         sqlc.arg(item_id), sqlc.arg(item_name_snapshot), sqlc.arg(qty), sqlc.arg(amount_minor));
 
+-- name: DeleteRefundLines :exec
+-- Undo the per-item refund attribution when the provider refused the refund after the ledger posted.
+DELETE FROM refund_lines WHERE refund_id = sqlc.arg(refund_id);
+
 -- name: InsertRefundRequest :one
 INSERT INTO refund_requests (business_id, payment_id, amount_minor, reason, requested_by)
 VALUES ($1, $2, sqlc.narg(amount_minor), sqlc.narg(reason), $3)

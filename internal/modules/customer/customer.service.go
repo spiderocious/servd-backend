@@ -31,8 +31,10 @@ func persist[T any](what string, err error) httpx.ServiceResult[T] {
 const (
 	defaultPageSize = 25
 	maxPageSize     = 100
-	usualItemsLimit = 20 // dishes shown in "Usually orders"
-	notesLimit      = 50 // notes shown in the Notes tab
+	usualItemsLimit = 20   // dishes shown in "Usually orders"
+	notesLimit      = 50   // kitchen notes shown in the Notes tab
+	staffNotesLimit = 50   // staff notes shown in the sidebar thread
+	maxNoteLen      = 1000 // max characters in a staff note
 )
 
 func clampPage(page, pageSize int) (int, int, int32, int32) {
@@ -83,24 +85,35 @@ func (s *service) Detail(ctx context.Context, businessID uuid.UUID, phone string
 	return httpx.Ok(headerToWire(row, s.cur), CodeDetail)
 }
 
-// Orders returns one page of a customer's order history.
-func (s *service) Orders(ctx context.Context, businessID uuid.UUID, phone string, page, pageSize int) httpx.ServiceResult[CustomerOrders] {
+// Orders returns one page of a customer's order history, under the given filter, plus the set of tables
+// the customer has used (for the filter dropdown).
+func (s *service) Orders(ctx context.Context, businessID uuid.UUID, phone string, f OrderFilter, page, pageSize int) httpx.ServiceResult[CustomerOrders] {
 	phone = strings.TrimSpace(phone)
+	f.Search = strings.TrimSpace(f.Search)
 	page, pageSize, lim, off := clampPage(page, pageSize)
 
-	rows, err := s.repo.ListOrders(ctx, businessID, phone, lim, off)
+	rows, err := s.repo.ListOrders(ctx, businessID, phone, f, lim, off)
 	if err != nil {
 		return persist[CustomerOrders]("customer orders", err)
 	}
-	total, err := s.repo.CountOrders(ctx, businessID, phone)
+	total, err := s.repo.CountOrders(ctx, businessID, phone, f)
 	if err != nil {
 		return persist[CustomerOrders]("count customer orders", err)
 	}
+	tableRows, err := s.repo.ListOrderTables(ctx, businessID, phone)
+	if err != nil {
+		return persist[CustomerOrders]("customer order tables", err)
+	}
+
 	out := make([]CustomerOrderRow, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, orderRowToWire(r, s.cur))
 	}
-	return httpx.Ok(CustomerOrders{Orders: out, Total: total, Page: page, PageSize: pageSize}, CodeOrders)
+	tables := make([]TableOption, 0, len(tableRows))
+	for _, t := range tableRows {
+		tables = append(tables, TableOption{ID: uuid.UUID(t.TableID.Bytes).String(), Label: t.Label})
+	}
+	return httpx.Ok(CustomerOrders{Orders: out, Total: total, Page: page, PageSize: pageSize, Tables: tables}, CodeOrders)
 }
 
 // Usual returns the "Usually orders" tab: per-dish rollup (top pick flagged) + the summary cards.
@@ -155,8 +168,54 @@ func (s *service) Notes(ctx context.Context, businessID uuid.UUID, phone string)
 	return httpx.Ok(out, CodeNotes)
 }
 
+// StaffNotes returns the team "Staff notes" thread for a customer (newest first).
+func (s *service) StaffNotes(ctx context.Context, businessID uuid.UUID, phone string) httpx.ServiceResult[[]StaffNoteRow] {
+	phone = strings.TrimSpace(phone)
+	rows, err := s.repo.ListStaffNotes(ctx, businessID, phone, staffNotesLimit)
+	if err != nil {
+		return persist[[]StaffNoteRow]("customer staff notes", err)
+	}
+	out := make([]StaffNoteRow, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, StaffNoteRow{
+			ID:        r.ID.String(),
+			Author:    r.AuthorName,
+			Body:      r.Body,
+			CreatedAt: r.CreatedAt,
+		})
+	}
+	return httpx.Ok(out, CodeStaffNotes)
+}
+
+// AddStaffNote appends a note (authored by the signed-in staff member) to a customer's thread.
+func (s *service) AddStaffNote(ctx context.Context, businessID, authorID uuid.UUID, phone, body string) httpx.ServiceResult[StaffNoteRow] {
+	phone = strings.TrimSpace(phone)
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return fail[StaffNoteRow](CodeNoteEmpty)
+	}
+	if len([]rune(body)) > maxNoteLen {
+		return fail[StaffNoteRow](CodeNoteTooLong)
+	}
+	row, err := s.repo.CreateStaffNote(ctx, businessID, authorID, phone, body)
+	if err != nil {
+		return persist[StaffNoteRow]("create staff note", err)
+	}
+	author, err := s.repo.authorNameFor(ctx, authorID)
+	if err != nil {
+		return persist[StaffNoteRow]("resolve note author", err)
+	}
+	return httpx.Ok(StaffNoteRow{
+		ID:        row.ID.String(),
+		Author:    author,
+		Body:      row.Body,
+		CreatedAt: row.CreatedAt,
+	}, CodeNoteCreated)
+}
+
 // Delete strips the name + phone from every order under this phone (PII removal). The orders stay in
-// reports, anonymised. Returns not-found when the phone matched no rows.
+// reports, anonymised. Staff notes about the customer are removed too. Returns not-found when the phone
+// matched no rows.
 func (s *service) Delete(ctx context.Context, businessID uuid.UUID, phone string) httpx.ServiceResult[struct{}] {
 	phone = strings.TrimSpace(phone)
 	n, err := s.repo.DeletePII(ctx, businessID, phone)
@@ -165,6 +224,9 @@ func (s *service) Delete(ctx context.Context, businessID uuid.UUID, phone string
 	}
 	if n == 0 {
 		return fail[struct{}](CodeNotFound)
+	}
+	if _, err := s.repo.DeleteStaffNotes(ctx, businessID, phone); err != nil {
+		return persist[struct{}]("delete staff notes", err)
 	}
 	return httpx.Ok(struct{}{}, CodeDeleted)
 }

@@ -45,6 +45,10 @@ func TestLogin_DisabledMemberIsRefused(t *testing.T) {
 	if li.IsOk() || li.Failure().Code.Identity != CodeAccessDisabled.Identity {
 		t.Fatalf("disabled member login: want %s, got ok=%v %+v", CodeAccessDisabled.Identity, li.IsOk(), li.Failure())
 	}
+	// QA decision: a paused person's refused sign-in must not burn their one-time code.
+	if otp.reinstated != 1 {
+		t.Fatalf("paused login must reinstate the code once, got %d", otp.reinstated)
+	}
 }
 
 func TestRefresh_DisabledAfterLoginIsRefused(t *testing.T) {

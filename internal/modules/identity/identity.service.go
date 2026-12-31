@@ -27,6 +27,8 @@ import (
 type otpStore interface {
 	Issue(ctx context.Context, id string) (string, error)
 	Verify(ctx context.Context, id, code string) error
+	// Reinstate puts a just-verified code back (a paused person's refused sign-in must not burn it).
+	Reinstate(ctx context.Context, id, code string) error
 }
 
 // otpQueue schedules asynchronous OTP delivery (outbox → worker). When configured, the request path
@@ -699,6 +701,7 @@ func (s *service) Login(ctx context.Context, in LoginInput) httpx.ServiceResult[
 		return fail[TokenView](CodeUserNotFound)
 	}
 	if memberDisabled(user) {
+		_ = s.otp.Reinstate(ctx, email, in.Code)
 		return fail[TokenView](CodeAccessDisabled)
 	}
 	perms, err := s.PermissionsFor(ctx, user.BusinessID, user.ID)
@@ -851,12 +854,14 @@ func (s *service) Authorize(ctx context.Context, in AuthorizeInput) httpx.Servic
 		// Tell them it was paused rather than that no such user exists (F-001).
 		if identID != uuid.Nil {
 			if dis, derr := s.repo.HasDisabledMembership(ctx, identID); derr == nil && dis {
+				_ = s.otp.Reinstate(ctx, email, in.Code)
 				return fail[AuthorizeView](CodeAccessDisabled)
 			}
 		}
 		return fail[AuthorizeView](CodeUserNotFound)
 	}
 	if memberDisabled(user) {
+		_ = s.otp.Reinstate(ctx, email, in.Code)
 		return fail[AuthorizeView](CodeAccessDisabled)
 	}
 	// Does this account belong in the app it's opening? Two levels:

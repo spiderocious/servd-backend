@@ -3,7 +3,10 @@ package menu
 import (
 	"errors"
 	"io"
+	"strings"
 
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
 
@@ -334,4 +337,60 @@ func (ct *controller) setAvailability(c *gin.Context) {
 		return
 	}
 	httpx.Result(ct.ru, c, ct.svc.SetAvailability(c.Request.Context(), biz, in, user))
+}
+
+// --- bulk (many dishes / many menus) ---
+
+// itemBulkPerm / groupBulkPerm map a bulk action to the single-row permission it stands for: a bulk
+// action may never do what the same action on one row isn't allowed to.
+var itemBulkPerm = map[string]catalogue.Perm{
+	ItemBulkDuplicate:    catalogue.PermMenuItemsCreate,
+	ItemBulkStatus:       catalogue.PermMenuItemsUpdate,
+	ItemBulkMoveCategory: catalogue.PermMenuItemsUpdate,
+	ItemBulkDelete:       catalogue.PermMenuItemsDelete,
+}
+
+var groupBulkPerm = map[string]catalogue.Perm{
+	GroupBulkPublish:   catalogue.PermMenuGroupsPublish,
+	GroupBulkUnpublish: catalogue.PermMenuGroupsPublish,
+	GroupBulkDelete:    catalogue.PermMenuGroupsDelete,
+}
+
+func (ct *controller) itemsBulk(c *gin.Context) {
+	biz, _, user, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	var req ItemBulkReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	if perm, known := itemBulkPerm[strings.TrimSpace(req.Action)]; known && !cosmos.Allowed(c, perm) {
+		cosmos.Refuse(c, perm)
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ItemsBulk(c.Request.Context(), biz, actorID(user), req))
+}
+
+func (ct *controller) groupsBulk(c *gin.Context) {
+	biz, _, user, ok := ct.scope(c)
+	if !ok {
+		return
+	}
+	var req GroupBulkReq
+	if !ct.bindJSON(c, &req) {
+		return
+	}
+	if perm, known := groupBulkPerm[strings.TrimSpace(req.Action)]; known && !cosmos.Allowed(c, perm) {
+		cosmos.Refuse(c, perm)
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.GroupsBulk(c.Request.Context(), biz, actorID(user), req))
+}
+
+func actorID(user *uuid.UUID) string {
+	if user == nil {
+		return ""
+	}
+	return user.String()
 }

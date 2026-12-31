@@ -40,6 +40,8 @@ const (
 	ActionImpersonated         = "impersonated"
 	ActionSubscriptionAdjusted = "subscription_adjusted"
 	ActionTablesBulk           = "tables_bulk"
+	ActionMenuItemsBulk        = "menu_items_bulk"
+	ActionMenuGroupsBulk       = "menu_groups_bulk"
 )
 
 const collectionName = "audit_events"
