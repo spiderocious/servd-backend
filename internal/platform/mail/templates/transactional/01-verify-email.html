@@ -16,9 +16,9 @@
     .wrap{width:100%!important;}
     .outer{padding:16px 12px 32px!important;}
     .pad{padding-left:20px!important;padding-right:20px!important;}
-    .heropad{padding-left:20px!important;padding-right:20px!important;}
+    .heropad{padding-left:12px!important;padding-right:12px!important;}
     .h1{font-size:28px!important;line-height:34px!important;}
-    .heroimg{display:block!important;margin:0 auto 4px!important;}
+    .heroimg{display:block!important;margin:0 auto 18px!important;}
     .herocell{display:block!important;width:100%!important;text-align:center!important;}
     .herotext{text-align:center!important;}
     .amt{font-size:38px!important;}
@@ -41,41 +41,41 @@
 <tr><td class="heropad" style="padding:24px 24px 0;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#eef2fb" style="background-color:#eef2fb;border-radius:20px;">
 <tr><td style="padding:34px 28px 34px 32px;">
-<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>
-<td class="herocell herotext" valign="middle" style="vertical-align:middle;">
-<p class="h1" style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:34px;line-height:38px;color:#1e3a8a;font-weight:300;letter-spacing:-0.03em;">Verify your email</p>
-<p class="herotext" style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:21px;color:#1e3a8a;opacity:0.7;padding-top:10px;">Code expires in 10 minutes</p>
-</td>
-<td class="herocell" width="200" align="right" valign="middle" style="vertical-align:middle;padding-left:12px;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" dir="rtl"><tr>
+<td class="herocell" dir="ltr" width="200" align="center" valign="middle" style="vertical-align:middle;padding-left:12px;">
 <img class="heroimg" src="{{.AssetBase}}/illus-verify.png" width="200" height="127" alt="" style="display:block;border:0;width:200px;height:127px;">
+</td>
+<td class="herocell herotext" dir="ltr" valign="middle" style="vertical-align:middle;text-align:left;">
+<p class="h1" style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:36px;line-height:39px;color:#1e3a8a;font-weight:300;letter-spacing:-0.03em;">Verify your email</p>
+<p class="herotext" style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:21px;color:#1e3a8a;opacity:0.7;padding-top:10px;">Code expires in 10 minutes</p>
 </td>
 </tr></table>
 </td></tr>
 </table>
 </td></tr>
 <tr><td class="pad" style="padding:26px 32px 0;">
-<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:16px;line-height:24px;color:#1f1d1a;font-weight:600;">Hello {{.Name}},</p>
+<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:16px;line-height:22px;color:#1f1d1a;font-weight:500;">Hello {{.Name}},</p>
 </td></tr>
 <tr><td class="pad" style="padding:16px 32px 0;">
-<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:16px;line-height:25px;color:#5e5c57;">Enter this code in Servd to finish setting up {{.RestaurantName}}.</p>
+<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:24px;color:#1f1d1a;">Enter this code in Servd to finish setting up {{.RestaurantName}}.</p>
 </td></tr>
 <tr><td class="pad" style="padding:24px 32px 0;">
-<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#f5f5f4" style="background-color:#f5f5f4;border-radius:14px;">
-<tr><td align="center" style="padding:22px 0;">
-<span style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:36px;line-height:40px;letter-spacing:10px;font-weight:600;color:#1f1d1a;">{{.Code}}</span>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#f5f5f4" style="background-color:#f5f5f4;border-radius:12px;">
+<tr><td align="center" style="padding:22px 16px;">
+<span style="font-family:'Geist Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:34px;line-height:40px;letter-spacing:9px;font-weight:500;color:#1e3a8a;">{{.Code}}</span>
 </td></tr>
 </table>
 </td></tr>
 <tr><td class="pad" style="padding:20px 32px 0;">
-<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#5e5c57;">The code expires in 10 minutes. We sent it to {{.Email}}. If you didn&rsquo;t sign up for Servd, you can ignore this email.</p>
+<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:13px;line-height:20px;color:#86847f;">The code expires in 10 minutes. We sent it to {{.Email}}. If you didn&rsquo;t sign up for Servd, you can ignore this email.</p>
 </td></tr>
 <tr><td class="pad" style="padding:20px 32px 0;">
-<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#5e5c57;"><a href="{{.VerifyURL}}" style="color:#1e3a8a;text-decoration:underline;">On your phone? Verify with one click instead</a></p>
+<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:13px;line-height:20px;color:#86847f;">On your phone? <a href="{{.VerifyURL}}" style="color:#86847f;text-decoration:underline;">Verify with one click instead</a></p>
 </td></tr>
 <tr><td class="pad" style="padding:28px 32px 32px;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-<td width="15" valign="top"><img src="{{.AssetBase}}/servd-mark.png" width="15" height="19" alt="" style="display:block;border:0;"></td>
-<td valign="middle" style="padding-left:12px;"><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#5e5c57;">Served with care, the Servd team</p></td>
+<td width="15" valign="middle"><img src="{{.AssetBase}}/servd-mark.png" width="15" height="19" alt="" style="display:block;border:0;"></td>
+<td valign="middle" style="padding-left:12px;"><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#1f1d1a;font-weight:500;">Served with care, the Servd team</p></td>
 </tr></table>
 </td></tr>
 </table>

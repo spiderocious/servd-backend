@@ -1,0 +1,20 @@
+Your menu is still empty
+{{.TrialDaysLeft}} days left in your trial
+
+Hello {{.Name}},
+
+Guests can't order until {{.RestaurantName}} has a menu. The quickest way is AI Snap: take a photo of your printed menu and we'll fill in the items, prices and sizes for you to check.
+
+  - Works with several photos, front and back
+  - Picks up sizes, add-ons and categories
+  - You review everything before it goes live
+
+Snap your menu: {{.MenuURL}}
+
+Prefer typing? You can add items one by one from Menus.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because you're setting up a Servd account.

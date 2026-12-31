@@ -1,0 +1,20 @@
+New sign-in to your account
+{{.Device}} · {{.Location}}
+
+Hello {{.Name}},
+
+Someone just signed in to {{.RestaurantName}} on Servd. If it was you, there's nothing to do.
+
+  Device: {{.Device}}
+  Location: {{.Location}}
+  Time: {{.SignInTime}}
+
+This wasn't me: {{.SecurityURL}}
+
+We'll sign out every device and ask you to set a new password.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this security alert because you have a Servd account.

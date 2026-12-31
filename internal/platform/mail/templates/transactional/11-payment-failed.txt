@@ -1,0 +1,18 @@
+We couldn't take your payment
+We'll try again on {{.RetryDate}}
+
+Hello {{.Name}},
+
+Your {{.PlanName}} payment of {{.Amount}} for {{.RestaurantName}} didn't go through. Your bank gave this reason: {{.FailReason}}.
+
+We'll try again on {{.RetryDate}}. If it still fails, your account moves to the free plan on {{.DowngradeDate}}.
+
+Update payment method: {{.BillingURL}}
+
+Guests can keep ordering in the meantime.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because there's a problem with your Servd subscription.

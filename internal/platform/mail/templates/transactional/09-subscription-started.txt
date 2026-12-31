@@ -1,0 +1,20 @@
+You're all set
+{{.PlanName}} plan · next payment {{.RenewalDate}}
+
+Hello {{.Name}},
+
+Thanks for choosing Servd. {{.RestaurantName}} now has full access, including AI Snap menu and unlimited menu items.
+
+  Plan: {{.PlanName}}
+  Amount: {{.Amount}}
+  Next payment: {{.RenewalDate}}
+
+Go to dashboard: {{.DashboardURL}}
+
+Your receipt is in a separate email. Manage your plan any time in Settings > Billing.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because you subscribed to Servd.

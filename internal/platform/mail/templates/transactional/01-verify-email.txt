@@ -1,0 +1,17 @@
+Verify your email
+
+Hello {{.Name}},
+
+Enter this code in Servd to finish setting up {{.RestaurantName}}:
+
+    {{.Code}}
+
+The code expires in 10 minutes. We sent it to {{.Email}}. If you didn't sign up for Servd, you can ignore this email.
+
+On your phone? Verify with one click instead: {{.VerifyURL}}
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because someone signed up for Servd with this address.

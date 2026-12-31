@@ -1,0 +1,21 @@
+Your payout account was changed
+Changed {{.ChangedAt}}
+
+Hello {{.Name}},
+
+Guests at {{.RestaurantName}} now see this account at checkout. Payments go here from now on.
+
+  Previous: {{.PreviousAccount}}
+  New: {{.NewAccount}}
+  Changed by: {{.ChangedBy}}
+  Time: {{.ChangedAt}}
+
+This wasn't me: {{.SecurityURL}}
+
+If you made this change, there's nothing to do. If not, act quickly: we'll lock payouts and switch back to the previous account.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this security alert because you own {{.RestaurantName}} on Servd.

@@ -1,0 +1,21 @@
+Your free trial ends tonight
+Free plan starts at midnight
+
+Hello {{.Name}},
+
+At midnight {{.RestaurantName}} moves to the free plan. Pick a plan today to keep everything running as it is now.
+
+On the free plan:
+  - Only 10 of your {{.StatItems}} menu items stay live for guests
+  - AI Snap menu is paused
+  - Tables, QR codes and order history are kept
+
+Choose a plan: {{.BillingURL}}
+
+You can upgrade any time later. Nothing is deleted.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because you have a Servd account on a free trial.

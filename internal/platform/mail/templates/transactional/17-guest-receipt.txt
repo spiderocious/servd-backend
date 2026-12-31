@@ -1,0 +1,23 @@
+{{.RestaurantName}} — Thanks for dining with us
+{{.TableLabel}} · Order {{.OrderRef}}
+
+Hi there,
+
+Here's your receipt from {{.RestaurantName}}.
+
+  Total paid: {{.Total}}
+  Paid by {{.PaymentMethod}} · {{.PaidAt}}
+
+{{range .Items}}  {{.Qty}}x {{.Name}}{{if .Modifier}} ({{.Modifier}}){{end}} — {{.LineTotal}}
+{{end}}
+  Subtotal: {{.Subtotal}}
+  VAT ({{.VatRate}}): {{.Vat}}
+
+Questions about your order? Speak to a member of staff.
+
+Served with care, {{.RestaurantName}}
+
+--
+Powered by Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You asked for this receipt at checkout. We don't send marketing emails.

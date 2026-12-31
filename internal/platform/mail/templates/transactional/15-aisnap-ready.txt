@@ -1,0 +1,21 @@
+Your menu is ready
+{{.ItemCount}} items from {{.PhotoCount}} photos
+
+Hello {{.Name}},
+
+AI Snap read {{.PhotoCount}} photos and found {{.ItemCount}} items. Check the prices and sizes, then publish when it looks right.
+
+  Categories: {{.CategoryCount}}
+  Items: {{.ItemCount}}
+  Items with sizes: {{.SizedCount}}
+  Add-ons: {{.AddonCount}}
+
+Review menu: {{.MenuURL}}
+
+Nothing is visible to guests until you publish.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because you used AI Snap menu.

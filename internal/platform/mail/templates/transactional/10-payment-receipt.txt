@@ -1,0 +1,24 @@
+Payment received
+{{.PaidDate}} · Receipt {{.Reference}}
+
+Hello {{.Name}},
+
+Thanks for keeping {{.RestaurantName}} on Servd. Your {{.PlanName}} plan payment went through, and everything stays switched on.
+
+  Amount paid: {{.Amount}} (PAID)
+  {{.PlanName}} plan · {{.PeriodLabel}}
+
+  Subtotal: {{.Subtotal}}
+  VAT ({{.VatRate}}): {{.Vat}}
+  Paid with: {{.Method}}
+  Next payment: {{.RenewalDate}}
+
+Download invoice (PDF): {{.InvoiceURL}}
+
+Didn't make this payment? Reply to this email and we'll look into it.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because you made a payment to Servd.

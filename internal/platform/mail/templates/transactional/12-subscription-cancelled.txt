@@ -1,0 +1,21 @@
+Your subscription is cancelled
+Full access until {{.AccessUntil}}
+
+Hello {{.Name}},
+
+We're sorry to see you go. {{.RestaurantName}} keeps full access until {{.AccessUntil}}, then moves to the free plan.
+
+After {{.AccessUntil}}:
+  - Only 10 menu items stay live for guests
+  - AI Snap menu is paused
+  - Your tables, QR codes and order history are kept
+
+Resubscribe: {{.BillingURL}}
+
+Changed your mind about something specific? Reply and tell us what didn't work. We read every reply.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because you cancelled your Servd subscription.

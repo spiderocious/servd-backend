@@ -1,0 +1,20 @@
+Join {{.RestaurantName}} on Servd
+{{.RestaurantName}} · {{.Role}}
+
+Hello {{.Name}},
+
+{{.InvitedBy}} added you to the team as {{.Role}}. Accept the invite to set your password and get started.
+
+{{.RestaurantName}} — Invited by {{.InvitedBy}} ({{.Role}})
+As {{.Role}} you can:
+{{range .Permissions}}  - {{.}}
+{{end}}
+Accept invite: {{.AcceptURL}}
+
+This invite expires in 7 days and only works for {{.Email}}. Not expecting it? You can ignore this email.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because {{.InvitedBy}} invited this address to Servd.

@@ -1,0 +1,22 @@
+Your free trial ends on {{.TrialEndDate}}
+Pick a plan to keep your full menu live
+
+Hello {{.Name}},
+
+Here's what {{.RestaurantName}} has done on Servd so far:
+  {{.StatOrders}} orders taken · {{.StatRevenue}} paid through Servd · {{.StatItems}} menu items live
+
+When the trial ends:
+  - Your free plan keeps 10 menu items live. The rest are hidden from guests, not deleted.
+  - AI Snap menu pauses until you choose a plan.
+  - Your tables, QR codes and order history stay exactly as they are.
+
+Choose a plan: {{.BillingURL}}
+
+Choose a plan before {{.TrialEndDate}} and guests won't notice a thing.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because you have a Servd account on a free trial.

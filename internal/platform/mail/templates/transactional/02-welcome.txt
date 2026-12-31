@@ -1,0 +1,20 @@
+Welcome to Servd, {{.Name}}
+Your free trial ends on {{.TrialEndDate}}
+
+Hello {{.Name}},
+
+{{.RestaurantName}} is set up. For the next 14 days everything is unlocked, including AI Snap menu, so you can load your full menu at no cost.
+
+1. Add your menu — Photograph your printed menu and AI Snap fills in the items, prices and sizes.
+2. Create your tables — Each table gets its own QR code, so every order arrives labelled.
+3. Print and place your QR codes — Guests scan, order and pay. Orders go straight to the kitchen.
+
+Set up your menu: {{.MenuURL}}
+
+Questions? Reply to this email and our team will help.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because you created a Servd account.

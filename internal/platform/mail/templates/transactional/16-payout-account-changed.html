@@ -16,9 +16,9 @@
     .wrap{width:100%!important;}
     .outer{padding:16px 12px 32px!important;}
     .pad{padding-left:20px!important;padding-right:20px!important;}
-    .heropad{padding-left:20px!important;padding-right:20px!important;}
+    .heropad{padding-left:12px!important;padding-right:12px!important;}
     .h1{font-size:28px!important;line-height:34px!important;}
-    .heroimg{display:block!important;margin:0 auto 4px!important;}
+    .heroimg{display:block!important;margin:0 auto 18px!important;}
     .herocell{display:block!important;width:100%!important;text-align:center!important;}
     .herotext{text-align:center!important;}
     .amt{font-size:38px!important;}
@@ -41,48 +41,48 @@
 <tr><td class="heropad" style="padding:24px 24px 0;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#eef2fb" style="background-color:#eef2fb;border-radius:20px;">
 <tr><td style="padding:34px 28px 34px 32px;">
-<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>
-<td class="herocell herotext" valign="middle" style="vertical-align:middle;">
-<p class="h1" style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:34px;line-height:38px;color:#1e3a8a;font-weight:300;letter-spacing:-0.03em;">Your payout account was changed</p>
-<p class="herotext" style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:21px;color:#1e3a8a;opacity:0.7;padding-top:10px;">Changed {{.ChangedAt}}</p>
-</td>
-<td class="herocell" width="200" align="right" valign="middle" style="vertical-align:middle;padding-left:12px;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" dir="rtl"><tr>
+<td class="herocell" dir="ltr" width="200" align="center" valign="middle" style="vertical-align:middle;padding-left:12px;">
 <img class="heroimg" src="{{.AssetBase}}/illus-shield.png" width="200" height="127" alt="" style="display:block;border:0;width:200px;height:127px;">
+</td>
+<td class="herocell herotext" dir="ltr" valign="middle" style="vertical-align:middle;text-align:left;">
+<p class="h1" style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:36px;line-height:39px;color:#1e3a8a;font-weight:300;letter-spacing:-0.03em;">Your payout account was changed</p>
+<p class="herotext" style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:21px;color:#1e3a8a;opacity:0.7;padding-top:10px;">Changed {{.ChangedAt}}</p>
 </td>
 </tr></table>
 </td></tr>
 </table>
 </td></tr>
 <tr><td class="pad" style="padding:26px 32px 0;">
-<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:16px;line-height:24px;color:#1f1d1a;font-weight:600;">Hello {{.Name}},</p>
+<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:16px;line-height:22px;color:#1f1d1a;font-weight:500;">Hello {{.Name}},</p>
 </td></tr>
 <tr><td class="pad" style="padding:16px 32px 0;">
-<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:16px;line-height:25px;color:#5e5c57;">Guests at {{.RestaurantName}} now see this account at checkout. Payments go here from now on.</p>
+<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:24px;color:#1f1d1a;">Guests at {{.RestaurantName}} now see this account at checkout. Payments go here from now on.</p>
 </td></tr>
 <tr><td class="pad" style="padding:22px 32px 0;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
-<tr><td style="padding:14px 0;"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>
-<td style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:20px;color:#5e5c57;">Previous</td>
-<td align="right" style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:20px;color:#1f1d1a;font-weight:500;">{{.PreviousAccount}}</td>
+<tr><td style="padding:12px 0;"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>
+<td style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#86847f;">Previous</td>
+<td align="right" style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#1f1d1a;font-weight:500;">{{.PreviousAccount}}</td>
 </tr></table></td></tr>
-<tr><td style="padding:14px 0;border-top:1px solid #e1e0dc;"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>
-<td style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:20px;color:#5e5c57;">New</td>
-<td align="right" style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:20px;color:#1f1d1a;font-weight:500;">{{.NewAccount}}</td>
+<tr><td style="padding:12px 0;border-top:1px solid #e1e0dc;"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>
+<td style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#86847f;">New</td>
+<td align="right" style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#1f1d1a;font-weight:500;">{{.NewAccount}}</td>
 </tr></table></td></tr>
-<tr><td style="padding:14px 0;border-top:1px solid #e1e0dc;"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>
-<td style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:20px;color:#5e5c57;">Changed by</td>
-<td align="right" style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:20px;color:#1f1d1a;font-weight:500;">{{.ChangedBy}}</td>
+<tr><td style="padding:12px 0;border-top:1px solid #e1e0dc;"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>
+<td style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#86847f;">Changed by</td>
+<td align="right" style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#1f1d1a;font-weight:500;">{{.ChangedBy}}</td>
 </tr></table></td></tr>
-<tr><td style="padding:14px 0;border-top:1px solid #e1e0dc;"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>
-<td style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:20px;color:#5e5c57;">Time</td>
-<td align="right" style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:20px;color:#1f1d1a;font-weight:500;">{{.ChangedAt}}</td>
+<tr><td style="padding:12px 0;border-top:1px solid #e1e0dc;"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>
+<td style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#86847f;">Time</td>
+<td align="right" style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#1f1d1a;font-weight:500;">{{.ChangedAt}}</td>
 </tr></table></td></tr>
 </table>
 </td></tr>
 <tr><td class="pad btn" style="padding:24px 32px 0;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-<td bgcolor="#1e3a8a" style="background-color:#1e3a8a;border-radius:999px;">
-<a href="{{.SecurityURL}}" target="_blank" style="display:inline-block;padding:14px 24px;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:20px;font-weight:600;color:#ffffff;text-decoration:none;">This wasn&rsquo;t me</a>
+<td bgcolor="#1e3a8a" style="background-color:#1e3a8a;border-radius:10px;">
+<a href="{{.SecurityURL}}" target="_blank" style="display:inline-block;padding:14px 28px;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:20px;font-weight:500;color:#ffffff;text-decoration:none;border-radius:10px;">This wasn&rsquo;t me</a>
 </td></tr></table>
 </td></tr>
 <tr><td class="pad" style="padding:20px 32px 0;">
@@ -92,8 +92,8 @@
 </td></tr>
 <tr><td class="pad" style="padding:28px 32px 32px;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-<td width="15" valign="top"><img src="{{.AssetBase}}/servd-mark.png" width="15" height="19" alt="" style="display:block;border:0;"></td>
-<td valign="middle" style="padding-left:12px;"><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#5e5c57;">Served with care, the Servd team</p></td>
+<td width="15" valign="middle"><img src="{{.AssetBase}}/servd-mark.png" width="15" height="19" alt="" style="display:block;border:0;"></td>
+<td valign="middle" style="padding-left:12px;"><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#1f1d1a;font-weight:500;">Served with care, the Servd team</p></td>
 </tr></table>
 </td></tr>
 </table>

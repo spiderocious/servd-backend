@@ -16,9 +16,9 @@
     .wrap{width:100%!important;}
     .outer{padding:16px 12px 32px!important;}
     .pad{padding-left:20px!important;padding-right:20px!important;}
-    .heropad{padding-left:20px!important;padding-right:20px!important;}
+    .heropad{padding-left:12px!important;padding-right:12px!important;}
     .h1{font-size:28px!important;line-height:34px!important;}
-    .heroimg{display:block!important;margin:0 auto 4px!important;}
+    .heroimg{display:block!important;margin:0 auto 18px!important;}
     .herocell{display:block!important;width:100%!important;text-align:center!important;}
     .herotext{text-align:center!important;}
     .amt{font-size:38px!important;}
@@ -41,61 +41,61 @@
 <tr><td class="heropad" style="padding:24px 24px 0;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#eef2fb" style="background-color:#eef2fb;border-radius:20px;">
 <tr><td style="padding:34px 28px 34px 32px;">
-<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>
-<td class="herocell herotext" valign="middle" style="vertical-align:middle;">
-<p class="h1" style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:34px;line-height:38px;color:#1e3a8a;font-weight:300;letter-spacing:-0.03em;">Your free trial ends on {{.TrialEndDate}}</p>
-<p class="herotext" style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:21px;color:#1e3a8a;opacity:0.7;padding-top:10px;">Pick a plan to keep your full menu live</p>
-</td>
-<td class="herocell" width="200" align="right" valign="middle" style="vertical-align:middle;padding-left:12px;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" dir="rtl"><tr>
+<td class="herocell" dir="ltr" width="200" align="center" valign="middle" style="vertical-align:middle;padding-left:12px;">
 <img class="heroimg" src="{{.AssetBase}}/illus-trial.png" width="200" height="127" alt="" style="display:block;border:0;width:200px;height:127px;">
+</td>
+<td class="herocell herotext" dir="ltr" valign="middle" style="vertical-align:middle;text-align:left;">
+<p class="h1" style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:36px;line-height:39px;color:#1e3a8a;font-weight:300;letter-spacing:-0.03em;">Your free trial ends on {{.TrialEndDate}}</p>
+<p class="herotext" style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:21px;color:#1e3a8a;opacity:0.7;padding-top:10px;">Pick a plan to keep your full menu live</p>
 </td>
 </tr></table>
 </td></tr>
 </table>
 </td></tr>
 <tr><td class="pad" style="padding:26px 32px 0;">
-<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:16px;line-height:24px;color:#1f1d1a;font-weight:600;">Hello {{.Name}},</p>
+<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:16px;line-height:22px;color:#1f1d1a;font-weight:500;">Hello {{.Name}},</p>
 </td></tr>
 <tr><td class="pad" style="padding:16px 32px 0;">
-<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:16px;line-height:25px;color:#5e5c57;">Here&rsquo;s what {{.RestaurantName}} has done on Servd so far.</p>
+<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:24px;color:#1f1d1a;">Here&rsquo;s what {{.RestaurantName}} has done on Servd so far.</p>
 </td></tr>
 <tr><td class="pad" style="padding:24px 32px 0;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#f5f5f4" style="background-color:#f5f5f4;border-radius:14px;"><tr>
-<td align="center" style="padding:20px 8px;"><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:28px;line-height:34px;color:#1f1d1a;font-weight:600;">{{.StatOrders}}</p><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:13px;line-height:18px;color:#5e5c57;padding-top:2px;">orders taken</p></td>
-<td align="center" style="padding:20px 8px;"><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:28px;line-height:34px;color:#1f1d1a;font-weight:600;">{{.StatRevenue}}</p><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:13px;line-height:18px;color:#5e5c57;padding-top:2px;">paid through Servd</p></td>
-<td align="center" style="padding:20px 8px;"><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:28px;line-height:34px;color:#1f1d1a;font-weight:600;">{{.StatItems}}</p><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:13px;line-height:18px;color:#5e5c57;padding-top:2px;">menu items live</p></td>
+<td align="center" valign="top" style="padding:20px 8px;"><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:26px;line-height:29px;color:#1f1d1a;font-weight:300;letter-spacing:-0.02em;">{{.StatOrders}}</p><p style="margin:6px 0 0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:12px;line-height:17px;color:#86847f;">orders taken</p></td>
+<td align="center" valign="top" style="padding:20px 8px;"><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:26px;line-height:29px;color:#1f1d1a;font-weight:300;letter-spacing:-0.02em;">{{.StatRevenue}}</p><p style="margin:6px 0 0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:12px;line-height:17px;color:#86847f;">paid through Servd</p></td>
+<td align="center" valign="top" style="padding:20px 8px;"><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:26px;line-height:29px;color:#1f1d1a;font-weight:300;letter-spacing:-0.02em;">{{.StatItems}}</p><p style="margin:6px 0 0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:12px;line-height:17px;color:#86847f;">menu items live</p></td>
 </tr></table>
 </td></tr>
 <tr><td class="pad" style="padding:22px 32px 0;">
 <p style="margin:0 0 6px;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#1f1d1a;font-weight:600;">When the trial ends</p>
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
-<tr><td style="padding:4px 0 0;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-<td width="16" valign="top" style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:22px;color:#86847f;">&bull;</td>
-<td style="padding-left:8px;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:22px;color:#1f1d1a;">Your free plan keeps 10 menu items live. The rest are hidden from guests, not deleted.</td>
+<tr><td style="padding:5px 0;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+<td width="6" valign="top" style="padding-top:7px;"><div style="width:6px;height:6px;border-radius:3px;background-color:#86847f;font-size:0;line-height:0;">&nbsp;</div></td>
+<td style="padding-left:14px;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:21px;color:#1f1d1a;">Your free plan keeps 10 menu items live. The rest are hidden from guests, not deleted.</td>
 </tr></table></td></tr>
-<tr><td style="padding:6px 0 0;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-<td width="16" valign="top" style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:22px;color:#86847f;">&bull;</td>
-<td style="padding-left:8px;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:22px;color:#1f1d1a;">AI Snap menu pauses until you choose a plan.</td>
+<tr><td style="padding:5px 0;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+<td width="6" valign="top" style="padding-top:7px;"><div style="width:6px;height:6px;border-radius:3px;background-color:#86847f;font-size:0;line-height:0;">&nbsp;</div></td>
+<td style="padding-left:14px;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:21px;color:#1f1d1a;">AI Snap menu pauses until you choose a plan.</td>
 </tr></table></td></tr>
-<tr><td style="padding:6px 0 0;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-<td width="16" valign="top" style="font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:22px;color:#86847f;">&bull;</td>
-<td style="padding-left:8px;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:22px;color:#1f1d1a;">Your tables, QR codes and order history stay exactly as they are.</td>
+<tr><td style="padding:5px 0;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+<td width="6" valign="top" style="padding-top:7px;"><div style="width:6px;height:6px;border-radius:3px;background-color:#86847f;font-size:0;line-height:0;">&nbsp;</div></td>
+<td style="padding-left:14px;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:21px;color:#1f1d1a;">Your tables, QR codes and order history stay exactly as they are.</td>
 </tr></table></td></tr>
 </table>
 </td></tr>
 <tr><td class="pad btn" style="padding:24px 32px 0;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-<td bgcolor="#1e3a8a" style="background-color:#1e3a8a;border-radius:999px;">
-<a href="{{.BillingURL}}" target="_blank" style="display:inline-block;padding:14px 24px;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:20px;font-weight:600;color:#ffffff;text-decoration:none;">Choose a plan</a>
+<td bgcolor="#1e3a8a" style="background-color:#1e3a8a;border-radius:10px;">
+<a href="{{.BillingURL}}" target="_blank" style="display:inline-block;padding:14px 28px;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:20px;font-weight:500;color:#ffffff;text-decoration:none;border-radius:10px;">Choose a plan</a>
 </td></tr></table>
 </td></tr>
 <tr><td class="pad" style="padding:20px 32px 0;">
-<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#5e5c57;">Choose a plan before {{.TrialEndDate}} and guests won&rsquo;t notice a thing.</p>
+<p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:13px;line-height:20px;color:#86847f;">Choose a plan before {{.TrialEndDate}} and guests won&rsquo;t notice a thing.</p>
 </td></tr>
 <tr><td class="pad" style="padding:28px 32px 32px;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-<td width="15" valign="top"><img src="{{.AssetBase}}/servd-mark.png" width="15" height="19" alt="" style="display:block;border:0;"></td>
-<td valign="middle" style="padding-left:12px;"><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#5e5c57;">Served with care, the Servd team</p></td>
+<td width="15" valign="middle"><img src="{{.AssetBase}}/servd-mark.png" width="15" height="19" alt="" style="display:block;border:0;"></td>
+<td valign="middle" style="padding-left:12px;"><p style="margin:0;font-family:Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:20px;color:#1f1d1a;font-weight:500;">Served with care, the Servd team</p></td>
 </tr></table>
 </td></tr>
 </table>

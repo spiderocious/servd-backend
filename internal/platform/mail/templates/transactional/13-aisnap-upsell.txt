@@ -1,0 +1,20 @@
+Turn a photo into a menu
+Included in every paid plan
+
+Hello {{.Name}},
+
+AI Snap menu is part of every paid plan. Photograph your printed menu and Servd builds it for you, ready to review.
+
+  - Reads items, prices, sizes and add-ons
+  - Upload as many photos as you need
+  - Unlimited menu items for guests
+
+See plans: {{.BillingURL}}
+
+On the free plan you can still add up to 10 items by hand.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because you tried AI Snap menu on the free plan.

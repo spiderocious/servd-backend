@@ -1,0 +1,21 @@
+Yesterday at {{.RestaurantName}}
+{{.SummaryDate}}
+
+Hello {{.Name}},
+
+  {{.StatOrders}} orders · {{.StatRevenue}} paid through Servd · {{.StatAvgPrep}} average prep time
+
+{{.SummaryLine}}
+
+Top items:
+{{range .TopItems}}  {{.Rank}}. {{.Name}} — {{.Metric}}
+{{end}}
+Open reports: {{.ReportsURL}}
+
+Sent every morning at 8am. Change this in Settings > Notifications.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this daily summary as an owner of {{.RestaurantName}}.
