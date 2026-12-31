@@ -166,6 +166,8 @@ type CreateTableReq struct {
 	Slug             *string  `json:"slug"`
 	QRStyle          *QRStyle `json:"qrStyle"`
 	RequireGuestName *bool    `json:"requireGuestName"`
+	// PayTiming (sprint 019 S1): "before" | "after". nil ⇒ default "after" on create.
+	PayTiming *string `json:"payTiming"`
 }
 
 // UpdateTableReq edits a table's label/seats/area. tag/note (FLAG-12): nil = leave unchanged,
@@ -181,6 +183,8 @@ type UpdateTableReq struct {
 	Slug             *string  `json:"slug"`
 	QRStyle          *QRStyle `json:"qrStyle"`
 	RequireGuestName *bool    `json:"requireGuestName"`
+	// PayTiming (sprint 019 S1): nil ⇒ unchanged; "before" | "after".
+	PayTiming *string `json:"payTiming"`
 }
 
 // SetMenuGroupsReq replaces the set of menu groups a table shows.
@@ -209,6 +213,7 @@ type TableView struct {
 	Slug             *string `json:"slug"`
 	QRStyle          QRStyle `json:"qrStyle"`
 	RequireGuestName bool    `json:"requireGuestName"`
+	PayTiming        string  `json:"payTiming"`
 	// MenuGroupIDs is populated only on the single-table GET (FLAG-13), so the owner's "change menu
 	// groups" editor can pre-fill the current selection. Omitted (nil) on the list view to avoid an
 	// N+1; present and possibly empty ([]) on GET /owner/tables/:id.
@@ -260,7 +265,7 @@ func toTableView(t db.Table) TableView {
 	v := TableView{
 		ID: t.ID.String(), BranchID: t.BranchID.String(), Label: t.Label, Tag: t.Tag, Note: t.Note,
 		Seats: t.Seats, Status: t.Status, CreatedAt: iso(t.CreatedAt),
-		Slug: t.Slug, QRStyle: parseQRStyle(t.QrStyle), RequireGuestName: t.RequireGuestName,
+		Slug: t.Slug, QRStyle: parseQRStyle(t.QrStyle), RequireGuestName: t.RequireGuestName, PayTiming: t.PayTiming,
 	}
 	if t.AreaID.Valid {
 		s := uuid.UUID(t.AreaID.Bytes).String()

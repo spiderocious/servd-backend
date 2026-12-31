@@ -56,27 +56,28 @@ type Branch struct {
 }
 
 type Business struct {
-	ID              uuid.UUID
-	Name            string
-	Slug            string
-	Type            *string
-	Status          string
-	Timezone        string
-	Currency        string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	SuspendedReason *string
-	SuspendedAt     *time.Time
-	SuspendedBy     pgtype.UUID
-	Cuisine         *string
-	LegalName       *string
-	Email           *string
-	Phone           *string
-	CacNumber       *string
-	TaxID           *string
-	LogoUrl         *string
-	DeletedAt       *time.Time
-	DeletedReason   *string
+	ID                  uuid.UUID
+	Name                string
+	Slug                string
+	Type                *string
+	Status              string
+	Timezone            string
+	Currency            string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	SuspendedReason     *string
+	SuspendedAt         *time.Time
+	SuspendedBy         pgtype.UUID
+	Cuisine             *string
+	LegalName           *string
+	Email               *string
+	Phone               *string
+	CacNumber           *string
+	TaxID               *string
+	LogoUrl             *string
+	DeletedAt           *time.Time
+	DeletedReason       *string
+	ReferredByPartnerID pgtype.UUID
 }
 
 type BusinessSetting struct {
@@ -326,6 +327,7 @@ type Order struct {
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 	GuestName          *string
+	GuestPhone         *string
 }
 
 type OrderLine struct {
@@ -357,6 +359,37 @@ type OutboxEvent struct {
 	Attempts      int32
 	LastError     *string
 	NextAttemptAt time.Time
+}
+
+type Partner struct {
+	ID              uuid.UUID
+	Email           string
+	Name            string
+	WorkDescription string
+	Status          string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+type PartnerAccrual struct {
+	OrderID     uuid.UUID
+	PartnerID   uuid.UUID
+	AmountMinor int64
+	Currency    string
+	CreatedAt   time.Time
+}
+
+type PartnerAccrualConfig struct {
+	ID           int32
+	RateBps      int32
+	WindowMonths int32
+	UpdatedAt    time.Time
+}
+
+type PartnerReferralCode struct {
+	Code      string
+	PartnerID uuid.UUID
+	CreatedAt time.Time
 }
 
 type Payment struct {
@@ -604,6 +637,7 @@ type Table struct {
 	Slug             *string
 	QrStyle          string
 	RequireGuestName bool
+	PayTiming        string
 }
 
 type TableScan struct {

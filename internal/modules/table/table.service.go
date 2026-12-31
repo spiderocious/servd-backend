@@ -118,6 +118,7 @@ func (s *service) Create(ctx context.Context, businessID uuid.UUID, req CreateTa
 		BusinessID: businessID, BranchID: branchID, AreaID: optUUID(areaID), Label: strings.TrimSpace(req.Label), Seats: seats,
 		Tag: trimOptText(req.Tag), Note: trimOptText(req.Note),
 		Slug: slug, QrStyle: string(styleJSON), RequireGuestName: req.RequireGuestName != nil && *req.RequireGuestName,
+		PayTiming: payTimingOrDefault(req.PayTiming),
 	})
 	if err != nil {
 		return persist[TableView]("create table", err)
@@ -449,6 +450,7 @@ func (s *service) Update(ctx context.Context, businessID, id uuid.UUID, req Upda
 	t, err := s.repo.Update(ctx, db.UpdateTableParams{
 		Label: label, Seats: seats, AreaID: optUUID(areaID), Tag: tag, Note: note, ID: id, BusinessID: businessID,
 		SetSlug: setSlug, Slug: slug, QrStyle: styleJSON, RequireGuestName: req.RequireGuestName,
+		PayTiming: normalizePayTiming(req.PayTiming),
 	})
 	if err != nil {
 		return persist[TableView]("update table", err)
@@ -642,4 +644,26 @@ func newToken() string {
 		out[i] = alphabet[int(b[i])%len(alphabet)]
 	}
 	return string(out)
+}
+
+// payTimingOrDefault validates a create-time pay_timing, defaulting to "after" (pay after service).
+// Sprint 019 S1.
+func payTimingOrDefault(in *string) string {
+	if in != nil && *in == "before" {
+		return "before"
+	}
+	return "after"
+}
+
+// normalizePayTiming validates an update-time pay_timing: nil ⇒ unchanged; otherwise coerced to a
+// valid value ("before" stays, anything else ⇒ "after").
+func normalizePayTiming(in *string) *string {
+	if in == nil {
+		return nil
+	}
+	v := "after"
+	if *in == "before" {
+		v = "before"
+	}
+	return &v
 }

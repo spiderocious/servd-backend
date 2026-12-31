@@ -255,11 +255,11 @@ func (q *Queries) CreateSideSet(ctx context.Context, arg CreateSideSetParams) (S
 }
 
 const createTable = `-- name: CreateTable :one
-INSERT INTO tables (business_id, branch_id, area_id, label, seats, tag, note, slug, qr_style, require_guest_name)
+INSERT INTO tables (business_id, branch_id, area_id, label, seats, tag, note, slug, qr_style, require_guest_name, pay_timing)
 VALUES ($1, $2, $3, $4,
         $5, $6, $7, $8, $9::jsonb,
-        $10)
-RETURNING id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name
+        $10, $11)
+RETURNING id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name, pay_timing
 `
 
 type CreateTableParams struct {
@@ -273,6 +273,7 @@ type CreateTableParams struct {
 	Slug             *string
 	QrStyle          string
 	RequireGuestName bool
+	PayTiming        string
 }
 
 func (q *Queries) CreateTable(ctx context.Context, arg CreateTableParams) (Table, error) {
@@ -287,6 +288,7 @@ func (q *Queries) CreateTable(ctx context.Context, arg CreateTableParams) (Table
 		arg.Slug,
 		arg.QrStyle,
 		arg.RequireGuestName,
+		arg.PayTiming,
 	)
 	var i Table
 	err := row.Scan(
@@ -304,6 +306,7 @@ func (q *Queries) CreateTable(ctx context.Context, arg CreateTableParams) (Table
 		&i.Slug,
 		&i.QrStyle,
 		&i.RequireGuestName,
+		&i.PayTiming,
 	)
 	return i, err
 }
@@ -471,7 +474,7 @@ func (q *Queries) GetSide(ctx context.Context, id uuid.UUID) (Side, error) {
 }
 
 const getTable = `-- name: GetTable :one
-SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name FROM tables WHERE id = $1 AND business_id = $2
+SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name, pay_timing FROM tables WHERE id = $1 AND business_id = $2
 `
 
 type GetTableParams struct {
@@ -497,6 +500,7 @@ func (q *Queries) GetTable(ctx context.Context, arg GetTableParams) (Table, erro
 		&i.Slug,
 		&i.QrStyle,
 		&i.RequireGuestName,
+		&i.PayTiming,
 	)
 	return i, err
 }
@@ -891,7 +895,7 @@ func (q *Queries) ListSidesForGroup(ctx context.Context, menuGroupID uuid.UUID) 
 
 const listTables = `-- name: ListTables :many
 
-SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name FROM tables WHERE branch_id = $1 ORDER BY label
+SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name, pay_timing FROM tables WHERE branch_id = $1 ORDER BY label
 `
 
 // ===== tables (for QR + menu-group assignment) =====
@@ -919,6 +923,7 @@ func (q *Queries) ListTables(ctx context.Context, branchID uuid.UUID) ([]Table, 
 			&i.Slug,
 			&i.QrStyle,
 			&i.RequireGuestName,
+			&i.PayTiming,
 		); err != nil {
 			return nil, err
 		}

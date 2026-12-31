@@ -87,7 +87,7 @@ func (q *Queries) ArchivePaymentMethods(ctx context.Context, arg ArchivePaymentM
 const bumpPrepTarget = `-- name: BumpPrepTarget :one
 UPDATE orders SET prep_target_minutes = prep_target_minutes + $1, updated_at = now()
 WHERE id = $2 AND business_id = $3
-RETURNING id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name
+RETURNING id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name, guest_phone
 `
 
 type BumpPrepTargetParams struct {
@@ -126,6 +126,7 @@ func (q *Queries) BumpPrepTarget(ctx context.Context, arg BumpPrepTargetParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.GuestName,
+		&i.GuestPhone,
 	)
 	return i, err
 }
@@ -317,13 +318,13 @@ const createOrder = `-- name: CreateOrder :one
 
 INSERT INTO orders (ref, business_id, branch_id, table_id, session_id, status, currency,
                     subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor,
-                    tax_lines, payment_state, payment_mode, prep_target_minutes, note, guest_name)
+                    tax_lines, payment_state, payment_mode, prep_target_minutes, note, guest_name, guest_phone)
 VALUES ($1, $2, $3, $4, $5,
         $6, $7, $8, $9,
         $10, $11, $12,
         $13::jsonb, $14, $15,
-        $16, $17, $18)
-RETURNING id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name
+        $16, $17, $18, $19)
+RETURNING id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name, guest_phone
 `
 
 type CreateOrderParams struct {
@@ -345,6 +346,7 @@ type CreateOrderParams struct {
 	PrepTargetMinutes  int32
 	Note               *string
 	GuestName          *string
+	GuestPhone         *string
 }
 
 // ===== orders =====
@@ -368,6 +370,7 @@ func (q *Queries) CreateOrder(ctx context.Context, arg CreateOrderParams) (Order
 		arg.PrepTargetMinutes,
 		arg.Note,
 		arg.GuestName,
+		arg.GuestPhone,
 	)
 	var i Order
 	err := row.Scan(
@@ -397,6 +400,7 @@ func (q *Queries) CreateOrder(ctx context.Context, arg CreateOrderParams) (Order
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.GuestName,
+		&i.GuestPhone,
 	)
 	return i, err
 }
@@ -584,7 +588,7 @@ func (q *Queries) GetOpenSessionForTable(ctx context.Context, tableID uuid.UUID)
 }
 
 const getOrder = `-- name: GetOrder :one
-SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name FROM orders WHERE id = $1 AND business_id = $2
+SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name, guest_phone FROM orders WHERE id = $1 AND business_id = $2
 `
 
 type GetOrderParams struct {
@@ -622,12 +626,13 @@ func (q *Queries) GetOrder(ctx context.Context, arg GetOrderParams) (Order, erro
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.GuestName,
+		&i.GuestPhone,
 	)
 	return i, err
 }
 
 const getOrderByRef = `-- name: GetOrderByRef :one
-SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name FROM orders WHERE ref = $1
+SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name, guest_phone FROM orders WHERE ref = $1
 `
 
 func (q *Queries) GetOrderByRef(ctx context.Context, ref string) (Order, error) {
@@ -660,12 +665,13 @@ func (q *Queries) GetOrderByRef(ctx context.Context, ref string) (Order, error) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.GuestName,
+		&i.GuestPhone,
 	)
 	return i, err
 }
 
 const getOrderForUpdate = `-- name: GetOrderForUpdate :one
-SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name FROM orders WHERE id = $1 AND business_id = $2 FOR UPDATE
+SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name, guest_phone FROM orders WHERE id = $1 AND business_id = $2 FOR UPDATE
 `
 
 type GetOrderForUpdateParams struct {
@@ -706,6 +712,7 @@ func (q *Queries) GetOrderForUpdate(ctx context.Context, arg GetOrderForUpdatePa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.GuestName,
+		&i.GuestPhone,
 	)
 	return i, err
 }
@@ -933,7 +940,7 @@ func (q *Queries) ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]Orde
 }
 
 const listOrdersArchive = `-- name: ListOrdersArchive :many
-SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name FROM orders
+SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name, guest_phone FROM orders
 WHERE orders.business_id = $1
   AND ($2::uuid IS NULL OR branch_id = $2)
   AND ($3::text IS NULL OR status = $3)
@@ -1037,6 +1044,7 @@ func (q *Queries) ListOrdersArchive(ctx context.Context, arg ListOrdersArchivePa
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.GuestName,
+			&i.GuestPhone,
 		); err != nil {
 			return nil, err
 		}
@@ -1049,7 +1057,7 @@ func (q *Queries) ListOrdersArchive(ctx context.Context, arg ListOrdersArchivePa
 }
 
 const listOrdersForBranch = `-- name: ListOrdersForBranch :many
-SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name FROM orders WHERE business_id = $1 AND branch_id = $2
+SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name, guest_phone FROM orders WHERE business_id = $1 AND branch_id = $2
   AND ($3::text IS NULL OR status = $3)
   AND ($4::timestamptz IS NULL OR placed_at >= $4)
   AND ($5::timestamptz IS NULL OR placed_at <= $5)
@@ -1113,6 +1121,7 @@ func (q *Queries) ListOrdersForBranch(ctx context.Context, arg ListOrdersForBran
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.GuestName,
+			&i.GuestPhone,
 		); err != nil {
 			return nil, err
 		}
@@ -1125,7 +1134,7 @@ func (q *Queries) ListOrdersForBranch(ctx context.Context, arg ListOrdersForBran
 }
 
 const listOrdersForSession = `-- name: ListOrdersForSession :many
-SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name FROM orders WHERE session_id = $1 AND status <> 'voided' ORDER BY placed_at
+SELECT id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name, guest_phone FROM orders WHERE session_id = $1 AND status <> 'voided' ORDER BY placed_at
 `
 
 func (q *Queries) ListOrdersForSession(ctx context.Context, sessionID pgtype.UUID) ([]Order, error) {
@@ -1164,6 +1173,7 @@ func (q *Queries) ListOrdersForSession(ctx context.Context, sessionID pgtype.UUI
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.GuestName,
+			&i.GuestPhone,
 		); err != nil {
 			return nil, err
 		}
@@ -1410,7 +1420,7 @@ UPDATE orders SET status = $1,
     voided_at  = COALESCE(voided_at, $5),
     updated_at = now()
 WHERE id = $6 AND business_id = $7
-RETURNING id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name
+RETURNING id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name, guest_phone
 `
 
 type SetOrderStatusParams struct {
@@ -1461,6 +1471,7 @@ func (q *Queries) SetOrderStatus(ctx context.Context, arg SetOrderStatusParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.GuestName,
+		&i.GuestPhone,
 	)
 	return i, err
 }

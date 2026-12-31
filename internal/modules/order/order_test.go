@@ -346,6 +346,10 @@ func (f *fakeRepo) GetTableSession(ctx context.Context, biz, id uuid.UUID) (db.T
 	return s, true, nil
 }
 
+func (f *fakeRepo) TablePayTiming(ctx context.Context, businessID, tableID uuid.UUID) (string, error) {
+	return "after", nil
+}
+
 func (f *fakeRepo) GetOpenSessionForTable(ctx context.Context, table uuid.UUID) (db.TableSession, bool, error) {
 	id, ok := f.openByTbl[table]
 	if !ok {

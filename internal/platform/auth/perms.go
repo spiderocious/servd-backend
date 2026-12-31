@@ -47,9 +47,10 @@ func HasPerm(perms []string, p string) bool {
 
 // Audience values for the aud claim.
 const (
-	AudOwner = "owner"
-	AudStaff = "staff"
-	AudAdmin = "admin"
+	AudOwner   = "owner"
+	AudStaff   = "staff"
+	AudAdmin   = "admin"
+	AudPartner = "partner" // referral partners (sprint 019 F2): their own sign-up/login/dashboard, never the restaurant app
 )
 
 // --- Admin (platform operator) permissions (RFC §7a.i) ---

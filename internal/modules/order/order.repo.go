@@ -273,6 +273,16 @@ func (r *pgRepo) GetOpenSessionForTable(ctx context.Context, tableID uuid.UUID) 
 	return s, err == nil, err
 }
 
+// TablePayTiming returns the table's pay-before/after setting (sprint 019 S1). A missing table or any
+// error falls back to "after" so order placement never fails on this read.
+func (r *pgRepo) TablePayTiming(ctx context.Context, businessID, tableID uuid.UUID) (string, error) {
+	v, err := r.q.GetTablePayTiming(ctx, db.GetTablePayTimingParams{ID: tableID, BusinessID: businessID})
+	if err != nil {
+		return "after", err
+	}
+	return v, nil
+}
+
 func (r *pgRepo) CloseTableSession(ctx context.Context, businessID, sessionID uuid.UUID) (db.TableSession, error) {
 	return r.q.CloseTableSession(ctx, db.CloseTableSessionParams{ID: sessionID, BusinessID: businessID})
 }

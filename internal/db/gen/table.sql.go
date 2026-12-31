@@ -161,6 +161,24 @@ func (q *Queries) GetActiveTokenForTable(ctx context.Context, tableID uuid.UUID)
 	return i, err
 }
 
+const getTablePayTiming = `-- name: GetTablePayTiming :one
+SELECT pay_timing FROM tables WHERE id = $1 AND business_id = $2
+`
+
+type GetTablePayTimingParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+// The table's pay-before/after setting (sprint 019 S1), read at guest order placement to set the
+// order's payment_mode. Scoped by business for safety.
+func (q *Queries) GetTablePayTiming(ctx context.Context, arg GetTablePayTimingParams) (string, error) {
+	row := q.db.QueryRow(ctx, getTablePayTiming, arg.ID, arg.BusinessID)
+	var pay_timing string
+	err := row.Scan(&pay_timing)
+	return pay_timing, err
+}
+
 const listActiveTokensForBusiness = `-- name: ListActiveTokensForBusiness :many
 SELECT table_id, token FROM table_tokens WHERE business_id = $1 AND active = true
 `
@@ -268,7 +286,7 @@ func (q *Queries) ListTableMenuGroups(ctx context.Context, tableID uuid.UUID) ([
 }
 
 const listTablesForBranch = `-- name: ListTablesForBranch :many
-SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name FROM tables
+SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name, pay_timing FROM tables
 WHERE business_id = $1 AND branch_id = $2
 ORDER BY label
 `
@@ -305,6 +323,7 @@ func (q *Queries) ListTablesForBranch(ctx context.Context, arg ListTablesForBran
 			&i.Slug,
 			&i.QrStyle,
 			&i.RequireGuestName,
+			&i.PayTiming,
 		); err != nil {
 			return nil, err
 		}
@@ -317,7 +336,7 @@ func (q *Queries) ListTablesForBranch(ctx context.Context, arg ListTablesForBran
 }
 
 const listTablesForBusiness = `-- name: ListTablesForBusiness :many
-SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name FROM tables
+SELECT id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name, pay_timing FROM tables
 WHERE business_id = $1
   AND ($2::text IS NULL OR status = $2)
   AND ($3::uuid IS NULL OR area_id = $3)
@@ -357,6 +376,7 @@ func (q *Queries) ListTablesForBusiness(ctx context.Context, arg ListTablesForBu
 			&i.Slug,
 			&i.QrStyle,
 			&i.RequireGuestName,
+			&i.PayTiming,
 		); err != nil {
 			return nil, err
 		}
@@ -369,7 +389,7 @@ func (q *Queries) ListTablesForBusiness(ctx context.Context, arg ListTablesForBu
 }
 
 const listTablesPage = `-- name: ListTablesPage :many
-SELECT t.id, t.business_id, t.branch_id, t.area_id, t.label, t.seats, t.status, t.created_at, t.updated_at, t.tag, t.note, t.slug, t.qr_style, t.require_guest_name FROM tables t
+SELECT t.id, t.business_id, t.branch_id, t.area_id, t.label, t.seats, t.status, t.created_at, t.updated_at, t.tag, t.note, t.slug, t.qr_style, t.require_guest_name, t.pay_timing FROM tables t
 WHERE t.business_id = $1
   AND ($2::text IS NULL OR t.status = $2)
   AND ($3::uuid IS NULL OR t.area_id = $3)
@@ -421,6 +441,7 @@ func (q *Queries) ListTablesPage(ctx context.Context, arg ListTablesPageParams) 
 			&i.Slug,
 			&i.QrStyle,
 			&i.RequireGuestName,
+			&i.PayTiming,
 		); err != nil {
 			return nil, err
 		}
@@ -588,9 +609,10 @@ SET label = $1, seats = $2, area_id = $3,
     slug = CASE WHEN $6::boolean THEN $7 ELSE slug END,
     qr_style = COALESCE($8::text::jsonb, qr_style),
     require_guest_name = COALESCE($9::boolean, require_guest_name),
+    pay_timing = COALESCE($10::text, pay_timing),
     updated_at = now()
-WHERE id = $10 AND business_id = $11
-RETURNING id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name
+WHERE id = $11 AND business_id = $12
+RETURNING id, business_id, branch_id, area_id, label, seats, status, created_at, updated_at, tag, note, slug, qr_style, require_guest_name, pay_timing
 `
 
 type UpdateTableParams struct {
@@ -603,6 +625,7 @@ type UpdateTableParams struct {
 	Slug             *string
 	QrStyle          *string
 	RequireGuestName *bool
+	PayTiming        *string
 	ID               uuid.UUID
 	BusinessID       uuid.UUID
 }
@@ -622,6 +645,7 @@ func (q *Queries) UpdateTable(ctx context.Context, arg UpdateTableParams) (Table
 		arg.Slug,
 		arg.QrStyle,
 		arg.RequireGuestName,
+		arg.PayTiming,
 		arg.ID,
 		arg.BusinessID,
 	)
@@ -641,6 +665,7 @@ func (q *Queries) UpdateTable(ctx context.Context, arg UpdateTableParams) (Table
 		&i.Slug,
 		&i.QrStyle,
 		&i.RequireGuestName,
+		&i.PayTiming,
 	)
 	return i, err
 }

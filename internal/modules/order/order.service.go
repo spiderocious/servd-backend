@@ -259,6 +259,19 @@ func (s *service) placeInScope(ctx context.Context, scope GuestScope, req PlaceO
 		return failFields[OrderView](CodeValidation, map[string]string{"guestName": "must be 1-40 characters with no control characters"})
 	}
 
+	guestPhone, phoneOK := cleanGuestPhone(req.GuestPhone)
+	if !phoneOK {
+		return failFields[OrderView](CodeValidation, map[string]string{"guestPhone": "must be a valid phone number (digits, optional leading +, up to 20 characters)"})
+	}
+
+	// Sprint 019 S1: the order's payment mode follows the table's pay_timing ("before" ⇒ prepaid via
+	// the existing hosted_url checkout; "after" ⇒ today's dine-in default). A read failure falls back
+	// to "after" so placement never breaks on this.
+	paymentMode := ModePayAfter
+	if pt, err := s.repo.TablePayTiming(ctx, scope.BusinessID, scope.TableID); err == nil && pt == ModePayBefore {
+		paymentMode = ModePayBefore
+	}
+
 	// AD2-F1 — a suspended (or deleted) business may not take new orders. This runs before any pricing
 	// or DB write so a suspended tenant is stopped at the door, on BOTH the guest path (PlaceOrder) and
 	// the staff path (PlaceStaffOrder), which share this pipeline. The guest path is unauthenticated, so
@@ -327,10 +340,11 @@ func (s *service) placeInScope(ctx context.Context, scope GuestScope, req PlaceO
 			TotalMinor:         total,
 			TaxLines:           taxRes.RawLines,
 			PaymentState:       PayUnpaid,
-			PaymentMode:        ModePayAfter,
+			PaymentMode:        paymentMode,
 			PrepTargetMinutes:  prepTarget,
 			Note:               req.Note,
 			GuestName:          guestName,
+			GuestPhone:         guestPhone,
 		})
 		if err != nil {
 			return err
@@ -1323,4 +1337,42 @@ func cleanGuestName(in *string) (*string, bool) {
 		return nil, false
 	}
 	return &name, true
+}
+
+// maxGuestPhone caps the stored phone (sprint 019 F3). Generous — covers +234 numbers and any
+// reasonable international format.
+const maxGuestPhone = 20
+
+// cleanGuestPhone normalises the optional guest phone for stable grouping in the Customers section:
+// strip spaces, dashes, dots and brackets; keep the digits and an optional single leading '+'. A nil
+// or blank value is fine (nil, true). The goal is a canonical string two identical real numbers share,
+// without mangling (we deliberately do NOT rewrite 0-prefix ↔ +234, which is lossy across formats).
+func cleanGuestPhone(in *string) (*string, bool) {
+	if in == nil {
+		return nil, true
+	}
+	raw := strings.TrimSpace(*in)
+	if raw == "" {
+		return nil, true
+	}
+	var b strings.Builder
+	for i, r := range raw {
+		switch {
+		case r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r == '+' && i == 0:
+			b.WriteRune(r)
+		case r == ' ' || r == '-' || r == '.' || r == '(' || r == ')':
+			// separators dropped
+		default:
+			return nil, false // any other character is invalid
+		}
+	}
+	phone := b.String()
+	// require at least a few digits so "+" alone or junk is rejected
+	digits := strings.TrimPrefix(phone, "+")
+	if utf8.RuneCountInString(digits) < 4 || utf8.RuneCountInString(phone) > maxGuestPhone {
+		return nil, false
+	}
+	return &phone, true
 }

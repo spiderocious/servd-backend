@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light only">
+<meta name="supported-color-schemes" content="light only">
+<meta name="x-apple-disable-message-reformatting">
+<title>Welcome to Servd</title>
+<style>
+  :root { color-scheme: light only; supported-color-schemes: light only; }
+  body { margin:0; padding:0; width:100%; -webkit-text-size-adjust:100%; }
+  @media only screen and (max-width:620px){
+    .wrap{width:100%!important;} .outer{padding:16px 12px 32px!important;}
+    .pad{padding-left:20px!important;padding-right:20px!important;} .h1{font-size:26px!important;line-height:32px!important;}
+  }
+</style>
+</head>
+<body style="margin:0;padding:0;background-color:#f5f5f4;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#f5f5f4" style="background-color:#f5f5f4;">
+<tr><td class="outer" align="center" style="padding:32px 16px 48px;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" class="wrap" width="600" align="center" style="width:600px;max-width:100%;">
+<tr><td bgcolor="#ffffff" style="background-color:#ffffff;border:1px solid #e1e0dc;border-radius:20px;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+
+<tr><td class="pad" style="padding:28px 32px 0;">
+<img src="{{.AssetBase}}/servd-logo.png" width="112" height="32" alt="Servd" style="display:block;border:0;width:112px;height:32px;margin-left:-4px;">
+</td></tr>
+
+<tr><td class="pad" style="padding:24px 32px 0;">
+<h1 class="h1" style="margin:0;font-family:Geist,Arial,sans-serif;font-size:30px;line-height:36px;color:#1f1d1a;font-weight:600;letter-spacing:-0.03em;">Welcome to Servd, {{.Name}}</h1>
+<p style="margin:0;font-family:Geist,Arial,sans-serif;font-size:16px;line-height:25px;color:#5e5c57;padding-top:10px;">{{.RestaurantName}} is set up. For the next 14 days everything is unlocked, including AI Snap menu, so you can load your full menu at no cost.</p>
+</td></tr>
+
+<!-- Step rows -->
+<tr><td class="pad" style="padding:24px 32px 0;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+<tr><td style="border-top:1px solid #e1e0dc;"></td></tr>
+<tr><td style="padding:16px 0;border-bottom:1px solid #e1e0dc;"><table width="100%"><tr>
+  <td width="40" valign="top"><img src="{{.AssetBase}}/icon-qr.png" width="40" height="40" alt="" style="display:block;border:0;"></td>
+  <td valign="top" style="padding-left:14px;">
+    <p style="margin:0;font-family:Geist,Arial,sans-serif;font-size:16px;line-height:22px;color:#1f1d1a;font-weight:600;">Add your menu</p>
+    <p style="margin:0;font-family:Geist,Arial,sans-serif;font-size:15px;line-height:22px;color:#5e5c57;">Snap a photo with AI Snap, or type items in.</p>
+  </td>
+</tr></table></td></tr>
+<tr><td style="padding:16px 0;border-bottom:1px solid #e1e0dc;"><table width="100%"><tr>
+  <td width="40" valign="top"><img src="{{.AssetBase}}/icon-kitchen.png" width="40" height="40" alt="" style="display:block;border:0;"></td>
+  <td valign="top" style="padding-left:14px;">
+    <p style="margin:0;font-family:Geist,Arial,sans-serif;font-size:16px;line-height:22px;color:#1f1d1a;font-weight:600;">Print your QR codes</p>
+    <p style="margin:0;font-family:Geist,Arial,sans-serif;font-size:15px;line-height:22px;color:#5e5c57;">One per table — guests scan to order.</p>
+  </td>
+</tr></table></td></tr>
+<tr><td style="padding:16px 0;"><table width="100%"><tr>
+  <td width="40" valign="top"><img src="{{.AssetBase}}/icon-naira.png" width="40" height="40" alt="" style="display:block;border:0;"></td>
+  <td valign="top" style="padding-left:14px;">
+    <p style="margin:0;font-family:Geist,Arial,sans-serif;font-size:16px;line-height:22px;color:#1f1d1a;font-weight:600;">Get paid</p>
+    <p style="margin:0;font-family:Geist,Arial,sans-serif;font-size:15px;line-height:22px;color:#5e5c57;">Add a payout account to receive your money.</p>
+  </td>
+</tr></table></td></tr>
+</table>
+</td></tr>
+
+<!-- CTA -->
+<tr><td class="pad" style="padding:8px 32px 0;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+<td bgcolor="#1e3a8a" style="background-color:#1e3a8a;border-radius:999px;">
+<a href="{{.DashboardURL}}" target="_blank" style="display:inline-block;padding:14px 22px;font-family:Geist,Arial,sans-serif;font-size:15px;line-height:20px;font-weight:600;color:#ffffff;text-decoration:none;">Go to dashboard</a>
+</td>
+</tr></table>
+</td></tr>
+
+<tr><td class="pad" style="padding:22px 32px 0;">
+<p style="margin:0;font-family:Geist,Arial,sans-serif;font-size:14px;line-height:20px;color:#5e5c57;">Questions? Reply to this email and our team will help.</p>
+</td></tr>
+
+<tr><td class="pad" style="padding:28px 32px 32px;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+<td width="15" valign="top"><img src="{{.AssetBase}}/servd-mark.png" width="15" height="19" alt="" style="display:block;border:0;"></td>
+<td valign="middle" style="padding-left:12px;"><p style="margin:0;font-family:Geist,Arial,sans-serif;font-size:14px;line-height:20px;color:#5e5c57;">Served with care, the Servd team</p></td>
+</tr></table>
+</td></tr>
+
+</table>
+</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>

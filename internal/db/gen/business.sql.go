@@ -124,7 +124,7 @@ const createBusiness = `-- name: CreateBusiness :one
 
 INSERT INTO businesses (name, slug, type, timezone, currency)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url, deleted_at, deleted_reason
+RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url, deleted_at, deleted_reason, referred_by_partner_id
 `
 
 type CreateBusinessParams struct {
@@ -167,6 +167,7 @@ func (q *Queries) CreateBusiness(ctx context.Context, arg CreateBusinessParams) 
 		&i.LogoUrl,
 		&i.DeletedAt,
 		&i.DeletedReason,
+		&i.ReferredByPartnerID,
 	)
 	return i, err
 }
@@ -242,7 +243,7 @@ func (q *Queries) GetBranch(ctx context.Context, arg GetBranchParams) (Branch, e
 }
 
 const getBusiness = `-- name: GetBusiness :one
-SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url, deleted_at, deleted_reason FROM businesses WHERE id = $1
+SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url, deleted_at, deleted_reason, referred_by_partner_id FROM businesses WHERE id = $1
 `
 
 func (q *Queries) GetBusiness(ctx context.Context, id uuid.UUID) (Business, error) {
@@ -270,12 +271,13 @@ func (q *Queries) GetBusiness(ctx context.Context, id uuid.UUID) (Business, erro
 		&i.LogoUrl,
 		&i.DeletedAt,
 		&i.DeletedReason,
+		&i.ReferredByPartnerID,
 	)
 	return i, err
 }
 
 const getBusinessBySlug = `-- name: GetBusinessBySlug :one
-SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url, deleted_at, deleted_reason FROM businesses WHERE slug = $1
+SELECT id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url, deleted_at, deleted_reason, referred_by_partner_id FROM businesses WHERE slug = $1
 `
 
 func (q *Queries) GetBusinessBySlug(ctx context.Context, slug string) (Business, error) {
@@ -303,6 +305,7 @@ func (q *Queries) GetBusinessBySlug(ctx context.Context, slug string) (Business,
 		&i.LogoUrl,
 		&i.DeletedAt,
 		&i.DeletedReason,
+		&i.ReferredByPartnerID,
 	)
 	return i, err
 }
@@ -564,7 +567,7 @@ SET name = $1, type = $2, cuisine = $3,
     cac_number = $8, tax_id = $9, logo_url = $10,
     updated_at = now()
 WHERE id = $11
-RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url, deleted_at, deleted_reason
+RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url, deleted_at, deleted_reason, referred_by_partner_id
 `
 
 type UpdateBusinessProfileParams struct {
@@ -620,6 +623,7 @@ func (q *Queries) UpdateBusinessProfile(ctx context.Context, arg UpdateBusinessP
 		&i.LogoUrl,
 		&i.DeletedAt,
 		&i.DeletedReason,
+		&i.ReferredByPartnerID,
 	)
 	return i, err
 }

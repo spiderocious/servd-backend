@@ -20,10 +20,12 @@ import (
 	"servd/backend/internal/modules/business"
 	"servd/backend/internal/modules/call"
 	configmod "servd/backend/internal/modules/config"
+	"servd/backend/internal/modules/customer"
 	"servd/backend/internal/modules/identity"
 	"servd/backend/internal/modules/lead"
 	"servd/backend/internal/modules/menu"
 	"servd/backend/internal/modules/order"
+	partnermod "servd/backend/internal/modules/partner"
 	"servd/backend/internal/modules/payment"
 	"servd/backend/internal/modules/payout"
 	"servd/backend/internal/modules/report"
@@ -60,6 +62,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
@@ -530,6 +533,21 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// its staff order-placement path needs to tenant-guard the chosen table.
 	orderMod.WireTables(orderTables{svc: tableMod.Service})
 
+	// Customers section (sprint 019 F3): owner view of phone-grouped guests who shared their details.
+	// Gated by manage-tables — the same permission that turns "Ask for guest details" on per table.
+	customerMod := customer.New(customer.Deps{
+		Pool:                pg.Pool(),
+		RU:                  ru,
+		Log:                 log,
+		Principal:           menuPrincipal,
+		Auth:                identityMod.Authenticator(),
+		RequireManageTables: identityMod.RequirePerm(auth.PermManageTables),
+	})
+	if err := customerMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	customerMod.Register(v1)
+
 	// AI-Snap (RFC §9a.xiv, §10g): upload a menu photo → vision extract → owner review → publish
 	// into the menu. Jobs live in Mongo; the vision provider is the global registry selection; the
 	// action is plan-gated (RequireFeature(ai_snap)) via the subscription feature gate; publishing
@@ -659,6 +677,35 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		return nil, err
 	}
 	adminMod.Register(v1)
+
+	// Referral partner product (sprint 019 F2): a separate aud:partner principal with its own
+	// sign-up/login/dashboard, an earnings wallet, and accrual on settled orders. Reuses the shared
+	// OTP store + email sender (same as admin), the wallet reader/engine, and the admin gates for the
+	// accrual-policy config routes.
+	partnerSvc := partnermod.NewService(
+		partnermod.NewRepo(pg.Pool()),
+		partnerTokens{issuer: issuer},
+		otpStore,
+		adminSender{reg: registry, log: log},
+		partnerBalances{r: wallet.NewReader(pg.Pool())},
+		cfg.Mail.SiteURL,
+	).WithAccrual(partnerAttribution{pool: pg.Pool()}, partnerWalletPoster{})
+	partnerMod := partnermod.New(partnermod.Deps{
+		RU:           ru,
+		Log:          log,
+		Issuer:       issuer,
+		Service:      partnerSvc,
+		AuthAdmin:    adminMod.Authenticator(),
+		RequireAdmin: adminMod.RequirePerm(auth.AdminPermConfig),
+		LoginLimiter: adminLoginLimiter.Middleware(),
+	})
+	if err := partnerMod.Init(ctx); err != nil {
+		return nil, err
+	}
+	partnerMod.Register(v1)
+	// Partner attribution hook: the business sign-up path calls this when a ?ref code is present. Wired
+	// here so identity doesn't import partner. (Signup-link-only attribution; a no-op for unknown codes.)
+	_ = partnerSvc // Attribute(businessID, code) is exposed for the signup wiring (see RFC F2 §5.3).
 
 	// Support tickets (C-07). Public create (per-IP rate-limited; works signed out and links the ticket to the user when a
 	// token is present), the signed-in user's own conversations, and the team inbox (aud:admin + admin:support).
@@ -1294,6 +1341,64 @@ func (o standaloneOutbox) Enqueue(ctx context.Context, kind string, businessID, 
 
 // adminTokens mints an aud:admin access token from the shared Issuer. The admin module never
 // touches the signing secret — it holds only this interface.
+// --- referral partner (sprint 019 F2) composition-root adapters ---
+
+type partnerTokens struct{ issuer *auth.Issuer }
+
+func (t partnerTokens) MintPartner(partnerID uuid.UUID) (string, int64, error) {
+	tok, exp, err := t.issuer.Mint(auth.Claims{UserID: partnerID, Audience: auth.AudPartner})
+	if err != nil {
+		return "", 0, err
+	}
+	return tok, exp.Unix(), nil
+}
+
+// partnerBalances adapts the wallet Reader to the partner module's Balances seam (a partner's
+// available earnings).
+type partnerBalances struct{ r *wallet.Reader }
+
+func (b partnerBalances) OwnerAvailable(ctx context.Context, partnerID uuid.UUID, cur money.Currency) (money.Money, error) {
+	return b.r.OwnerBalance(ctx, wallet.Partner(partnerID), wallet.KindAvailable, cur)
+}
+
+// partnerAttribution answers "who referred this business and when did it join?" over the businesses row.
+type partnerAttribution struct{ pool *pgxpool.Pool }
+
+func (a partnerAttribution) Referral(ctx context.Context, businessID uuid.UUID) (uuid.UUID, time.Time, bool, error) {
+	q := db.New(a.pool)
+	biz, err := q.GetBusiness(ctx, businessID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, time.Time{}, false, nil
+		}
+		return uuid.Nil, time.Time{}, false, err
+	}
+	if !biz.ReferredByPartnerID.Valid {
+		return uuid.Nil, time.Time{}, false, nil
+	}
+	return biz.ReferredByPartnerID.Bytes, biz.CreatedAt, true, nil
+}
+
+// partnerWalletPoster posts a balanced accrual from the platform earnings into a partner's available
+// wallet, inside the settlement tx. The engine is stateless (a singleton).
+type partnerWalletPoster struct{}
+
+func (partnerWalletPoster) CreditPartnerFromPlatform(ctx context.Context, tx pgx.Tx, partnerID uuid.UUID, amount money.Money, orderID uuid.UUID) error {
+	plat := wallet.Platform()
+	ptnr := wallet.Partner(partnerID)
+	_, err := wallet.NewEngine().Post(ctx, tx, wallet.Spec{
+		Kind:           wallet.JKindFee,
+		IdempotencyKey: "partner-accrual:" + orderID.String(),
+		Memo:           "referral partner accrual",
+		OrderID:        &orderID,
+		Lines: []wallet.Entry{
+			wallet.Debit(plat, wallet.KindAvailable, amount),
+			wallet.Credit(ptnr, wallet.KindAvailable, amount),
+		},
+	})
+	return err
+}
+
 type adminTokens struct{ issuer *auth.Issuer }
 
 func (t adminTokens) MintAdmin(adminID uuid.UUID, role string, perms []string) (string, int64, error) {

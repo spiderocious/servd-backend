@@ -25,6 +25,7 @@ const (
 	OwnerPlatform = "platform"
 	OwnerBusiness = "business"
 	OwnerBranch   = "branch"
+	OwnerPartner  = "partner" // referral partner's earnings wallet (sprint 019 F2)
 )
 
 // Wallet kinds (sprint 015 §5c). A text column + this registry — adding a kind is code, not a
@@ -99,6 +100,9 @@ func Platform() Owner { return Owner{Type: OwnerPlatform, ID: uuid.Nil} }
 
 // Business is a business owner.
 func Business(id uuid.UUID) Owner { return Owner{Type: OwnerBusiness, ID: id} }
+
+// Partner is a referral partner owner (their earnings wallet). Sprint 019 F2.
+func Partner(id uuid.UUID) Owner { return Owner{Type: OwnerPartner, ID: id} }
 
 // IsPlatform reports whether this is the platform singleton.
 func (o Owner) IsPlatform() bool { return o.Type == OwnerPlatform }

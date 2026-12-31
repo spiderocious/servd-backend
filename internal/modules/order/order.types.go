@@ -55,6 +55,10 @@ type PlaceOrderReq struct {
 	// GuestName is the name the guest gave when the table asks for one (tables.require_guest_name).
 	// Optional; trimmed/validated in placeInScope. Staff-placed orders never carry one.
 	GuestName *string `json:"guestName"`
+	// GuestPhone is the phone the guest optionally gave when the table asks for details (sprint 019
+	// F3). Optional; normalised/validated in placeInScope. It is the grouping key for the Customers
+	// section — orders with the same normalised phone roll up into one customer.
+	GuestPhone *string `json:"guestPhone"`
 }
 
 // StaffPlaceOrderReq is the body a waiter sends to place an order on behalf of a table ("add to

@@ -13,9 +13,15 @@ SET label = sqlc.arg(label), seats = sqlc.arg(seats), area_id = sqlc.narg(area_i
     slug = CASE WHEN sqlc.arg(set_slug)::boolean THEN sqlc.narg(slug) ELSE slug END,
     qr_style = COALESCE(sqlc.narg(qr_style)::text::jsonb, qr_style),
     require_guest_name = COALESCE(sqlc.narg(require_guest_name)::boolean, require_guest_name),
+    pay_timing = COALESCE(sqlc.narg(pay_timing)::text, pay_timing),
     updated_at = now()
 WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
 RETURNING *;
+
+-- name: GetTablePayTiming :one
+-- The table's pay-before/after setting (sprint 019 S1), read at guest order placement to set the
+-- order's payment_mode. Scoped by business for safety.
+SELECT pay_timing FROM tables WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
 
 -- name: DeleteTable :exec
 DELETE FROM tables WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);

@@ -143,6 +143,7 @@ type Repository interface {
 	OpenTableSession(ctx context.Context, businessID, branchID, tableID uuid.UUID, seated *int32) (db.TableSession, error)
 	GetTableSession(ctx context.Context, businessID, sessionID uuid.UUID) (db.TableSession, bool, error)
 	GetOpenSessionForTable(ctx context.Context, tableID uuid.UUID) (db.TableSession, bool, error)
+	TablePayTiming(ctx context.Context, businessID, tableID uuid.UUID) (string, error)
 	CloseTableSession(ctx context.Context, businessID, sessionID uuid.UUID) (db.TableSession, error)
 	ListOpenSessionsForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.TableSession, error)
 	ListOpenSessionsForBusiness(ctx context.Context, businessID uuid.UUID) ([]db.TableSession, error)
