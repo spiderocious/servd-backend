@@ -203,7 +203,169 @@ type AuthorizeInput struct {
 	Code        string     `json:"code"` // the OTP, same credential /auth/login verify takes
 	Target      string     `json:"target"`
 	RedirectURI string     `json:"redirectUri"`
-	Device      DeviceInfo `json:"-"`
+	// Sprint 021 (F3 direct mode): instead of {email, code}, the caller may present an IdentityToken
+	// (minted by /auth/accesses after one OTP verify) plus the chosen BusinessID. This lets the access
+	// picker mint a handoff code per pick without re-spending the OTP each time. Exactly one auth path is
+	// used: OTP (email+code) OR identity token. BusinessID selects which membership when the identity has
+	// several (multi-business/multi-role, D1).
+	IdentityToken string     `json:"identityToken"`
+	BusinessID    string     `json:"businessId"`
+	Device        DeviceInfo `json:"-"`
+}
+
+// SignupIdentityInput is POST /auth/signup/identity (sprint 021 F5): the slimmed, identity-only signup.
+// Business fields are gone — they move into the onboarding wizard.
+type SignupIdentityInput struct {
+	Email string `json:"email"`
+	Name  string `json:"name"`
+	Phone string `json:"phone"`
+	Code  string `json:"code"`
+}
+
+// AccessesInput is POST /auth/accesses: verify one OTP, then list every access the identity holds
+// (direct-mode login, F3). Returns a short-lived identity token the picker uses to authorize each pick.
+type AccessesInput struct {
+	Email  string     `json:"email"`
+	Code   string     `json:"code"`
+	Device DeviceInfo `json:"-"`
+}
+
+// AccessView is one pickable (business × role/app) entry in the access-selection screen (F3).
+type AccessView struct {
+	BusinessID   string `json:"businessId"`
+	BusinessName string `json:"businessName"`
+	BusinessSlug string `json:"businessSlug"`
+	RoleID       string `json:"roleId,omitempty"`
+	RoleName     string `json:"roleName"`
+	RoleKind     string `json:"roleKind"` // owner | builtin | custom
+	App          string `json:"app"`      // owner | kitchen | waiter — the app this access opens
+}
+
+// --- Onboarding wizard (sprint 021 F5/F6/F7) ---
+
+// OnboardingCreateInput: POST /onboarding/businesses — provision a new business under the identity token
+// (first-run or add-a-restaurant). State/LGA seed the default branch's address (optional).
+type OnboardingCreateInput struct {
+	IdentityToken string `json:"identityToken"`
+	BusinessName  string `json:"businessName"`
+	Type          string `json:"type"`
+	State         string `json:"state"`
+	LGA           string `json:"lga"`
+	// Add-a-branch / copy-over (sprint 021 D6/R.4). When CopyFromBusinessID is set, the new restaurant is a
+	// branch of that one: profile fields (type, cuisine, currency, timezone, branding) are copied
+	// automatically, and the name is hyphenated with the new location. CopyMenu/CopyTables opt into
+	// deep-copying those too (the identity must own the source).
+	CopyFromBusinessID string `json:"copyFromBusinessId"`
+	CopyMenu           bool   `json:"copyMenu"`
+	CopyTables         bool   `json:"copyTables"`
+	// Location is the new branch's location label, hyphenated onto the copied name (e.g. "Item 7" +
+	// "Ibadan" → "Item 7 Ibadan"). Only used on a copy; a fresh restaurant uses BusinessName as-is.
+	Location string `json:"location"`
+}
+
+// OnboardingAdvanceInput: POST /onboarding/advance — mark a wizard step done + move the cursor.
+type OnboardingAdvanceInput struct {
+	IdentityToken string `json:"identityToken"`
+	BusinessID    string `json:"businessId"`
+	Step          string `json:"step"` // profile | location | plan | payout
+}
+
+// OnboardingCompleteInput: POST /onboarding/complete — finalize (requires checkout done) + mint handoff.
+type OnboardingCompleteInput struct {
+	IdentityToken string     `json:"identityToken"`
+	BusinessID    string     `json:"businessId"`
+	Device        DeviceInfo `json:"-"`
+}
+
+// OnboardingProgressView is the resume state the wizard renders from (server owns done-ness + the gate).
+type OnboardingProgressView struct {
+	BusinessID  string   `json:"businessId"`
+	CurrentStep string   `json:"currentStep"`
+	StepsDone   []string `json:"stepsDone"`
+	CanEnterApp bool     `json:"canEnterApp"` // derived: checkout ('plan') done
+	Completed   bool     `json:"completed"`
+}
+
+// OnboardingBusinessView is the POST /onboarding/businesses body: the new business + its initial progress.
+type OnboardingBusinessView struct {
+	BusinessID   string                 `json:"businessId"`
+	BusinessName string                 `json:"businessName"`
+	BusinessSlug string                 `json:"businessSlug"`
+	Progress     OnboardingProgressView `json:"progress"`
+}
+
+// OnboardingCompleteView carries the owner handoff code the FE redirects into the owner app with.
+type OnboardingCompleteView struct {
+	Code   string `json:"code"`
+	Target string `json:"target"` // always "owner" (a new business creates an owner)
+}
+
+// OnboardingPlan is one plan the checkout step shows (a projection of the subscription module's plan, so
+// identity doesn't import subscription's view types).
+type OnboardingPlan struct {
+	Code         string            `json:"code"`
+	Name         string            `json:"name"`
+	Currency     string            `json:"currency"`
+	Prices       map[string]int64  `json:"prices"`   // cycle → minor units
+	Limits       map[string]int    `json:"limits"`   // waiters/kitchens/custom_roles
+	Features     map[string]bool   `json:"features"`
+}
+
+// OnboardingPlansView is GET /auth/onboarding/plans.
+type OnboardingPlansView struct {
+	Plans []OnboardingPlan `json:"plans"`
+}
+
+// OnboardingSubscribeInput: POST /auth/onboarding/subscribe — start the subscription (card up front,
+// 1-month trial), then mark the checkout ('plan') step done.
+type OnboardingSubscribeInput struct {
+	IdentityToken string `json:"identityToken"`
+	BusinessID    string `json:"businessId"`
+	PlanCode      string `json:"planCode"`
+	Cycle         string `json:"cycle"` // monthly | quarterly | annual
+	Email         string `json:"email"` // billing contact for the hosted add-card page
+}
+
+// OnboardingCheckoutView is the subscribe result: the hosted add-card URL (empty/mock in dev) + the
+// updated progress (checkout now done ⇒ canEnterApp true).
+type OnboardingCheckoutView struct {
+	HostedURL string                 `json:"hostedUrl"`
+	Progress  OnboardingProgressView `json:"progress"`
+}
+
+func toOnboardingProgressView(p OnboardingProgressRow) OnboardingProgressView {
+	done := p.StepsDone
+	if done == nil {
+		done = []string{}
+	}
+	completed := false
+	for _, s := range done {
+		if s == "plan" {
+			completed = true // checkout done ⇒ can enter app
+		}
+	}
+	return OnboardingProgressView{
+		BusinessID: p.BusinessID.String(), CurrentStep: p.CurrentStep, StepsDone: done,
+		CanEnterApp: completed, Completed: p.CompletedAt != nil,
+	}
+}
+
+func toOnboardingBusinessView(b BusinessRow, p OnboardingProgressRow) OnboardingBusinessView {
+	return OnboardingBusinessView{
+		BusinessID: b.ID.String(), BusinessName: b.Name, BusinessSlug: b.Slug,
+		Progress: toOnboardingProgressView(p),
+	}
+}
+
+// AccessesView is the /auth/accesses body: the identity, a short-lived identity token, and the flattened
+// access list. An empty list ⇒ the FE routes into onboarding (zero-access guard, F6).
+type AccessesView struct {
+	IdentityID    string       `json:"identityId"`
+	DisplayName   string       `json:"displayName"`
+	Email         string       `json:"email"`
+	IdentityToken string       `json:"identityToken"`
+	ExpiresIn     int          `json:"expiresInSeconds"`
+	Accesses      []AccessView `json:"accesses"`
 }
 
 // AuthorizeView is the authorize success body: the opaque one-time code plus the (validated) redirect
@@ -300,8 +462,9 @@ type (
 	SessionRow    = db.Session
 	SessionListRow = db.ListSessionsRow // sessions + user_name join for the signed-in-devices list
 	TableTokenRow = db.TableToken
-	IdentityRow   = db.Identity                       // sprint 021: the global person
-	MembershipRow = db.ListMembershipsForIdentityRow  // sprint 021: an access row (user + business + role) for the picker
+	IdentityRow           = db.Identity                       // sprint 021: the global person
+	MembershipRow         = db.ListMembershipsForIdentityRow  // sprint 021: an access row (user + business + role) for the picker
+	OnboardingProgressRow = db.OnboardingProgress             // sprint 021: the resumable wizard state
 )
 
 // NewUser is the input for creating a user row (owner or staff). RoleID/HomeBranchID are optional.

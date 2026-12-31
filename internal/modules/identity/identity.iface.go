@@ -37,6 +37,9 @@ type Repository interface {
 	Enqueue(ctx context.Context, kind string, businessID, branchID *uuid.UUID, payload any) error
 
 	CreateBusiness(ctx context.Context, name, slug string, typ *string, tz, currency string) (BusinessRow, error)
+	// CreateBusinessCopy provisions a new business copying the SOURCE's profile (type/cuisine/currency/
+	// timezone/logo) with a fresh name + slug — the add-a-branch copy-over (sprint 021 D6).
+	CreateBusinessCopy(ctx context.Context, name, slug string, sourceID uuid.UUID) (BusinessRow, error)
 	CreateBranch(ctx context.Context, businessID uuid.UUID, name string, state, lga *string, isDefault bool) (BranchRow, error)
 	GetDefaultBranch(ctx context.Context, businessID uuid.UUID) (BranchRow, bool, error)
 	CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool, description *string, apps []string) (RoleRow, error)
@@ -56,13 +59,26 @@ type Repository interface {
 	// FindMembershipWithRole resolves the exact (identity, business, role) access row; found=false when
 	// this identity has no such membership (used to reject only a true duplicate on invite, D13).
 	FindMembershipWithRole(ctx context.Context, identityID, businessID, roleID uuid.UUID) (UserRow, bool, error)
+	// FindMembership resolves the (identity, business) membership (first row if the identity holds several
+	// roles there). Used by Authorize to key a handoff code on the picked access (F3).
+	FindMembership(ctx context.Context, identityID, businessID uuid.UUID) (UserRow, bool, error)
 	// UpsertCredentialsByIdentity creates/updates the person's credential row (sprint 021 — creds move
 	// off the per-business user row onto the identity). Used alongside the user_id variant while readers
 	// are swapped.
 	UpsertCredentialsByIdentity(ctx context.Context, identityID uuid.UUID, passwordHash, pinHash *string) error
 	GetCredentialsByIdentity(ctx context.Context, identityID uuid.UUID) (CredentialRow, bool, error)
 
+	// Onboarding wizard progress (sprint 021 F6).
+	CreateOnboardingProgress(ctx context.Context, businessID uuid.UUID) error
+	GetOnboardingProgress(ctx context.Context, businessID uuid.UUID) (OnboardingProgressRow, bool, error)
+	SetOnboardingProgress(ctx context.Context, businessID uuid.UUID, currentStep string, stepsDone []string, completedAt *time.Time) (OnboardingProgressRow, error)
+	GetBusiness(ctx context.Context, businessID uuid.UUID) (BusinessRow, bool, error)
+
 	GetUser(ctx context.Context, businessID, userID uuid.UUID) (UserRow, bool, error)
+	// GetUserByID fetches a membership by id alone (no tenant scope) — the caller already holds the authed
+	// uid. Used to resolve a user → its identity_id (sprint 021: in-app "my accesses" switcher, credential
+	// shims).
+	GetUserByID(ctx context.Context, userID uuid.UUID) (UserRow, bool, error)
 	GetUserByEmail(ctx context.Context, businessID uuid.UUID, email string) (UserRow, bool, error)
 	FindUserByEmailAnyBusiness(ctx context.Context, email string) (UserRow, bool, error)
 	ListUsers(ctx context.Context, businessID uuid.UUID) ([]UserRow, error)

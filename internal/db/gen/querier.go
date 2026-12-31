@@ -44,7 +44,7 @@ type Querier interface {
 	// GAP 11: break_minutes carries the planned break length (nullable = open-ended) so the client can
 	// render a real countdown, not just "on break since …".
 	BreakShift(ctx context.Context, arg BreakShiftParams) (Shift, error)
-	BumpPinFail(ctx context.Context, userID uuid.UUID) (BumpPinFailRow, error)
+	BumpPinFail(ctx context.Context, userID pgtype.UUID) (BumpPinFailRow, error)
 	BumpPinFailByIdentity(ctx context.Context, identityID uuid.UUID) (BumpPinFailByIdentityRow, error)
 	BumpPrepTarget(ctx context.Context, arg BumpPrepTargetParams) (Order, error)
 	CallReasonLabel(ctx context.Context, id uuid.UUID) (string, error)
@@ -115,6 +115,10 @@ type Querier interface {
 	CreateBranch(ctx context.Context, arg CreateBranchParams) (Branch, error)
 	// Business + tenancy queries (identity/business modules). sqlc generates type-safe Go from these.
 	CreateBusiness(ctx context.Context, arg CreateBusinessParams) (Business, error)
+	// Add-a-branch copy-over (sprint 021 D6/R.4): a new business that copies profile fields from a SOURCE
+	// business (type, cuisine, currency, timezone, logo) with a fresh name + slug. Staff, menu, tables,
+	// orders, payout accounts and subscription are NEVER copied here.
+	CreateBusinessCopy(ctx context.Context, arg CreateBusinessCopyParams) (Business, error)
 	// Waiter-call queries (RFC §3e.i). The service enforces the 1/2-min guest throttle + the state
 	// machine; these are the typed data access. Response time = accepted_at − created_at (computed in
 	// the service from the row's timestamps).
@@ -133,6 +137,8 @@ type Querier interface {
 	CreateInvoice(ctx context.Context, arg CreateInvoiceParams) (Invoice, error)
 	CreateItem(ctx context.Context, arg CreateItemParams) (Item, error)
 	CreateMenuGroup(ctx context.Context, arg CreateMenuGroupParams) (MenuGroup, error)
+	// === Onboarding wizard progress (sprint 021 F6) — the resumable gated flow. ===
+	CreateOnboardingProgress(ctx context.Context, businessID uuid.UUID) (OnboardingProgress, error)
 	// ===== orders =====
 	CreateOrder(ctx context.Context, arg CreateOrderParams) (Order, error)
 	CreateOrderLine(ctx context.Context, arg CreateOrderLineParams) (OrderLine, error)
@@ -204,7 +210,7 @@ type Querier interface {
 	DeleteStation(ctx context.Context, arg DeleteStationParams) error
 	DeleteTable(ctx context.Context, arg DeleteTableParams) error
 	DisablePartnerTotp(ctx context.Context, partnerID uuid.UUID) error
-	DisableTotp(ctx context.Context, userID uuid.UUID) error
+	DisableTotp(ctx context.Context, userID pgtype.UUID) error
 	DisableTotpByIdentity(ctx context.Context, identityID uuid.UUID) error
 	DisableUser(ctx context.Context, arg DisableUserParams) error
 	// Upsert: mark the setup card dismissed (created lazily on first dismiss).
@@ -260,7 +266,7 @@ type Querier interface {
 	GetCallPublic(ctx context.Context, id uuid.UUID) (Call, error)
 	GetCallReason(ctx context.Context, id uuid.UUID) (CallReason, error)
 	GetConfigEntry(ctx context.Context, arg GetConfigEntryParams) (ConfigEntry, error)
-	GetCredentials(ctx context.Context, userID uuid.UUID) (Credential, error)
+	GetCredentials(ctx context.Context, userID pgtype.UUID) (Credential, error)
 	// === Identity-keyed credential access (sprint 021). Credentials belong to the PERSON, not the
 	// membership. These are the readers auth swaps to; the user_id variants above stay until a later
 	// migration drops credentials.user_id. ===
@@ -290,6 +296,7 @@ type Querier interface {
 	GetMenuGroup(ctx context.Context, arg GetMenuGroupParams) (MenuGroup, error)
 	// #28 onboarding / setup-progress ---------------------------------------------------------------
 	GetOnboarding(ctx context.Context, businessID uuid.UUID) (Onboarding, error)
+	GetOnboardingProgress(ctx context.Context, businessID uuid.UUID) (OnboardingProgress, error)
 	GetOpenSessionForTable(ctx context.Context, tableID uuid.UUID) (TableSession, error)
 	GetOrder(ctx context.Context, arg GetOrderParams) (Order, error)
 	GetOrderByRef(ctx context.Context, ref string) (Order, error)
@@ -361,6 +368,9 @@ type Querier interface {
 	GetTransactionalEmailStatus(ctx context.Context, dedupeKey string) (string, error)
 	GetUser(ctx context.Context, arg GetUserParams) (User, error)
 	GetUserByEmail(ctx context.Context, arg GetUserByEmailParams) (User, error)
+	// Fetch a user (membership) by id alone — used to resolve a userID → its identity_id for the
+	// credential shims (sprint 021). Not tenant-scoped on purpose: the caller already holds the authed uid.
+	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)
 	GetUserSupportTicket(ctx context.Context, arg GetUserSupportTicketParams) (SupportRequest, error)
 	GetVariation(ctx context.Context, id uuid.UUID) (Variation, error)
 	GetWalletByAccountNo(ctx context.Context, servdAccountNo string) (Wallet, error)
@@ -415,8 +425,9 @@ type Querier interface {
 	// One customer's order history (phone-scoped), newest first, paged. Table label resolved for display.
 	ListCustomerOrders(ctx context.Context, arg ListCustomerOrdersParams) ([]ListCustomerOrdersRow, error)
 	// "Usually orders": per-dish rollup for one customer — how many times each item was ordered, total
-	// spend on it, and when last ordered. Top row (most ordered) is the "Top pick". item_name_snapshot
-	// groups so renamed/removed menu items still read correctly from history.
+	// spend on it, when last ordered, and the "usual choice" (the dish's most-frequent variation/modifier
+	// across this guest's orders, e.g. "Beef · extra yaji"). Top row (most ordered) is the "Top pick".
+	// item_name_snapshot groups so renamed/removed menu items still read correctly from history.
 	ListCustomerUsualItems(ctx context.Context, arg ListCustomerUsualItemsParams) ([]ListCustomerUsualItemsRow, error)
 	// Customers section (sprint 019 F3). A "customer" is the roll-up of all a business's orders that
 	// carry the SAME guest_phone. Phone is the grouping key; name is the most-recent non-empty name seen
@@ -749,6 +760,9 @@ type Querier interface {
 	SetInvoicePdfRef(ctx context.Context, arg SetInvoicePdfRefParams) (Invoice, error)
 	SetInvoiceStatus(ctx context.Context, arg SetInvoiceStatusParams) (Invoice, error)
 	SetItemStatus(ctx context.Context, arg SetItemStatusParams) error
+	// Advance the wizard: set the current step + the completed-steps set. The service owns the transition
+	// rules (which steps are done, when checkout gates entry); this just persists the snapshot.
+	SetOnboardingProgress(ctx context.Context, arg SetOnboardingProgressParams) (OnboardingProgress, error)
 	SetOrderPaymentState(ctx context.Context, arg SetOrderPaymentStateParams) error
 	SetOrderStatus(ctx context.Context, arg SetOrderStatusParams) (Order, error)
 	SetPartnerDefaultAccount(ctx context.Context, arg SetPartnerDefaultAccountParams) error
@@ -844,7 +858,7 @@ type Querier interface {
 	TouchPartnerSession(ctx context.Context, tokenHash string) error
 	// A new message moved the ticket: bump last_message_at and (optionally) its status.
 	TouchSupportTicket(ctx context.Context, arg TouchSupportTicketParams) (SupportRequest, error)
-	UnlockPin(ctx context.Context, userID uuid.UUID) error
+	UnlockPin(ctx context.Context, userID pgtype.UUID) error
 	UnlockPinByIdentity(ctx context.Context, identityID uuid.UUID) error
 	UpdateAccrualConfig(ctx context.Context, arg UpdateAccrualConfigParams) (UpdateAccrualConfigRow, error)
 	// #12: set/clear the billing contact email on a business's subscription. Blank clears it (NULL ⇒

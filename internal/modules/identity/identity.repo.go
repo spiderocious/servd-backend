@@ -76,6 +76,10 @@ func (r *pgRepo) CreateBusiness(ctx context.Context, name, slug string, typ *str
 	})
 }
 
+func (r *pgRepo) CreateBusinessCopy(ctx context.Context, name, slug string, sourceID uuid.UUID) (BusinessRow, error) {
+	return r.q.CreateBusinessCopy(ctx, db.CreateBusinessCopyParams{Name: name, Slug: slug, SourceID: sourceID})
+}
+
 func (r *pgRepo) CreateBranch(ctx context.Context, businessID uuid.UUID, name string, state, lga *string, isDefault bool) (BranchRow, error) {
 	return r.q.CreateBranch(ctx, db.CreateBranchParams{
 		BusinessID: businessID, Name: name, State: state, Lga: lga, IsDefault: isDefault,
@@ -205,6 +209,14 @@ func (r *pgRepo) FindUserByEmailAnyBusiness(ctx context.Context, email string) (
 	return row, err == nil, err
 }
 
+func (r *pgRepo) GetUserByID(ctx context.Context, userID uuid.UUID) (UserRow, bool, error) {
+	row, err := r.q.GetUserByID(ctx, userID)
+	if isNoRows(err) {
+		return UserRow{}, false, nil
+	}
+	return row, err == nil, err
+}
+
 // --- identities (sprint 021) ---
 
 func (r *pgRepo) CreateIdentity(ctx context.Context, email, name string, phone *string) (IdentityRow, error) {
@@ -247,6 +259,14 @@ func (r *pgRepo) ListMembershipsForIdentity(ctx context.Context, identityID uuid
 	return r.q.ListMembershipsForIdentity(ctx, identityID)
 }
 
+func (r *pgRepo) FindMembership(ctx context.Context, identityID, businessID uuid.UUID) (UserRow, bool, error) {
+	row, err := r.q.FindMembership(ctx, db.FindMembershipParams{IdentityID: identityID, BusinessID: businessID})
+	if isNoRows(err) {
+		return UserRow{}, false, nil
+	}
+	return row, err == nil, err
+}
+
 func (r *pgRepo) FindMembershipWithRole(ctx context.Context, identityID, businessID, roleID uuid.UUID) (UserRow, bool, error) {
 	row, err := r.q.FindMembershipWithRole(ctx, db.FindMembershipWithRoleParams{
 		IdentityID: identityID,
@@ -281,32 +301,88 @@ func (r *pgRepo) GetCredentialsByIdentity(ctx context.Context, identityID uuid.U
 	return row, err == nil, err
 }
 
-// --- credentials / PIN ---
+// --- onboarding wizard progress (sprint 021 F6) ---
 
-func (r *pgRepo) UpsertCredentials(ctx context.Context, userID uuid.UUID, passwordHash, pinHash *string) error {
-	_, err := r.q.UpsertCredentials(ctx, db.UpsertCredentialsParams{
-		UserID:       userID,
-		PasswordHash: passwordHash,
-		PinHash:      pinHash,
-		BackupCodes:  []string{},
-	})
+func (r *pgRepo) CreateOnboardingProgress(ctx context.Context, businessID uuid.UUID) error {
+	_, err := r.q.CreateOnboardingProgress(ctx, businessID)
+	if isNoRows(err) {
+		return nil // already existed (ON CONFLICT DO NOTHING) — fine
+	}
 	return err
 }
 
-func (r *pgRepo) GetCredentials(ctx context.Context, userID uuid.UUID) (CredentialRow, bool, error) {
-	row, err := r.q.GetCredentials(ctx, userID)
+func (r *pgRepo) GetOnboardingProgress(ctx context.Context, businessID uuid.UUID) (OnboardingProgressRow, bool, error) {
+	row, err := r.q.GetOnboardingProgress(ctx, businessID)
 	if isNoRows(err) {
-		return CredentialRow{}, false, nil
+		return OnboardingProgressRow{}, false, nil
 	}
 	return row, err == nil, err
 }
 
+func (r *pgRepo) SetOnboardingProgress(ctx context.Context, businessID uuid.UUID, currentStep string, stepsDone []string, completedAt *time.Time) (OnboardingProgressRow, error) {
+	return r.q.SetOnboardingProgress(ctx, db.SetOnboardingProgressParams{
+		BusinessID:  businessID,
+		CurrentStep: currentStep,
+		StepsDone:   stepsDone,
+		CompletedAt: completedAt,
+	})
+}
+
+func (r *pgRepo) GetBusiness(ctx context.Context, businessID uuid.UUID) (BusinessRow, bool, error) {
+	row, err := r.q.GetBusiness(ctx, businessID)
+	if isNoRows(err) {
+		return BusinessRow{}, false, nil
+	}
+	return row, err == nil, err
+}
+
+// --- credentials / PIN ---
+//
+// Sprint 021: credentials belong to the IDENTITY, not the per-business user row. These user_id-keyed
+// methods are kept so existing callers (password / 2FA / PIN flows, which hold the authenticated
+// userID) need not change — but each resolves userID → identity_id and operates on the identity's
+// single credential row. A user whose membership was created identity-first has user_id = NULL on the
+// credential row, so keying on user_id directly would miss it; routing through the identity is correct.
+
+// identityOf resolves the identity_id for a user row. Used by the credential shims below.
+func (r *pgRepo) identityOf(ctx context.Context, userID uuid.UUID) (uuid.UUID, error) {
+	u, err := r.q.GetUserByID(ctx, userID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return u.IdentityID, nil
+}
+
+func (r *pgRepo) UpsertCredentials(ctx context.Context, userID uuid.UUID, passwordHash, pinHash *string) error {
+	identityID, err := r.identityOf(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return r.UpsertCredentialsByIdentity(ctx, identityID, passwordHash, pinHash)
+}
+
+func (r *pgRepo) GetCredentials(ctx context.Context, userID uuid.UUID) (CredentialRow, bool, error) {
+	identityID, err := r.identityOf(ctx, userID)
+	if err != nil {
+		return CredentialRow{}, false, err
+	}
+	return r.GetCredentialsByIdentity(ctx, identityID)
+}
+
 func (r *pgRepo) SetPinHash(ctx context.Context, userID uuid.UUID, pinHash string) error {
-	return r.q.SetPinHash(ctx, db.SetPinHashParams{UserID: userID, PinHash: &pinHash})
+	identityID, err := r.identityOf(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return r.q.SetPinHashByIdentity(ctx, db.SetPinHashByIdentityParams{IdentityID: identityID, PinHash: &pinHash})
 }
 
 func (r *pgRepo) BumpPinFail(ctx context.Context, userID uuid.UUID) (int32, bool, error) {
-	row, err := r.q.BumpPinFail(ctx, userID)
+	identityID, err := r.identityOf(ctx, userID)
+	if err != nil {
+		return 0, false, err
+	}
+	row, err := r.q.BumpPinFailByIdentity(ctx, identityID)
 	if err != nil {
 		return 0, false, err
 	}
@@ -314,31 +390,55 @@ func (r *pgRepo) BumpPinFail(ctx context.Context, userID uuid.UUID) (int32, bool
 }
 
 func (r *pgRepo) UnlockPin(ctx context.Context, userID uuid.UUID) error {
-	return r.q.UnlockPin(ctx, userID)
+	identityID, err := r.identityOf(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return r.q.UnlockPinByIdentity(ctx, identityID)
 }
 
 // --- #1 password ---
 
 func (r *pgRepo) SetPassword(ctx context.Context, userID uuid.UUID, passwordHash string) error {
-	return r.q.SetPassword(ctx, db.SetPasswordParams{UserID: userID, PasswordHash: &passwordHash})
+	identityID, err := r.identityOf(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return r.q.SetPasswordByIdentity(ctx, db.SetPasswordByIdentityParams{IdentityID: identityID, PasswordHash: &passwordHash})
 }
 
 // --- #2 2FA (TOTP) ---
 
 func (r *pgRepo) StageTotpSecret(ctx context.Context, userID uuid.UUID, secret string) error {
-	return r.q.StageTotpSecret(ctx, db.StageTotpSecretParams{UserID: userID, TotpSecret: &secret})
+	identityID, err := r.identityOf(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return r.q.StageTotpSecretByIdentity(ctx, db.StageTotpSecretByIdentityParams{IdentityID: identityID, TotpSecret: &secret})
 }
 
 func (r *pgRepo) EnableTotp(ctx context.Context, userID uuid.UUID, backupCodeHashes []string) error {
-	return r.q.EnableTotp(ctx, db.EnableTotpParams{UserID: userID, BackupCodes: backupCodeHashes})
+	identityID, err := r.identityOf(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return r.q.EnableTotpByIdentity(ctx, db.EnableTotpByIdentityParams{IdentityID: identityID, BackupCodes: backupCodeHashes})
 }
 
 func (r *pgRepo) SetBackupCodes(ctx context.Context, userID uuid.UUID, backupCodeHashes []string) error {
-	return r.q.SetBackupCodes(ctx, db.SetBackupCodesParams{UserID: userID, BackupCodes: backupCodeHashes})
+	identityID, err := r.identityOf(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return r.q.SetBackupCodesByIdentity(ctx, db.SetBackupCodesByIdentityParams{IdentityID: identityID, BackupCodes: backupCodeHashes})
 }
 
 func (r *pgRepo) DisableTotp(ctx context.Context, userID uuid.UUID) error {
-	return r.q.DisableTotp(ctx, userID)
+	identityID, err := r.identityOf(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return r.q.DisableTotpByIdentity(ctx, identityID)
 }
 
 // TouchLastSeen stamps a user's last activity (#8). Best-effort: a failure never blocks a login.

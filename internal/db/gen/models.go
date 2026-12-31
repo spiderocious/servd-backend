@@ -144,7 +144,7 @@ type ConfigEntry struct {
 }
 
 type Credential struct {
-	UserID       uuid.UUID
+	UserID       pgtype.UUID
 	PasswordHash *string
 	TotpSecret   *string
 	BackupCodes  []string
@@ -152,7 +152,7 @@ type Credential struct {
 	PinFails     int32
 	PinLocked    bool
 	UpdatedAt    time.Time
-	IdentityID   pgtype.UUID
+	IdentityID   uuid.UUID
 }
 
 type Currency struct {
@@ -308,6 +308,15 @@ type Onboarding struct {
 	BusinessID  uuid.UUID
 	Dismissed   bool
 	DismissedAt *time.Time
+	UpdatedAt   time.Time
+}
+
+type OnboardingProgress struct {
+	BusinessID  uuid.UUID
+	CurrentStep string
+	StepsDone   []string
+	StartedAt   time.Time
+	CompletedAt *time.Time
 	UpdatedAt   time.Time
 }
 

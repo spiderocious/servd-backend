@@ -120,6 +120,7 @@ func (s *service) Usual(ctx context.Context, businessID uuid.UUID, phone string)
 		items = append(items, UsualItemRow{
 			Dish:         r.Dish,
 			TimesOrdered: r.TimesOrdered,
+			UsualChoice:  derefStr(r.UsualChoice),
 			Spent:        money.New(r.SpentMinor, s.cur),
 			LastOrdered:  r.LastOrdered,
 			TopPick:      i == 0, // rows come ordered by times_ordered DESC; the first is the top pick

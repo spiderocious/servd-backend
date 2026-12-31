@@ -90,6 +90,14 @@ func (m *Module) SetOnboardingHook(h func(ctx context.Context, businessID uuid.U
 	}
 }
 
+// SetBillingSeam wires the subscription seam for onboarding checkout (F7). Set at the composition root
+// after the subscription module is built. nil leaves onboarding billing failing closed.
+func (m *Module) SetBillingSeam(b BillingSeam) {
+	if s, ok := m.Service.(*service); ok && b != nil {
+		s.billing = b
+	}
+}
+
 // SetSignInEvent wires the best-effort new-sign-in outbox emitter (drives the 06 security email). Set
 // at the composition root to a standalone pool enqueue. nil is ignored.
 func (m *Module) SetSignInEvent(fn func(ctx context.Context, businessID uuid.UUID, kind string, payload any)) {
@@ -120,18 +128,32 @@ func (m *Module) Register(r *gin.RouterGroup, publicMW ...gin.HandlerFunc) {
 		pub.Use(publicMW...)
 		pub.POST("/otp", m.controller.requestOTP) // deprecated — see note above
 		pub.POST("/signup", m.controller.signup)
+		// sprint 021 F5: identity-only signup (slimmed) — {email,name,code} → identity token for the wizard.
+		pub.POST("/signup/identity", m.controller.signupIdentity)
 		pub.POST("/login", m.controller.login)
 		pub.POST("/refresh", m.controller.refresh)
 		// cross-app login handoff (sprint 011): accounts. mints a one-time code (/authorize), the target
 		// app burns it for tokens (/exchange). Both public + rate-limited like the rest of /auth/*.
 		pub.POST("/authorize", m.controller.authorize)
 		pub.POST("/exchange", m.controller.exchange)
+		// sprint 021 (F3 direct-mode login): list the identity's accesses after one OTP verify.
+		pub.POST("/accesses", m.controller.accesses)
+		// sprint 021 (F5/F6/F7 onboarding wizard): identity-token-authorized (not a session yet). Create a
+		// business under the identity, read/advance the resumable progress, complete (mints owner handoff).
+		pub.POST("/onboarding/businesses", m.controller.onboardingCreateBusiness)
+		pub.GET("/onboarding/progress", m.controller.onboardingGet)
+		pub.POST("/onboarding/advance", m.controller.onboardingAdvance)
+		pub.POST("/onboarding/complete", m.controller.onboardingComplete)
+		// F7 checkout (identity-token-scoped billing proxy, RFC §7.5): plans, hosted add-card, subscribe.
+		pub.GET("/onboarding/plans", m.controller.onboardingPlans)
+		pub.POST("/onboarding/subscribe", m.controller.onboardingSubscribe)
 
 		// authenticated session actions
 		sec := ag.Group("")
 		sec.Use(m.Authenticator())
 		sec.POST("/logout", m.controller.logout)
 		sec.GET("/me", m.controller.me)
+		sec.GET("/me/accesses", m.controller.myAccesses) // sprint 021 F8: in-app switcher
 		sec.POST("/pin", m.controller.setPIN)
 		sec.POST("/pin/verify", m.controller.verifyPIN)
 	}

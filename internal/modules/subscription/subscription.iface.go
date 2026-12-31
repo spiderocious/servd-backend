@@ -108,6 +108,12 @@ type Service interface {
 	RunDueRenewals(ctx context.Context, batch int32) (int, error)
 	// Start begins a subscription for any purpose (sprint 016). See the service impl.
 	Start(ctx context.Context, businessID uuid.UUID, req StartSubscriptionReq) httpx.ServiceResult[StartSubscriptionResult]
+	// ListPlans is exposed on the cross-module seam for the sprint 021 onboarding checkout (the wizard
+	// lists plans under the identity token).
+	ListPlans(ctx context.Context) httpx.ServiceResult[[]PlanView]
+	// StartOnboardingTrial creates the chosen-plan subscription with the 1-month card-up-front trial and
+	// returns the hosted add-card URL (sprint 021 F7). The cross-module seam for the onboarding wizard.
+	StartOnboardingTrial(ctx context.Context, businessID uuid.UUID, planCode, cycle, email string) (hostedURL string, err error)
 	// HandleCardSetupWebhook activates a pending_setup subscription on a provider card-setup completion
 	// event (Bachs payment_method.saved). Verified-signature events only.
 	HandleCardSetupWebhook(ctx context.Context, ev providers.WebhookEvent) error

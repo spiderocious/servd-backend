@@ -589,8 +589,8 @@ func TestEnsureTrialingIdempotent(t *testing.T) {
 	if got.Status != StatusPendingSetup {
 		t.Fatalf("status = %s, want trialing", got.Status)
 	}
-	if got.TrialEndsAt == nil || !got.TrialEndsAt.Equal(fixed.AddDate(0, 0, 14)) {
-		t.Fatalf("trial_ends_at = %v, want +14d", got.TrialEndsAt)
+	if got.TrialEndsAt == nil || !got.TrialEndsAt.Equal(fixed.AddDate(0, 1, 0)) {
+		t.Fatalf("trial_ends_at = %v, want +1 month (sprint 021)", got.TrialEndsAt)
 	}
 	// second call is a no-op (doesn't replace the sub)
 	firstID := got.ID

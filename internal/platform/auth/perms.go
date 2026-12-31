@@ -47,10 +47,13 @@ func HasPerm(perms []string, p string) bool {
 
 // Audience values for the aud claim.
 const (
-	AudOwner   = "owner"
-	AudStaff   = "staff"
-	AudAdmin   = "admin"
-	AudPartner = "partner" // referral partners (sprint 019 F2): their own sign-up/login/dashboard, never the restaurant app
+	AudOwner    = "owner"
+	AudStaff    = "staff"
+	AudAdmin    = "admin"
+	AudPartner  = "partner"  // referral partners (sprint 019 F2): their own sign-up/login/dashboard, never the restaurant app
+	AudIdentity = "identity" // sprint 021: a short-lived post-OTP token that identifies the PERSON but carries no
+	// business/role. Used only to list accesses (GET /auth/accesses) and to mint a per-access handoff code
+	// (POST /auth/authorize) in direct-mode login. Never valid for any business-scoped route.
 )
 
 // --- Admin (platform operator) permissions (RFC §7a.i) ---

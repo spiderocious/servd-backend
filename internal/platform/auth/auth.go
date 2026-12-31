@@ -80,6 +80,36 @@ func (i *Issuer) Mint(claims Claims) (string, time.Time, error) {
 	return s, exp, nil
 }
 
+// identityTokenTTL is the lifetime of the post-OTP identity token (sprint 021): long enough to list
+// accesses and pick one, short enough to limit exposure. It carries no business/role claims.
+const identityTokenTTL = 5 * time.Minute
+
+// MintIdentity issues a short-lived token that names the PERSON (identity) but no business/role. Used in
+// direct-mode login: /auth/accesses mints it after one OTP verify; /auth/authorize accepts it to mint a
+// per-access handoff code. aud = AudIdentity; uid carries the identity id. Never valid on a business route.
+func (i *Issuer) MintIdentity(identityID uuid.UUID) (string, time.Time, error) {
+	now := time.Now()
+	exp := now.Add(identityTokenTTL)
+	claims := Claims{
+		UserID:   identityID, // reuse the uid slot for the identity id (aud=identity distinguishes it)
+		Audience: AudIdentity,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    i.issuer,
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(exp),
+		},
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	s, err := tok.SignedString(i.secret)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("auth: sign identity: %w", err)
+	}
+	return s, exp, nil
+}
+
+// IdentityTTL exposes the identity-token lifetime (for the expiresIn hint).
+func (i *Issuer) IdentityTTL() time.Duration { return identityTokenTTL }
+
 // Verify parses + validates an access token and returns its claims.
 func (i *Issuer) Verify(token string) (*Claims, error) {
 	var c Claims

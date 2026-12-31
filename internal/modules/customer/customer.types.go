@@ -30,14 +30,17 @@ type CustomerList struct {
 
 // CustomerHeader is the detail-page header (name, phone, first visit, status) + the 4 stat tiles.
 type CustomerHeader struct {
-	Phone        string      `json:"phone"`
-	Name         string      `json:"name"`
-	Status       string      `json:"status"`
-	FirstVisit   time.Time   `json:"firstVisit"`
-	Visits       int64       `json:"visits"`
-	TotalSpent   money.Money `json:"totalSpent"`
-	AverageOrder money.Money `json:"averageOrder"`
-	LastOrder    time.Time   `json:"lastOrder"`
+	Phone           string      `json:"phone"`
+	Name            string      `json:"name"`
+	Status          string      `json:"status"`
+	FirstVisit      time.Time   `json:"firstVisit"`
+	FirstVisitTable string      `json:"firstVisitTable"` // table label of the earliest order; "" if takeaway
+	Visits          int64       `json:"visits"`
+	UsualCount      int64       `json:"usualCount"` // distinct dishes (Usually-orders tab count)
+	NotesCount      int64       `json:"notesCount"` // orders with a kitchen note (Notes tab count)
+	TotalSpent      money.Money `json:"totalSpent"`
+	AverageOrder    money.Money `json:"averageOrder"`
+	LastOrder       time.Time   `json:"lastOrder"`
 }
 
 // CustomerOrderRow is a row in the detail "Order history" tab.
@@ -63,6 +66,7 @@ type CustomerOrders struct {
 type UsualItemRow struct {
 	Dish         string      `json:"dish"`
 	TimesOrdered int64       `json:"timesOrdered"`
+	UsualChoice  string      `json:"usualChoice"` // the dish's most-frequent variation/modifier; "" if none
 	Spent        money.Money `json:"spent"`
 	LastOrdered  time.Time   `json:"lastOrdered"`
 	TopPick      bool        `json:"topPick"` // true for the single most-ordered dish
@@ -118,14 +122,17 @@ func headerToWire(r db.GetCustomerHeaderRow, cur money.Currency) CustomerHeader 
 		avg = r.TotalSpentMinor / r.Visits
 	}
 	return CustomerHeader{
-		Phone:        r.Phone,
-		Name:         r.Name,
-		Status:       statusFor(r.Visits),
-		FirstVisit:   r.FirstVisit,
-		Visits:       r.Visits,
-		TotalSpent:   money.New(r.TotalSpentMinor, cur),
-		AverageOrder: money.New(avg, cur),
-		LastOrder:    r.LastOrder,
+		Phone:           r.Phone,
+		Name:            r.Name,
+		Status:          statusFor(r.Visits),
+		FirstVisit:      r.FirstVisit,
+		FirstVisitTable: derefStr(r.FirstVisitTable),
+		Visits:          r.Visits,
+		UsualCount:      r.UsualCount,
+		NotesCount:      r.NotesCount,
+		TotalSpent:      money.New(r.TotalSpentMinor, cur),
+		AverageOrder:    money.New(avg, cur),
+		LastOrder:       r.LastOrder,
 	}
 }
 

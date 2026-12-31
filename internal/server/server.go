@@ -6,6 +6,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -40,6 +41,7 @@ import (
 	"servd/backend/internal/platform/ai"
 	"servd/backend/internal/platform/audit"
 	"servd/backend/internal/platform/auth"
+	"servd/backend/internal/platform/businesscopy"
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/config"
 	"servd/backend/internal/platform/configstore"
@@ -473,6 +475,10 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	s.subSvc = subscriptionMod.Service
 	// Start the 14-day trial when a new business signs up (one-way seam; identity holds only a func).
 	identityMod.SetOnboardingHook(subscriptionMod.Service.EnsureTrialing)
+	// Onboarding checkout seam (sprint 021 F7): the wizard's plan step lists plans, starts a hosted
+	// add-card session, and starts the subscription — all through the subscription service, under the
+	// identity token. One-way seam: identity holds only this adapter interface, never subscription.
+	identityMod.SetBillingSeam(onboardingBilling{sub: subscriptionMod.Service})
 	// Route card-setup-completion webhooks (Bachs payment_method.saved) from the payment webhook
 	// endpoint to the subscription module, which owns card-on-file lifecycle (sprint 016).
 	paymentMod.SetCardSetupHook(subscriptionMod.Service.HandleCardSetupWebhook)
@@ -838,12 +844,15 @@ func BuildWorkerOutboxDispatcher(pool *pgxpool.Pool, rdb *goredis.Client, reg *p
 	// transactional_email_log. The dispatcher handles its own kind and forwards everything else to the
 	// payout-alert → SSE chain. Wrapping keeps a mail failure from ever re-firing the SSE event.
 	txCfg := TxConfig(cfg.Mail)
-	// Default chain (non-email.send, non-OTP): billing emails → payout alerts → SSE. lifecycleemails
-	// enqueues email.send events (idempotent via the sent-log), which the routing dispatcher handles.
+	// Default chain (non-email.send, non-OTP): add-a-branch copy → billing emails → payout alerts → SSE.
+	// lifecycleemails enqueues email.send events (idempotent via the sent-log), which the routing
+	// dispatcher handles.
 	defaultChain := lifecycleemails.New(pool, payoutalerts.New(pool, reg, sse, log), txCfg, log)
+	// sprint 021 D6: the menu/tables deep-copy for add-a-branch (identity.business.copy_requested).
+	copyChain := businesscopy.NewDispatcher(businesscopy.New(pool), defaultChain, log)
 	emailChain := transactional.NewRoutingDispatcher(
 		transactional.NewDispatcher(pool, txEmailSenders{reg}, txCfg, log),
-		defaultChain,
+		copyChain,
 	)
 	return otpdelivery.Mux{
 		OTP:     otpdelivery.NewDispatcher(auth.NewOTPStore(rdb), reg, cfg.Mail.AssetBase, cfg.Mail.SiteURL, cfg.Mail.AccountsURL, log),
@@ -1651,4 +1660,37 @@ func getenvDefault(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// onboardingBilling adapts the subscription service to identity.BillingSeam (sprint 021 F7 onboarding
+// checkout). One-way seam: the identity module calls this interface; it never imports subscription.
+type onboardingBilling struct{ sub subscription.Service }
+
+func (b onboardingBilling) ListPlans(ctx context.Context) ([]identity.OnboardingPlan, error) {
+	res := b.sub.ListPlans(ctx)
+	if !res.IsOk() {
+		return nil, fmt.Errorf("list plans: %s", res.Failure().Code.Identity)
+	}
+	out := make([]identity.OnboardingPlan, 0, len(res.Value()))
+	for _, p := range res.Value() {
+		prices := map[string]int64{}
+		for cyc, m := range p.Prices {
+			prices[cyc] = m.Amount()
+		}
+		limits := map[string]int{}
+		for k, v := range p.Limits {
+			limits[k] = int(v)
+		}
+		out = append(out, identity.OnboardingPlan{
+			Code: p.Code, Name: p.Name, Currency: p.Currency,
+			Prices: prices, Limits: limits, Features: p.Features,
+		})
+	}
+	return out, nil
+}
+
+func (b onboardingBilling) StartSubscription(ctx context.Context, businessID uuid.UUID, planCode, cycle, email string) (string, error) {
+	// The onboarding trial: chosen plan, 1-month card-up-front trial, hosted add-card URL returned. The
+	// subscription service sets trial_ends_at = now + 1 month and opens the card session (ChargeNow = 0).
+	return b.sub.StartOnboardingTrial(ctx, businessID, planCode, cycle, email)
 }

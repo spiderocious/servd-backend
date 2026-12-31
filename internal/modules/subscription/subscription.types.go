@@ -43,10 +43,10 @@ const (
 	ChargeKindRetry  = "retry"
 )
 
-// trialDays is the card-required free trial length (RFC §3g.v — 14 days with card, first charge at
-// trial_ends_at). maxPauseMonths caps a pause (active ↔ paused up to 3 months).
+// trialMonths is the card-required free trial length. Sprint 021 (D-trial): changed from 14 days to
+// 1 MONTH, card up front, first charge at trial_ends_at. maxPauseMonths caps a pause (up to 3 months).
 const (
-	trialDays                    = 14
+	trialMonths                  = 1
 	maxPauseMonths               = 3
 	maxFailedChargesBeforeCancel = 4 // dunning: after this many failed renewals, cancel
 )

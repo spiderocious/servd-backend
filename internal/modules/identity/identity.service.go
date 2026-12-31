@@ -60,6 +60,9 @@ type service struct {
 	// subscription.EnsureTrialing (start the 14-day trial). A one-way seam: identity never imports
 	// the subscription module. A nil hook or a hook error never fails signup (best-effort).
 	onboarding func(ctx context.Context, businessID uuid.UUID) error
+	// billing is the subscription seam for onboarding checkout (F7). nil ⇒ onboarding billing endpoints
+	// fail closed. Wired at the composition root to the subscription module.
+	billing BillingSeam
 	// geo resolves a login IP to a human location for the signed-in-devices list (owner gap d). It
 	// defaults to a no-op (location stays null); a real provider is opt-in and never blocks login.
 	geo geoip.Resolver
@@ -102,6 +105,25 @@ func WithGeoIP(r geoip.Resolver) ServiceOption {
 // WithOnboardingHook sets the post-signup hook (start the trial). Best-effort; see the field doc.
 func WithOnboardingHook(h func(ctx context.Context, businessID uuid.UUID) error) ServiceOption {
 	return func(s *service) { s.onboarding = h }
+}
+
+// BillingSeam is the one-way seam the onboarding wizard's checkout step (F7) calls into — implemented by
+// the subscription module and wired at the composition root, so identity never imports subscription.
+// It exposes exactly the three operations the wizard needs: list plans, start a hosted add-card session,
+// and start the subscription (which attaches the card-on-file + begins the 1-month trial).
+type BillingSeam interface {
+	ListPlans(ctx context.Context) ([]OnboardingPlan, error)
+	// StartSubscription creates the pending_setup subscription on the chosen plan/cycle with the card-up-
+	// front trial (ChargeNow=0, priced from the plan), and returns the hosted add-card URL the FE opens.
+	// In dev the mock tokenizes synchronously (the sub activates on the webhook); in prod the owner adds
+	// the card on the hosted page. Returns the URL + the billing email used.
+	StartSubscription(ctx context.Context, businessID uuid.UUID, planCode, cycle, email string) (hostedURL string, err error)
+}
+
+// WithBillingSeam wires the subscription seam for onboarding checkout. nil ⇒ the onboarding billing
+// endpoints fail closed (checkout not configured on this deploy).
+func WithBillingSeam(b BillingSeam) ServiceOption {
+	return func(s *service) { s.billing = b }
 }
 
 // WithSignInEvent wires the best-effort new-sign-in outbox emitter (drives the 06 security email). A
@@ -552,6 +574,72 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 	return httpx.Ok(view, CodeSignedUp)
 }
 
+// SignupIdentity is the SLIMMED, identity-only signup (sprint 021 F5, RFC §5.3 Step A). Phase 2 body is
+// just {email, name, code}: verify the OTP, create the identity + credentials (NO business, NO membership,
+// NO trial), and mint a short-lived identity token the accounts app carries into the onboarding wizard
+// (Step B). Business/branch/role provisioning lives in CreateBusinessForIdentity (/auth/onboarding/
+// businesses), not here. An email that already has an identity is NOT rejected (D4: a person may sign up
+// to start another restaurant) — we just return its identity + a fresh token so the wizard can proceed.
+func (s *service) SignupIdentity(ctx context.Context, in SignupIdentityInput) httpx.ServiceResult[AccessesView] {
+	email := strings.TrimSpace(strings.ToLower(in.Email))
+	name := strings.TrimSpace(in.Name)
+	fields := map[string]string{}
+	if name == "" {
+		fields["name"] = "required"
+	}
+	if !validEmail(email) {
+		fields["email"] = "a valid email is required"
+	}
+	if strings.TrimSpace(in.Code) == "" {
+		fields["code"] = "required"
+	}
+	if len(fields) > 0 {
+		return failFields[AccessesView](CodeValidation, fields)
+	}
+	if f := s.verifyOTP(ctx, email, in.Code); f != nil {
+		return httpx.Err[AccessesView](*f)
+	}
+	var phone *string
+	if p := strings.TrimSpace(in.Phone); p != "" {
+		phone = &p
+	}
+	var ident IdentityRow
+	err := s.repo.Tx(ctx, func(r Repository) error {
+		id, _, ierr := r.FindOrCreateIdentity(ctx, email, name, phone)
+		if ierr != nil {
+			return fmt.Errorf("find-or-create identity: %w", ierr)
+		}
+		ident = id
+		// Seed the identity's credential row (OTP-login identity; no password yet). Idempotent for an
+		// existing identity.
+		if cerr := r.UpsertCredentialsByIdentity(ctx, id.ID, nil, nil); cerr != nil {
+			return fmt.Errorf("create credentials: %w", cerr)
+		}
+		return nil
+	})
+	if err != nil {
+		return httpx.Err[AccessesView](httpx.NewFailure(CodePersist).WithDiagnostic(err.Error()))
+	}
+	// List any accesses the identity already has (a brand-new one has none → the FE routes to the wizard;
+	// an existing identity signing up again lands on its picker with its businesses + the new wizard).
+	memberships, mErr := s.repo.ListMembershipsForIdentity(ctx, ident.ID)
+	if mErr != nil {
+		return httpx.Err[AccessesView](httpx.NewFailure(CodePersist).WithDiagnostic("list memberships: " + mErr.Error()))
+	}
+	accesses := make([]AccessView, 0, len(memberships))
+	for _, m := range memberships {
+		accesses = append(accesses, flattenMembershipToAccesses(m)...)
+	}
+	token, _, tErr := s.issuer.MintIdentity(ident.ID)
+	if tErr != nil {
+		return httpx.Err[AccessesView](httpx.NewFailure(CodePersist).WithDiagnostic("mint identity token: " + tErr.Error()))
+	}
+	return httpx.Ok(AccessesView{
+		IdentityID: ident.ID.String(), DisplayName: ident.Name, Email: ident.Email,
+		IdentityToken: token, ExpiresIn: int(s.issuer.IdentityTTL().Seconds()), Accesses: accesses,
+	}, CodeSignedUpIdentity)
+}
+
 // issueSignupHandoff mints a one-time cross-app login code for a freshly-created owner, so the accounts
 // app can redirect the browser into the owner app's /auth/callback (which exchanges it for a session on
 // that origin). It mirrors Authorize's issue path but takes the already-provisioned user directly — no
@@ -691,9 +779,15 @@ func (s *service) Authorize(ctx context.Context, in AuthorizeInput) httpx.Servic
 		// handoff not configured on this deploy ⇒ fail closed, same shape as a disallowed redirect.
 		return fail[AuthorizeView](CodeRedirectNotAllowed)
 	}
+	// Two auth paths (sprint 021):
+	//  (a) handoff mode — {email, code}: one OTP → the single membership for that email (legacy, app→
+	//      accounts→back). BusinessID optional; when the email has several memberships, it selects one.
+	//  (b) direct-mode pick — {identityToken, businessId}: the picker already verified one OTP via
+	//      /auth/accesses and holds a short-lived identity token; BusinessID names the chosen access.
+	usingToken := strings.TrimSpace(in.IdentityToken) != ""
 	email := strings.TrimSpace(strings.ToLower(in.Email))
-	if !validEmail(email) || strings.TrimSpace(in.Code) == "" {
-		return failFields[AuthorizeView](CodeValidation, map[string]string{"email": "email and code are required"})
+	if !usingToken && (!validEmail(email) || strings.TrimSpace(in.Code) == "") {
+		return failFields[AuthorizeView](CodeValidation, map[string]string{"email": "email and code (or an identity token) are required"})
 	}
 	// Resolve the target app → required audience, and validate the redirect origin, BEFORE spending the
 	// OTP or touching the user — a bad target/redirect must never mint, and need not consume a code.
@@ -704,12 +798,48 @@ func (s *service) Authorize(ctx context.Context, in AuthorizeInput) httpx.Servic
 	if !s.redirectAllowed(in.RedirectURI) {
 		return failFields[AuthorizeView](CodeRedirectNotAllowed, map[string]string{"redirectUri": "redirect origin is not allowed"})
 	}
-	if f := s.verifyOTP(ctx, email, in.Code); f != nil {
-		return httpx.Err[AuthorizeView](*f)
+
+	var (
+		user  UserRow
+		found bool
+		err   error
+	)
+	if usingToken {
+		// Verify the identity token (aud must be "identity"); resolve the chosen membership by businessId.
+		claims, verr := s.issuer.Verify(strings.TrimSpace(in.IdentityToken))
+		if verr != nil || claims.Audience != auth.AudIdentity {
+			return fail[AuthorizeView](CodeCodeInvalid)
+		}
+		bizID, perr := uuid.Parse(strings.TrimSpace(in.BusinessID))
+		if perr != nil {
+			return failFields[AuthorizeView](CodeValidation, map[string]string{"businessId": "a valid businessId is required"})
+		}
+		user, found, err = s.repo.FindMembership(ctx, claims.UserID, bizID)
+	} else {
+		if f := s.verifyOTP(ctx, email, in.Code); f != nil {
+			return httpx.Err[AuthorizeView](*f)
+		}
+		// With a businessId, pick that specific membership (multi-business, D1); otherwise fall back to the
+		// identity's first membership (single-membership email — the common case).
+		if ident, ok2, ierr := s.repo.FindIdentityByEmail(ctx, email); ierr != nil {
+			return httpx.Err[AuthorizeView](httpx.NewFailure(CodePersist).WithDiagnostic("find identity: " + ierr.Error()))
+		} else if ok2 {
+			if bz := strings.TrimSpace(in.BusinessID); bz != "" {
+				if bizID, perr := uuid.Parse(bz); perr == nil {
+					user, found, err = s.repo.FindMembership(ctx, ident.ID, bizID)
+				}
+			}
+			if !found && err == nil {
+				if ms, lerr := s.repo.ListMembershipsForIdentity(ctx, ident.ID); lerr != nil {
+					err = lerr
+				} else if len(ms) > 0 {
+					user, found, err = s.repo.GetUser(ctx, ms[0].BusinessID, ms[0].UserID)
+				}
+			}
+		}
 	}
-	user, found, err := s.repo.FindUserByEmailAnyBusiness(ctx, email)
 	if err != nil {
-		return httpx.Err[AuthorizeView](httpx.NewFailure(CodePersist).WithDiagnostic("find user: " + err.Error()))
+		return httpx.Err[AuthorizeView](httpx.NewFailure(CodePersist).WithDiagnostic("resolve membership: " + err.Error()))
 	}
 	if !found {
 		return fail[AuthorizeView](CodeUserNotFound)
@@ -788,6 +918,121 @@ func (s *service) Authorize(ctx context.Context, in AuthorizeInput) httpx.Servic
 		}, CodeCodeIssued)
 	}
 	return httpx.Ok(AuthorizeView{Code: code, RedirectURI: strings.TrimSpace(in.RedirectURI)}, CodeCodeIssued)
+}
+
+// flattenMembershipToAccesses turns one membership row into one-or-more pickable accesses (F3):
+//   - owner-kind role → exactly one access on the "owner" app (owner roles carry apps = {});
+//   - staff role → one access per app in the role's `apps` ({kitchen}, {waiter}, or both);
+//   - a staff role with no apps (shouldn't happen — resolveRoleApps guarantees ≥1) yields nothing.
+func flattenMembershipToAccesses(m MembershipRow) []AccessView {
+	roleName, roleKind := "", ""
+	if m.RoleName != nil {
+		roleName = *m.RoleName
+	}
+	if m.RoleKind != nil {
+		roleKind = *m.RoleKind
+	}
+	base := AccessView{
+		BusinessID: m.BusinessID.String(), BusinessName: m.BusinessName, BusinessSlug: m.BusinessSlug,
+		RoleName: roleName, RoleKind: roleKind,
+	}
+	if m.RoleID.Valid {
+		base.RoleID = uuid.UUID(m.RoleID.Bytes).String()
+	}
+	if roleKind == "owner" {
+		a := base
+		a.App = "owner"
+		return []AccessView{a}
+	}
+	out := make([]AccessView, 0, len(m.RoleApps))
+	for _, app := range m.RoleApps {
+		a := base
+		a.App = app
+		out = append(out, a)
+	}
+	return out
+}
+
+// ListAccesses verifies one OTP for an email, then returns every access the identity holds (direct-mode
+// login, F3) plus a short-lived identity token the picker uses to authorize each pick without re-spending
+// the OTP. An unknown email that passes OTP (it won't — no challenge) or an identity with no memberships
+// returns an empty list, which the FE routes into onboarding.
+func (s *service) ListAccesses(ctx context.Context, in AccessesInput) httpx.ServiceResult[AccessesView] {
+	email := strings.TrimSpace(strings.ToLower(in.Email))
+	if !validEmail(email) || strings.TrimSpace(in.Code) == "" {
+		return failFields[AccessesView](CodeValidation, map[string]string{"email": "email and code are required"})
+	}
+	if f := s.verifyOTP(ctx, email, in.Code); f != nil {
+		return httpx.Err[AccessesView](*f)
+	}
+	ident, found, err := s.repo.FindIdentityByEmail(ctx, email)
+	if err != nil {
+		return httpx.Err[AccessesView](httpx.NewFailure(CodePersist).WithDiagnostic("find identity: " + err.Error()))
+	}
+	if !found {
+		return fail[AccessesView](CodeUserNotFound)
+	}
+	memberships, err := s.repo.ListMembershipsForIdentity(ctx, ident.ID)
+	if err != nil {
+		return httpx.Err[AccessesView](httpx.NewFailure(CodePersist).WithDiagnostic("list memberships: " + err.Error()))
+	}
+	accesses := make([]AccessView, 0, len(memberships))
+	for _, m := range memberships {
+		accesses = append(accesses, flattenMembershipToAccesses(m)...)
+	}
+	token, _, err := s.issuer.MintIdentity(ident.ID)
+	if err != nil {
+		return httpx.Err[AccessesView](httpx.NewFailure(CodePersist).WithDiagnostic("mint identity token: " + err.Error()))
+	}
+	return httpx.Ok(AccessesView{
+		IdentityID:    ident.ID.String(),
+		DisplayName:   ident.Name,
+		Email:         ident.Email,
+		IdentityToken: token,
+		ExpiresIn:     int(s.issuer.IdentityTTL().Seconds()),
+		Accesses:      accesses,
+	}, CodeAccessesListed)
+}
+
+// MyAccesses lists every access for the identity behind an AUTHENTICATED session (sprint 021 F8 — the
+// in-app business/access switcher). Unlike ListAccesses it needs no OTP: the caller is already signed in,
+// so we resolve userID → identity → memberships. No identity token is minted (the switcher hands off via
+// /auth/authorize {identityToken} only in direct mode; in-app it re-auths through the normal handoff,
+// which the FE drives with the session — the switcher mints its own via a fresh /auth/accesses when it
+// needs to cross origins, or the app's guard path). Returns the same AccessView list for a consistent UI.
+func (s *service) MyAccesses(ctx context.Context, userID uuid.UUID) httpx.ServiceResult[AccessesView] {
+	u, found, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return httpx.Err[AccessesView](httpx.NewFailure(CodePersist).WithDiagnostic("get user: " + err.Error()))
+	}
+	if !found {
+		return fail[AccessesView](CodeUserNotFound)
+	}
+	ident, found, err := s.repo.GetIdentity(ctx, u.IdentityID)
+	if err != nil {
+		return httpx.Err[AccessesView](httpx.NewFailure(CodePersist).WithDiagnostic("get identity: " + err.Error()))
+	}
+	if !found {
+		return fail[AccessesView](CodeUserNotFound)
+	}
+	memberships, err := s.repo.ListMembershipsForIdentity(ctx, ident.ID)
+	if err != nil {
+		return httpx.Err[AccessesView](httpx.NewFailure(CodePersist).WithDiagnostic("list memberships: " + err.Error()))
+	}
+	accesses := make([]AccessView, 0, len(memberships))
+	for _, m := range memberships {
+		accesses = append(accesses, flattenMembershipToAccesses(m)...)
+	}
+	// Mint a short-lived identity token so the switcher can cross origins via /auth/authorize
+	// {identityToken, businessId} (same mechanism as direct-mode pick) without a fresh OTP.
+	token, _, err := s.issuer.MintIdentity(ident.ID)
+	if err != nil {
+		return httpx.Err[AccessesView](httpx.NewFailure(CodePersist).WithDiagnostic("mint identity token: " + err.Error()))
+	}
+	return httpx.Ok(AccessesView{
+		IdentityID: ident.ID.String(), DisplayName: ident.Name, Email: ident.Email,
+		IdentityToken: token, ExpiresIn: int(s.issuer.IdentityTTL().Seconds()), Accesses: accesses,
+	}, CodeAccessesListed)
 }
 
 // roleFor loads a user's role row (name + kind). ok=false for an unassigned/foreign/erroring role.

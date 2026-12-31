@@ -30,6 +30,7 @@ type fakeRepo struct {
 	identities map[uuid.UUID]IdentityRow        // sprint 021: the person
 	identEmail map[string]uuid.UUID             // lower(email) -> identity id
 	identCreds map[uuid.UUID]CredentialRow      // identity-keyed credentials
+	onboarding map[uuid.UUID]OnboardingProgressRow // sprint 021 wizard progress
 	customN   int64
 	failPersist bool
 	events    []string // outbox event kinds enqueued (for assertions)
@@ -113,6 +114,14 @@ func (f *fakeRepo) CountMembershipsForIdentity(ctx context.Context, identityID u
 	}
 	return n, nil
 }
+func (f *fakeRepo) FindMembership(ctx context.Context, identityID, businessID uuid.UUID) (UserRow, bool, error) {
+	for _, u := range f.users {
+		if u.IdentityID == identityID && u.BusinessID == businessID {
+			return u, true, nil
+		}
+	}
+	return UserRow{}, false, nil
+}
 func (f *fakeRepo) FindMembershipWithRole(ctx context.Context, identityID, businessID, roleID uuid.UUID) (UserRow, bool, error) {
 	for _, u := range f.users {
 		if u.IdentityID == identityID && u.BusinessID == businessID && uuidFromPg(u.RoleID) == roleID {
@@ -122,7 +131,7 @@ func (f *fakeRepo) FindMembershipWithRole(ctx context.Context, identityID, busin
 	return UserRow{}, false, nil
 }
 func (f *fakeRepo) UpsertCredentialsByIdentity(ctx context.Context, identityID uuid.UUID, passwordHash, pinHash *string) error {
-	f.identCreds[identityID] = CredentialRow{IdentityID: pgtype.UUID{Bytes: identityID, Valid: true}, PasswordHash: passwordHash, PinHash: pinHash}
+	f.identCreds[identityID] = CredentialRow{IdentityID: identityID, PasswordHash: passwordHash, PinHash: pinHash}
 	return nil
 }
 func (f *fakeRepo) GetCredentialsByIdentity(ctx context.Context, identityID uuid.UUID) (CredentialRow, bool, error) {
@@ -151,6 +160,14 @@ func (f *fakeRepo) CreateBusiness(ctx context.Context, name, slug string, typ *s
 		return BusinessRow{}, errBoom
 	}
 	return BusinessRow{ID: uuid.New(), Name: name, Slug: slug, Type: typ, Status: "active", Timezone: tz, Currency: currency}, nil
+}
+func (f *fakeRepo) CreateBusinessCopy(ctx context.Context, name, slug string, sourceID uuid.UUID) (BusinessRow, error) {
+	if f.failPersist {
+		return BusinessRow{}, errBoom
+	}
+	// Mimic the copy: a new business carrying the source's (stubbed) profile.
+	typ := "restaurant"
+	return BusinessRow{ID: uuid.New(), Name: name, Slug: slug, Type: &typ, Status: "active", Timezone: "Africa/Lagos", Currency: "NGN"}, nil
 }
 func (f *fakeRepo) CreateBranch(ctx context.Context, businessID uuid.UUID, name string, state, lga *string, isDefault bool) (BranchRow, error) {
 	b := BranchRow{ID: uuid.New(), BusinessID: businessID, Name: name, State: state, Lga: lga, IsDefault: isDefault, Status: "active"}
@@ -225,7 +242,7 @@ func (f *fakeRepo) CreateUser(ctx context.Context, p NewUser) (UserRow, error) {
 	return u, nil
 }
 func (f *fakeRepo) UpsertCredentials(ctx context.Context, userID uuid.UUID, passwordHash, pinHash *string) error {
-	f.creds[userID] = CredentialRow{UserID: userID, PasswordHash: passwordHash, PinHash: pinHash}
+	f.creds[userID] = CredentialRow{UserID: pgtype.UUID{Bytes: userID, Valid: true}, PasswordHash: passwordHash, PinHash: pinHash}
 	return nil
 }
 func (f *fakeRepo) GetUser(ctx context.Context, businessID, userID uuid.UUID) (UserRow, bool, error) {
@@ -234,6 +251,34 @@ func (f *fakeRepo) GetUser(ctx context.Context, businessID, userID uuid.UUID) (U
 		return UserRow{}, false, nil
 	}
 	return u, true, nil
+}
+func (f *fakeRepo) GetUserByID(ctx context.Context, userID uuid.UUID) (UserRow, bool, error) {
+	u, ok := f.users[userID]
+	return u, ok, nil
+}
+func (f *fakeRepo) GetBusiness(ctx context.Context, businessID uuid.UUID) (BusinessRow, bool, error) {
+	return BusinessRow{ID: businessID, Name: "Test Biz", Status: "active"}, true, nil
+}
+func (f *fakeRepo) CreateOnboardingProgress(ctx context.Context, businessID uuid.UUID) error {
+	if f.onboarding == nil {
+		f.onboarding = map[uuid.UUID]OnboardingProgressRow{}
+	}
+	if _, ok := f.onboarding[businessID]; !ok {
+		f.onboarding[businessID] = OnboardingProgressRow{BusinessID: businessID, CurrentStep: "profile", StepsDone: []string{}}
+	}
+	return nil
+}
+func (f *fakeRepo) GetOnboardingProgress(ctx context.Context, businessID uuid.UUID) (OnboardingProgressRow, bool, error) {
+	p, ok := f.onboarding[businessID]
+	return p, ok, nil
+}
+func (f *fakeRepo) SetOnboardingProgress(ctx context.Context, businessID uuid.UUID, currentStep string, stepsDone []string, completedAt *time.Time) (OnboardingProgressRow, error) {
+	if f.onboarding == nil {
+		f.onboarding = map[uuid.UUID]OnboardingProgressRow{}
+	}
+	p := OnboardingProgressRow{BusinessID: businessID, CurrentStep: currentStep, StepsDone: stepsDone, CompletedAt: completedAt}
+	f.onboarding[businessID] = p
+	return p, nil
 }
 func (f *fakeRepo) GetUserByEmail(ctx context.Context, businessID uuid.UUID, email string) (UserRow, bool, error) {
 	id, ok := f.emails[strings.ToLower(email)]
@@ -271,7 +316,7 @@ func (f *fakeRepo) GetCredentials(ctx context.Context, userID uuid.UUID) (Creden
 }
 func (f *fakeRepo) SetPinHash(ctx context.Context, userID uuid.UUID, pinHash string) error {
 	c := f.creds[userID]
-	c.UserID = userID
+	c.UserID = pgtype.UUID{Bytes: userID, Valid: true}
 	c.PinHash = &pinHash
 	c.PinFails = 0
 	c.PinLocked = false
@@ -385,14 +430,14 @@ func (f *fakeRepo) RevokeOtherSessions(ctx context.Context, userID, keepID uuid.
 }
 func (f *fakeRepo) SetPassword(ctx context.Context, userID uuid.UUID, passwordHash string) error {
 	c := f.creds[userID]
-	c.UserID = userID
+	c.UserID = pgtype.UUID{Bytes: userID, Valid: true}
 	c.PasswordHash = &passwordHash
 	f.creds[userID] = c
 	return nil
 }
 func (f *fakeRepo) StageTotpSecret(ctx context.Context, userID uuid.UUID, secret string) error {
 	c := f.creds[userID]
-	c.UserID = userID
+	c.UserID = pgtype.UUID{Bytes: userID, Valid: true}
 	c.TotpSecret = &secret
 	c.BackupCodes = []string{}
 	f.creds[userID] = c

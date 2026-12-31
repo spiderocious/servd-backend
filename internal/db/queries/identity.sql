@@ -107,6 +107,28 @@ INSERT INTO users (business_id, identity_id, name, email, phone, role_id, home_b
 VALUES ($1, sqlc.arg(identity_id), $2, $3, $4, $5, $6)
 RETURNING *;
 
+-- === Onboarding wizard progress (sprint 021 F6) — the resumable gated flow. ===
+
+-- name: CreateOnboardingProgress :one
+INSERT INTO onboarding_progress (business_id, current_step, steps_done)
+VALUES ($1, 'profile', '{}')
+ON CONFLICT (business_id) DO NOTHING
+RETURNING *;
+
+-- name: GetOnboardingProgress :one
+SELECT * FROM onboarding_progress WHERE business_id = $1;
+
+-- name: SetOnboardingProgress :one
+-- Advance the wizard: set the current step + the completed-steps set. The service owns the transition
+-- rules (which steps are done, when checkout gates entry); this just persists the snapshot.
+UPDATE onboarding_progress
+SET current_step = sqlc.arg(current_step),
+    steps_done   = sqlc.arg(steps_done)::text[],
+    completed_at = sqlc.narg(completed_at),
+    updated_at   = now()
+WHERE business_id = sqlc.arg(business_id)
+RETURNING *;
+
 -- name: UpdateStaff :one
 -- Partial staff update (GAP 12): name/phone/role_id/home_branch_id, each applied only when a value
 -- is supplied so a caller that sends just one field doesn't blank the rest. name uses NULLIF (blank
@@ -131,6 +153,11 @@ DELETE FROM users WHERE id = $1 AND business_id = $2;
 
 -- name: GetUser :one
 SELECT * FROM users WHERE id = $1 AND business_id = $2;
+
+-- name: GetUserByID :one
+-- Fetch a user (membership) by id alone — used to resolve a userID → its identity_id for the
+-- credential shims (sprint 021). Not tenant-scoped on purpose: the caller already holds the authed uid.
+SELECT * FROM users WHERE id = $1;
 
 -- name: GetUserByEmail :one
 SELECT * FROM users WHERE business_id = $1 AND lower(email) = lower($2) AND email IS NOT NULL;

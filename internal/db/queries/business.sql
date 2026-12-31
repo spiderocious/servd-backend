@@ -5,6 +5,16 @@ INSERT INTO businesses (name, slug, type, timezone, currency)
 VALUES ($1, $2, $3, $4, $5)
 RETURNING *;
 
+-- name: CreateBusinessCopy :one
+-- Add-a-branch copy-over (sprint 021 D6/R.4): a new business that copies profile fields from a SOURCE
+-- business (type, cuisine, currency, timezone, logo) with a fresh name + slug. Staff, menu, tables,
+-- orders, payout accounts and subscription are NEVER copied here.
+INSERT INTO businesses (name, slug, type, cuisine, timezone, currency, logo_url)
+SELECT sqlc.arg(name), sqlc.arg(slug), src.type, src.cuisine, src.timezone, src.currency, src.logo_url
+FROM businesses src
+WHERE src.id = sqlc.arg(source_id)
+RETURNING *;
+
 -- name: GetBusiness :one
 SELECT * FROM businesses WHERE id = $1;
 

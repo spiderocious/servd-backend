@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"errors"
 	"context"
 	"log/slog"
 	"strconv"
@@ -625,13 +626,70 @@ func (s *service) EnsureTrialing(ctx context.Context, businessID uuid.UUID) erro
 	if !found {
 		return nil // plans not seeded — nothing to attach (shouldn't happen)
 	}
-	trialEnds := s.now().AddDate(0, 0, trialDays)
+	trialEnds := s.now().AddDate(0, trialMonths, 0) // sprint 021: 1-month trial (was 14 days)
 	_, err = s.repo.CreateSubscription(ctx, db.CreateSubscriptionParams{
 		BusinessID: businessID, PlanID: plan.ID, Cycle: CycleMonthly, Status: StatusPendingSetup,
 		Provider: "mock", Purpose: PurposePlatformPlan, TrialEndsAt: &trialEnds,
 		CurrentPeriodEnd: &trialEnds, RemainderMinor: 0,
 	})
 	return err
+}
+
+// StartOnboardingTrial is the sprint 021 F7 onboarding checkout: create the platform-plan subscription on
+// the CHOSEN plan with the 1-month card-up-front trial (trial_ends_at = now + 1 month, no charge now),
+// open a provider card-setup checkout (ChargeNow = 0), and return the hosted add-card URL. The sub stays
+// pending_setup with the trial grace window until the card lands (synchronously for the mock, via webhook
+// for Bachs); the first real charge is at trial_ends_at. Idempotent-ish: a business that already has a
+// platform_plan sub is left as-is and its hosted URL is empty (nothing to add).
+func (s *service) StartOnboardingTrial(ctx context.Context, businessID uuid.UUID, planCode, cycle, email string) (string, error) {
+	if _, found, err := s.repo.GetForBusinessPurpose(ctx, businessID, PurposePlatformPlan); err != nil {
+		return "", err
+	} else if found {
+		return "", nil // already has a platform-plan subscription — don't create a second
+	}
+	if !validCycle(cycle) {
+		cycle = CycleMonthly
+	}
+	plan, found, err := s.repo.GetPlanByCode(ctx, strings.TrimSpace(planCode))
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", errors.New("unknown plan: " + planCode)
+	}
+	trialEnds := s.now().AddDate(0, trialMonths, 0)
+	prov, err := s.provider.Payment(ctx)
+	if err != nil {
+		return "", err
+	}
+	created, err := s.repo.CreateSubscription(ctx, db.CreateSubscriptionParams{
+		BusinessID: businessID, PlanID: plan.ID, Cycle: cycle, Status: StatusPendingSetup,
+		Provider: prov.Name(), Purpose: PurposePlatformPlan, TrialEndsAt: &trialEnds,
+		CurrentPeriodEnd: &trialEnds, RemainderMinor: 0,
+	})
+	if err != nil {
+		return "", err
+	}
+	// Open the hosted add-card session (ChargeNow = 0 — the trial means no charge now).
+	setup, err := prov.CreateCardSetup(ctx, providers.CardSetupReq{
+		Reference: created.ID.String(), Email: strings.TrimSpace(email), ChargeNow: money.Zero(money.NGN),
+		Metadata: map[string]string{"businessId": businessID.String(), "subscriptionId": created.ID.String(), "purpose": PurposePlatformPlan},
+	})
+	if err != nil {
+		return "", errors.New("card setup: " + err.Error())
+	}
+	// A synchronous provider (mock) returns an AuthRef now → store the card-on-file so the trial sub has a
+	// card for the first charge at trial_ends_at. It stays pending_setup (the grace window is the trial).
+	if setup.AuthRef != "" {
+		if _, err := s.repo.SetCardAuth(ctx, businessID, created.ID, setup.AuthRef, setup.CustomerRef, prov.Name()); err != nil {
+			return "", err
+		}
+	} else if setup.CustomerRef != "" {
+		if _, err := s.repo.SetCardAuth(ctx, businessID, created.ID, "", setup.CustomerRef, prov.Name()); err != nil {
+			return "", err
+		}
+	}
+	return setup.HostedURL, nil
 }
 
 // Start begins a subscription for ANY purpose (sprint 016). It creates the row in pending_setup, opens a

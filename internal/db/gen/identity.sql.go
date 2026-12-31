@@ -43,7 +43,7 @@ type BumpPinFailRow struct {
 	PinLocked bool
 }
 
-func (q *Queries) BumpPinFail(ctx context.Context, userID uuid.UUID) (BumpPinFailRow, error) {
+func (q *Queries) BumpPinFail(ctx context.Context, userID pgtype.UUID) (BumpPinFailRow, error) {
 	row := q.db.QueryRow(ctx, bumpPinFail, userID)
 	var i BumpPinFailRow
 	err := row.Scan(&i.PinFails, &i.PinLocked)
@@ -185,6 +185,29 @@ func (q *Queries) CreateIdentity(ctx context.Context, arg CreateIdentityParams) 
 		&i.Phone,
 		&i.Status,
 		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const createOnboardingProgress = `-- name: CreateOnboardingProgress :one
+
+INSERT INTO onboarding_progress (business_id, current_step, steps_done)
+VALUES ($1, 'profile', '{}')
+ON CONFLICT (business_id) DO NOTHING
+RETURNING business_id, current_step, steps_done, started_at, completed_at, updated_at
+`
+
+// === Onboarding wizard progress (sprint 021 F6) — the resumable gated flow. ===
+func (q *Queries) CreateOnboardingProgress(ctx context.Context, businessID uuid.UUID) (OnboardingProgress, error) {
+	row := q.db.QueryRow(ctx, createOnboardingProgress, businessID)
+	var i OnboardingProgress
+	err := row.Scan(
+		&i.BusinessID,
+		&i.CurrentStep,
+		&i.StepsDone,
+		&i.StartedAt,
+		&i.CompletedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
@@ -399,7 +422,7 @@ const disableTotp = `-- name: DisableTotp :exec
 UPDATE credentials SET totp_secret = NULL, backup_codes = '{}', updated_at = now() WHERE user_id = $1
 `
 
-func (q *Queries) DisableTotp(ctx context.Context, userID uuid.UUID) error {
+func (q *Queries) DisableTotp(ctx context.Context, userID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, disableTotp, userID)
 	return err
 }
@@ -432,7 +455,7 @@ UPDATE credentials SET backup_codes = $2, updated_at = now() WHERE user_id = $1
 `
 
 type EnableTotpParams struct {
-	UserID      uuid.UUID
+	UserID      pgtype.UUID
 	BackupCodes []string
 }
 
@@ -573,7 +596,7 @@ const getCredentials = `-- name: GetCredentials :one
 SELECT user_id, password_hash, totp_secret, backup_codes, pin_hash, pin_fails, pin_locked, updated_at, identity_id FROM credentials WHERE user_id = $1
 `
 
-func (q *Queries) GetCredentials(ctx context.Context, userID uuid.UUID) (Credential, error) {
+func (q *Queries) GetCredentials(ctx context.Context, userID pgtype.UUID) (Credential, error) {
 	row := q.db.QueryRow(ctx, getCredentials, userID)
 	var i Credential
 	err := row.Scan(
@@ -654,6 +677,24 @@ func (q *Queries) GetIdentity(ctx context.Context, id uuid.UUID) (Identity, erro
 		&i.Phone,
 		&i.Status,
 		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getOnboardingProgress = `-- name: GetOnboardingProgress :one
+SELECT business_id, current_step, steps_done, started_at, completed_at, updated_at FROM onboarding_progress WHERE business_id = $1
+`
+
+func (q *Queries) GetOnboardingProgress(ctx context.Context, businessID uuid.UUID) (OnboardingProgress, error) {
+	row := q.db.QueryRow(ctx, getOnboardingProgress, businessID)
+	var i OnboardingProgress
+	err := row.Scan(
+		&i.BusinessID,
+		&i.CurrentStep,
+		&i.StepsDone,
+		&i.StartedAt,
+		&i.CompletedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
@@ -748,6 +789,32 @@ type GetUserByEmailParams struct {
 
 func (q *Queries) GetUserByEmail(ctx context.Context, arg GetUserByEmailParams) (User, error) {
 	row := q.db.QueryRow(ctx, getUserByEmail, arg.BusinessID, arg.Lower)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.Name,
+		&i.Email,
+		&i.Phone,
+		&i.Status,
+		&i.RoleID,
+		&i.HomeBranchID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastSeenAt,
+		&i.IdentityID,
+	)
+	return i, err
+}
+
+const getUserByID = `-- name: GetUserByID :one
+SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id FROM users WHERE id = $1
+`
+
+// Fetch a user (membership) by id alone — used to resolve a userID → its identity_id for the
+// credential shims (sprint 021). Not tenant-scoped on purpose: the caller already holds the authed uid.
+func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
+	row := q.db.QueryRow(ctx, getUserByID, id)
 	var i User
 	err := row.Scan(
 		&i.ID,
@@ -1153,7 +1220,7 @@ UPDATE credentials SET backup_codes = $2, updated_at = now() WHERE user_id = $1
 `
 
 type SetBackupCodesParams struct {
-	UserID      uuid.UUID
+	UserID      pgtype.UUID
 	BackupCodes []string
 }
 
@@ -1190,6 +1257,44 @@ func (q *Queries) SetDeviceLocked(ctx context.Context, arg SetDeviceLockedParams
 	return err
 }
 
+const setOnboardingProgress = `-- name: SetOnboardingProgress :one
+UPDATE onboarding_progress
+SET current_step = $1,
+    steps_done   = $2::text[],
+    completed_at = $3,
+    updated_at   = now()
+WHERE business_id = $4
+RETURNING business_id, current_step, steps_done, started_at, completed_at, updated_at
+`
+
+type SetOnboardingProgressParams struct {
+	CurrentStep string
+	StepsDone   []string
+	CompletedAt *time.Time
+	BusinessID  uuid.UUID
+}
+
+// Advance the wizard: set the current step + the completed-steps set. The service owns the transition
+// rules (which steps are done, when checkout gates entry); this just persists the snapshot.
+func (q *Queries) SetOnboardingProgress(ctx context.Context, arg SetOnboardingProgressParams) (OnboardingProgress, error) {
+	row := q.db.QueryRow(ctx, setOnboardingProgress,
+		arg.CurrentStep,
+		arg.StepsDone,
+		arg.CompletedAt,
+		arg.BusinessID,
+	)
+	var i OnboardingProgress
+	err := row.Scan(
+		&i.BusinessID,
+		&i.CurrentStep,
+		&i.StepsDone,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const setPassword = `-- name: SetPassword :exec
 INSERT INTO credentials (user_id, password_hash)
 VALUES ($1, $2)
@@ -1197,7 +1302,7 @@ ON CONFLICT (user_id) DO UPDATE SET password_hash = EXCLUDED.password_hash, upda
 `
 
 type SetPasswordParams struct {
-	UserID       uuid.UUID
+	UserID       pgtype.UUID
 	PasswordHash *string
 }
 
@@ -1229,7 +1334,7 @@ UPDATE credentials SET pin_hash = $2, pin_fails = 0, pin_locked = false, updated
 `
 
 type SetPinHashParams struct {
-	UserID  uuid.UUID
+	UserID  pgtype.UUID
 	PinHash *string
 }
 
@@ -1259,7 +1364,7 @@ ON CONFLICT (user_id) DO UPDATE SET totp_secret = EXCLUDED.totp_secret, backup_c
 `
 
 type StageTotpSecretParams struct {
-	UserID     uuid.UUID
+	UserID     pgtype.UUID
 	TotpSecret *string
 }
 
@@ -1303,7 +1408,7 @@ const unlockPin = `-- name: UnlockPin :exec
 UPDATE credentials SET pin_fails = 0, pin_locked = false, updated_at = now() WHERE user_id = $1
 `
 
-func (q *Queries) UnlockPin(ctx context.Context, userID uuid.UUID) error {
+func (q *Queries) UnlockPin(ctx context.Context, userID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, unlockPin, userID)
 	return err
 }
@@ -1491,7 +1596,7 @@ RETURNING user_id, password_hash, totp_secret, backup_codes, pin_hash, pin_fails
 `
 
 type UpsertCredentialsParams struct {
-	UserID       uuid.UUID
+	UserID       pgtype.UUID
 	PasswordHash *string
 	TotpSecret   *string
 	BackupCodes  []string

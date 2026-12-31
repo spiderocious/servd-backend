@@ -105,6 +105,89 @@ func (ct *controller) authorize(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.Authorize(c.Request.Context(), in))
 }
 
+// signupIdentity (sprint 021 F5): the slimmed identity-only signup — {email,name,code} → identity +
+// identity token (carried into the onboarding wizard). No business is created here.
+func (ct *controller) signupIdentity(c *gin.Context) {
+	var in SignupIdentityInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.SignupIdentity(c.Request.Context(), in))
+}
+
+// accesses (sprint 021 F3, direct-mode login): verify one OTP, return the identity's flattened access
+// list + a short-lived identity token the picker uses to authorize each pick.
+func (ct *controller) accesses(c *gin.Context) {
+	var in AccessesInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	in.Device = ct.deviceFrom(c)
+	httpx.Result(ct.ru, c, ct.svc.ListAccesses(c.Request.Context(), in))
+}
+
+// myAccesses (sprint 021 F8, in-app switcher): the authenticated identity's accesses — no OTP, resolved
+// from the session's user. Powers the restaurant/access switcher in the owner + staff shells.
+func (ct *controller) myAccesses(c *gin.Context) {
+	p, ok := CurrentPrincipal(c)
+	if !ok {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.MyAccesses(c.Request.Context(), p.UserID))
+}
+
+// --- Onboarding wizard (sprint 021 F5/F6/F7). All authorized by the identity token in the body. ---
+
+func (ct *controller) onboardingCreateBusiness(c *gin.Context) {
+	var in OnboardingCreateInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.CreateBusinessForIdentity(c.Request.Context(), in))
+}
+
+func (ct *controller) onboardingGet(c *gin.Context) {
+	token := c.Query("identityToken")
+	businessID, err := uuid.Parse(c.Query("businessId"))
+	if err != nil {
+		ct.ru.FailCode(c, CodeValidation)
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.GetOnboarding(c.Request.Context(), token, businessID))
+}
+
+func (ct *controller) onboardingAdvance(c *gin.Context) {
+	var in OnboardingAdvanceInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.AdvanceOnboarding(c.Request.Context(), in))
+}
+
+func (ct *controller) onboardingComplete(c *gin.Context) {
+	var in OnboardingCompleteInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	in.Device = ct.deviceFrom(c)
+	httpx.Result(ct.ru, c, ct.svc.CompleteOnboarding(c.Request.Context(), in))
+}
+
+// --- onboarding checkout (F7): plans + hosted add-card + subscribe, under the identity token ---
+
+func (ct *controller) onboardingPlans(c *gin.Context) {
+	httpx.Result(ct.ru, c, ct.svc.ListOnboardingPlans(c.Request.Context(), c.Query("identityToken")))
+}
+
+func (ct *controller) onboardingSubscribe(c *gin.Context) {
+	var in OnboardingSubscribeInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.SubscribeOnboarding(c.Request.Context(), in))
+}
+
 // exchange trades a code for the real tokens (sprint 011). Two things are read server-side, never
 // from the JSON body: the exchanging client IP (IP-bind) and the X-Servd-App slug (the app
 // self-identifies which audience it expects the code to carry).

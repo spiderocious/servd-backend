@@ -10,8 +10,8 @@
 -- a correlated max(placed_at) pick. Ordered by last_order desc so the most recent guests lead.
 SELECT
   o.guest_phone::text                                        AS phone,
-  ((ARRAY_AGG(o.guest_name ORDER BY o.placed_at DESC)
-     FILTER (WHERE o.guest_name IS NOT NULL AND o.guest_name <> ''))[1])::text AS name,
+  COALESCE((ARRAY_AGG(o.guest_name ORDER BY o.placed_at DESC)
+     FILTER (WHERE o.guest_name IS NOT NULL AND o.guest_name <> ''))[1], '')::text AS name,
   COUNT(*)::bigint                                           AS visits,
   COALESCE(SUM(o.total_minor), 0)::bigint                    AS total_spent_minor,
   MIN(o.placed_at)::timestamptz                              AS first_visit,
@@ -42,17 +42,42 @@ WHERE o.business_id = sqlc.arg(business_id)
 -- One customer's header stats (name, visits, total, average, first visit, last order) by phone.
 SELECT
   o.guest_phone::text                                        AS phone,
-  ((ARRAY_AGG(o.guest_name ORDER BY o.placed_at DESC)
-     FILTER (WHERE o.guest_name IS NOT NULL AND o.guest_name <> ''))[1])::text AS name,
+  COALESCE((ARRAY_AGG(o.guest_name ORDER BY o.placed_at DESC)
+     FILTER (WHERE o.guest_name IS NOT NULL AND o.guest_name <> ''))[1], '')::text AS name,
   COUNT(*)::bigint                                           AS visits,
   COALESCE(SUM(o.total_minor), 0)::bigint                    AS total_spent_minor,
   MIN(o.placed_at)::timestamptz                              AS first_visit,
-  MAX(o.placed_at)::timestamptz                              AS last_order
+  MAX(o.placed_at)::timestamptz                              AS last_order,
+  -- the table of the guest's earliest order (for "First visit · <date> at <table>"); NULL if takeaway.
+  (
+    SELECT t.label
+    FROM orders fo
+    LEFT JOIN tables t ON t.id = fo.table_id
+    WHERE fo.business_id = o.business_id
+      AND fo.guest_phone = o.guest_phone
+      AND fo.status <> 'voided'
+    ORDER BY fo.placed_at ASC
+    LIMIT 1
+  )                                                          AS first_visit_table,
+  -- distinct dishes this guest has ordered (the "Usually orders" tab count).
+  (
+    SELECT COUNT(DISTINCT ul.item_name_snapshot)
+    FROM order_lines ul
+    JOIN orders uo ON uo.id = ul.order_id
+    WHERE uo.business_id = o.business_id AND uo.guest_phone = o.guest_phone AND uo.status <> 'voided'
+  )::bigint                                                  AS usual_count,
+  -- orders on which this guest left a non-empty kitchen note (the "Notes" tab count).
+  (
+    SELECT COUNT(*)
+    FROM orders no
+    WHERE no.business_id = o.business_id AND no.guest_phone = o.guest_phone AND no.status <> 'voided'
+      AND no.note IS NOT NULL AND no.note <> ''
+  )::bigint                                                  AS notes_count
 FROM orders o
 WHERE o.business_id = sqlc.arg(business_id)
   AND o.guest_phone = sqlc.arg(phone)
   AND o.status <> 'voided'
-GROUP BY o.guest_phone;
+GROUP BY o.guest_phone, o.business_id;
 
 -- name: ListCustomerOrders :many
 -- One customer's order history (phone-scoped), newest first, paged. Table label resolved for display.
@@ -76,19 +101,36 @@ WHERE o.business_id = sqlc.arg(business_id)
 
 -- name: ListCustomerUsualItems :many
 -- "Usually orders": per-dish rollup for one customer — how many times each item was ordered, total
--- spend on it, and when last ordered. Top row (most ordered) is the "Top pick". item_name_snapshot
--- groups so renamed/removed menu items still read correctly from history.
+-- spend on it, when last ordered, and the "usual choice" (the dish's most-frequent variation/modifier
+-- across this guest's orders, e.g. "Beef · extra yaji"). Top row (most ordered) is the "Top pick".
+-- item_name_snapshot groups so renamed/removed menu items still read correctly from history.
 SELECT
   ol.item_name_snapshot                       AS dish,
   COUNT(DISTINCT o.id)::bigint                 AS times_ordered,
   COALESCE(SUM(ol.line_total_minor), 0)::bigint AS spent_minor,
-  MAX(o.placed_at)::timestamptz               AS last_ordered
+  MAX(o.placed_at)::timestamptz               AS last_ordered,
+  (
+    -- modal variation label for this dish: the most common non-empty variation_label_snapshot,
+    -- breaking ties by the label itself for determinism. NULL when the guest never picked one.
+    SELECT v.variation_label_snapshot
+    FROM order_lines v
+    JOIN orders vo ON vo.id = v.order_id
+    WHERE vo.business_id = o.business_id
+      AND vo.guest_phone = o.guest_phone
+      AND vo.status <> 'voided'
+      AND v.item_name_snapshot = ol.item_name_snapshot
+      AND v.variation_label_snapshot IS NOT NULL
+      AND v.variation_label_snapshot <> ''
+    GROUP BY v.variation_label_snapshot
+    ORDER BY COUNT(*) DESC, v.variation_label_snapshot ASC
+    LIMIT 1
+  )                                           AS usual_choice
 FROM order_lines ol
 JOIN orders o ON o.id = ol.order_id
 WHERE o.business_id = sqlc.arg(business_id)
   AND o.guest_phone = sqlc.arg(phone)
   AND o.status <> 'voided'
-GROUP BY ol.item_name_snapshot
+GROUP BY ol.item_name_snapshot, o.business_id, o.guest_phone
 ORDER BY times_ordered DESC, spent_minor DESC
 LIMIT sqlc.arg(lim);
 

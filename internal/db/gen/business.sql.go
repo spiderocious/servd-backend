@@ -172,6 +172,53 @@ func (q *Queries) CreateBusiness(ctx context.Context, arg CreateBusinessParams) 
 	return i, err
 }
 
+const createBusinessCopy = `-- name: CreateBusinessCopy :one
+INSERT INTO businesses (name, slug, type, cuisine, timezone, currency, logo_url)
+SELECT $1, $2, src.type, src.cuisine, src.timezone, src.currency, src.logo_url
+FROM businesses src
+WHERE src.id = $3
+RETURNING id, name, slug, type, status, timezone, currency, created_at, updated_at, suspended_reason, suspended_at, suspended_by, cuisine, legal_name, email, phone, cac_number, tax_id, logo_url, deleted_at, deleted_reason, referred_by_partner_id
+`
+
+type CreateBusinessCopyParams struct {
+	Name     string
+	Slug     string
+	SourceID uuid.UUID
+}
+
+// Add-a-branch copy-over (sprint 021 D6/R.4): a new business that copies profile fields from a SOURCE
+// business (type, cuisine, currency, timezone, logo) with a fresh name + slug. Staff, menu, tables,
+// orders, payout accounts and subscription are NEVER copied here.
+func (q *Queries) CreateBusinessCopy(ctx context.Context, arg CreateBusinessCopyParams) (Business, error) {
+	row := q.db.QueryRow(ctx, createBusinessCopy, arg.Name, arg.Slug, arg.SourceID)
+	var i Business
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Slug,
+		&i.Type,
+		&i.Status,
+		&i.Timezone,
+		&i.Currency,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.SuspendedReason,
+		&i.SuspendedAt,
+		&i.SuspendedBy,
+		&i.Cuisine,
+		&i.LegalName,
+		&i.Email,
+		&i.Phone,
+		&i.CacNumber,
+		&i.TaxID,
+		&i.LogoUrl,
+		&i.DeletedAt,
+		&i.DeletedReason,
+		&i.ReferredByPartnerID,
+	)
+	return i, err
+}
+
 const dismissOnboarding = `-- name: DismissOnboarding :one
 INSERT INTO onboarding (business_id, dismissed, dismissed_at)
 VALUES ($1, true, now())

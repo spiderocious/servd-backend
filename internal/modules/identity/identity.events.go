@@ -9,6 +9,10 @@ const (
 	EventBusinessCreated = "identity.business.created"
 	// EventStaffCreated — a staff member was added to a business.
 	EventStaffCreated = "identity.staff.created"
+	// EventBusinessCopyRequested — sprint 021 D6 add-a-branch: a new business asked to deep-copy its
+	// menu and/or tables from a source business. The worker fans this out to the menu + table modules
+	// (which own those rows); identity only provisions the business + profile copy.
+	EventBusinessCopyRequested = "identity.business.copy_requested"
 	// EventRoleUpdated — a custom role's permissions changed; branches may need to re-pull.
 	EventRoleUpdated = "identity.role.updated"
 	// EventDeviceLocked — a POS device was locked (too many PIN failures or manual lock).
