@@ -6,6 +6,7 @@ package db
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -60,6 +61,7 @@ type Querier interface {
 	ClearDefaultPayoutAccounts(ctx context.Context, businessID uuid.UUID) error
 	// Worker auto-return: any state whose `until` has passed flips back to available (returns ids).
 	ClearExpiredAvailability(ctx context.Context) ([]ClearExpiredAvailabilityRow, error)
+	ClearPartnerDefaultAccounts(ctx context.Context, partnerID uuid.UUID) error
 	// ===== menu-group assignment (which menu groups a table shows) =====
 	ClearTableMenuGroups(ctx context.Context, tableID uuid.UUID) error
 	// #11: wipe a staffer's branch set before rewriting it (set-replace semantics).
@@ -126,6 +128,13 @@ type Querier interface {
 	// earnings live in the wallet ledger (owner_type='partner'); these queries own the partner entity,
 	// referral codes, attribution and accrual bookkeeping.
 	CreatePartner(ctx context.Context, arg CreatePartnerParams) (Partner, error)
+	CreatePartnerPayout(ctx context.Context, arg CreatePartnerPayoutParams) (PartnerPayout, error)
+	// Partner payouts (sprint 019 F2). Partner-keyed mirror of the business payout queries: accounts,
+	// payout requests, PIN, and the 24h account cooldown. The money movement itself goes through the
+	// wallet engine (owner_type='partner'); these queries own the partner payout bookkeeping.
+	CreatePartnerPayoutAccount(ctx context.Context, arg CreatePartnerPayoutAccountParams) (PartnerPayoutAccount, error)
+	// --- signed-in devices (partner sessions) ---
+	CreatePartnerSession(ctx context.Context, arg CreatePartnerSessionParams) (PartnerSession, error)
 	// Payment queries (RFC §3f.i, §6b). The payment module orchestrates pending→charge→capture; the
 	// ledger post + order payment-state flip happen in the same tx as the status change.
 	CreatePayment(ctx context.Context, arg CreatePaymentParams) (Payment, error)
@@ -182,11 +191,13 @@ type Querier interface {
 	DeleteStaff(ctx context.Context, arg DeleteStaffParams) (int64, error)
 	DeleteStation(ctx context.Context, arg DeleteStationParams) error
 	DeleteTable(ctx context.Context, arg DeleteTableParams) error
+	DisablePartnerTotp(ctx context.Context, partnerID uuid.UUID) error
 	DisableTotp(ctx context.Context, userID uuid.UUID) error
 	DisableUser(ctx context.Context, arg DisableUserParams) error
 	// Upsert: mark the setup card dismissed (created lazily on first dismiss).
 	DismissOnboarding(ctx context.Context, businessID uuid.UUID) (Onboarding, error)
 	DoneCall(ctx context.Context, arg DoneCallParams) (Call, error)
+	EnablePartnerTotp(ctx context.Context, arg EnablePartnerTotpParams) error
 	EnableTotp(ctx context.Context, arg EnableTotpParams) error
 	// GAP 8: handover_user_id records the colleague who inherited this waiter's open tables at clock-out.
 	EndShift(ctx context.Context, arg EndShiftParams) (Shift, error)
@@ -230,6 +241,7 @@ type Querier interface {
 	// One customer's header stats (name, visits, total, average, first visit, last order) by phone.
 	GetCustomerHeader(ctx context.Context, arg GetCustomerHeaderParams) (GetCustomerHeaderRow, error)
 	GetDefaultBranch(ctx context.Context, businessID uuid.UUID) (Branch, error)
+	GetDefaultPartnerPayoutAccount(ctx context.Context, partnerID uuid.UUID) (PartnerPayoutAccount, error)
 	GetDefaultPayoutAccount(ctx context.Context, businessID uuid.UUID) (PayoutAccount, error)
 	GetDevice(ctx context.Context, arg GetDeviceParams) (Device, error)
 	// The business display name, for a producer that wants it in the artifact (passed to Render via Job).
@@ -256,7 +268,16 @@ type Querier interface {
 	// serialise — the second sees payment_state='paid' and is rejected instead of double-crediting.
 	GetOrderForUpdate(ctx context.Context, arg GetOrderForUpdateParams) (Order, error)
 	GetPartner(ctx context.Context, id uuid.UUID) (Partner, error)
+	GetPartnerAutoPayout(ctx context.Context, partnerID uuid.UUID) (GetPartnerAutoPayoutRow, error)
 	GetPartnerByEmail(ctx context.Context, email string) (Partner, error)
+	GetPartnerCooldown(ctx context.Context, partnerID uuid.UUID) (time.Time, error)
+	// --- 2FA (TOTP), mirroring identity's two-phase enrol ---
+	GetPartnerCredentials(ctx context.Context, partnerID uuid.UUID) (PartnerCredential, error)
+	GetPartnerPayout(ctx context.Context, arg GetPartnerPayoutParams) (PartnerPayout, error)
+	GetPartnerPayoutAccount(ctx context.Context, arg GetPartnerPayoutAccountParams) (PartnerPayoutAccount, error)
+	GetPartnerPin(ctx context.Context, partnerID uuid.UUID) (string, error)
+	// For the Settings PIN row: whether a PIN is set and when it last changed.
+	GetPartnerPinMeta(ctx context.Context, partnerID uuid.UUID) (time.Time, error)
 	GetPayment(ctx context.Context, arg GetPaymentParams) (Payment, error)
 	// System reconcile fetch (NOT tenant-scoped): the worker reconcile pass and the on-demand verify
 	// path resolve a payment by id alone to re-check it against the provider. Tenant scoping is enforced
@@ -420,8 +441,17 @@ type Querier interface {
 	// query both run through this one query.
 	ListOrdersForBranch(ctx context.Context, arg ListOrdersForBranchParams) ([]Order, error)
 	ListOrdersForSession(ctx context.Context, sessionID pgtype.UUID) ([]Order, error)
-	// The "Your restaurants" table on the dashboard: businesses this partner brought.
-	ListPartnerRestaurants(ctx context.Context, partnerID pgtype.UUID) ([]ListPartnerRestaurantsRow, error)
+	// Partners with automatic payouts on, whose last run wasn't this period.
+	ListPartnerAutoPayoutsDue(ctx context.Context, period string) ([]ListPartnerAutoPayoutsDueRow, error)
+	ListPartnerPayoutAccounts(ctx context.Context, partnerID uuid.UUID) ([]PartnerPayoutAccount, error)
+	// Payout history with the destination account joined (bank + account number, masked in the mapper).
+	// A payout whose account was later deleted keeps showing (LEFT JOIN → empty bank/number).
+	ListPartnerPayouts(ctx context.Context, arg ListPartnerPayoutsParams) ([]ListPartnerPayoutsRow, error)
+	// The "Your restaurants" table on the dashboard: businesses this partner brought, with the partner's
+	// earnings from each (sum of accruals) and the business's subscription status (NULL = no subscription
+	// yet = "setting up"). Casts keep sqlc's types concrete (COALESCE/SUM otherwise come back interface{}).
+	ListPartnerRestaurants(ctx context.Context, partnerID uuid.UUID) ([]ListPartnerRestaurantsRow, error)
+	ListPartnerSessions(ctx context.Context, partnerID uuid.UUID) ([]PartnerSession, error)
 	ListPasses(ctx context.Context, callID uuid.UUID) ([]CallPass, error)
 	ListPaymentsForBranchBusiness(ctx context.Context, arg ListPaymentsForBranchBusinessParams) ([]Payment, error)
 	ListPaymentsForOrder(ctx context.Context, orderID pgtype.UUID) ([]Payment, error)
@@ -517,6 +547,9 @@ type Querier interface {
 	// Exponential backoff: 1s, 2s, 4s … capped at 60s (attempts is the pre-increment value here).
 	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error
 	MarkOutboxPublished(ctx context.Context, id int64) error
+	MarkPartnerAutoPayoutRan(ctx context.Context, arg MarkPartnerAutoPayoutRanParams) error
+	MarkPartnerPayoutCompleted(ctx context.Context, arg MarkPartnerPayoutCompletedParams) error
+	MarkPartnerPayoutFailed(ctx context.Context, id uuid.UUID) error
 	MarkPaymentFailed(ctx context.Context, id uuid.UUID) (Payment, error)
 	// #18: also persists the method detail the provider reported (card brand/last-4, sending bank, USSD
 	// code). COALESCE keeps any value already stored if a later replay carries none, so the detail is
@@ -529,6 +562,9 @@ type Querier interface {
 	MarkSubscriptionPastDue(ctx context.Context, id uuid.UUID) (Subscription, error)
 	MarkSupportTicketRead(ctx context.Context, arg MarkSupportTicketReadParams) error
 	MenuGroupLinksForTables(ctx context.Context, tableIds []string) ([]MenuGroupLinksForTablesRow, error)
+	// The earnings chart: this partner's accruals grouped by calendar month, oldest first, for the last
+	// `months` months. date_trunc gives the month bucket; the cast keeps the type concrete.
+	MonthlyPartnerEarnings(ctx context.Context, arg MonthlyPartnerEarningsParams) ([]MonthlyPartnerEarningsRow, error)
 	MoveSessionOrders(ctx context.Context, arg MoveSessionOrdersParams) error
 	// The user's next upcoming scheduled shift (for the "next shift" hint on the Me screen).
 	NextScheduledShiftForUser(ctx context.Context, userID uuid.UUID) (Shift, error)
@@ -547,6 +583,7 @@ type Querier interface {
 	// needn't resolve a wallet id first. Credit-grown kinds come back ≤0; the caller negates. 0 when the
 	// wallet doesn't exist yet.
 	OwnerWalletBalanceInTx(ctx context.Context, arg OwnerWalletBalanceInTxParams) (int64, error)
+	PartnerSessionActive(ctx context.Context, tokenHash string) (bool, error)
 	// Return an accepted|waiting call to the pool (back to waiting, clear who holds it).
 	PassCall(ctx context.Context, arg PassCallParams) (Call, error)
 	PauseSubscription(ctx context.Context, arg PauseSubscriptionParams) (Subscription, error)
@@ -561,7 +598,8 @@ type Querier interface {
 	PendingToSweep(ctx context.Context, arg PendingToSweepParams) ([]PendingToSweepRow, error)
 	// Admin console reactivate — clears the suspension metadata.
 	ReactivateBusiness(ctx context.Context, id uuid.UUID) error
-	// Idempotent: one row per order. ON CONFLICT DO NOTHING means a replay never double-credits.
+	// Idempotent: one row per order. ON CONFLICT DO NOTHING means a replay never double-credits. Carries
+	// the business so per-restaurant earnings can be summed on the dashboard.
 	RecordAccrual(ctx context.Context, arg RecordAccrualParams) error
 	RecordPass(ctx context.Context, arg RecordPassParams) error
 	// ===== scans (analytics) =====
@@ -641,7 +679,9 @@ type Querier interface {
 	// validate until they expire (≤15m, no revocation in v1) — the money-route suspension gate covers
 	// that window.
 	RevokeBusinessSessions(ctx context.Context, businessID uuid.UUID) error
+	RevokeOtherPartnerSessions(ctx context.Context, arg RevokeOtherPartnerSessionsParams) error
 	RevokeOtherSessions(ctx context.Context, arg RevokeOtherSessionsParams) error
+	RevokePartnerSession(ctx context.Context, arg RevokePartnerSessionParams) error
 	RevokeSession(ctx context.Context, arg RevokeSessionParams) error
 	RotateSession(ctx context.Context, arg RotateSessionParams) (Session, error)
 	SaveIdempotency(ctx context.Context, arg SaveIdempotencyParams) (IdempotencyKey, error)
@@ -651,6 +691,8 @@ type Querier interface {
 	// clean conflict code.
 	ScheduleShift(ctx context.Context, arg ScheduleShiftParams) (Shift, error)
 	ScheduleSubscriptionCancel(ctx context.Context, arg ScheduleSubscriptionCancelParams) (Subscription, error)
+	// Login-alert dedup: has this partner used this exact device label before (any session, revoked or not)?
+	SeenPartnerDevice(ctx context.Context, arg SeenPartnerDeviceParams) (bool, error)
 	SetAdminActive(ctx context.Context, arg SetAdminActiveParams) error
 	SetAdminRole(ctx context.Context, arg SetAdminRoleParams) error
 	SetBackupCodes(ctx context.Context, arg SetBackupCodesParams) error
@@ -663,6 +705,10 @@ type Querier interface {
 	SetItemStatus(ctx context.Context, arg SetItemStatusParams) error
 	SetOrderPaymentState(ctx context.Context, arg SetOrderPaymentStateParams) error
 	SetOrderStatus(ctx context.Context, arg SetOrderStatusParams) (Order, error)
+	SetPartnerDefaultAccount(ctx context.Context, arg SetPartnerDefaultAccountParams) error
+	SetPartnerLoginAlerts(ctx context.Context, arg SetPartnerLoginAlertsParams) error
+	SetPartnerLogo(ctx context.Context, arg SetPartnerLogoParams) error
+	SetPartnerPayoutProviderRef(ctx context.Context, arg SetPartnerPayoutProviderRefParams) error
 	// #1 change password: upsert the password hash only (leaves totp/pin untouched). A credentials row
 	// may not exist yet (owner/staff sign in by OTP, no password) — so ON CONFLICT upserts.
 	SetPassword(ctx context.Context, arg SetPasswordParams) error
@@ -711,6 +757,7 @@ type Querier interface {
 	// the service maps to already-deleted). The money-path suspension gate then locks it out (status !=
 	// active); the service also revokes the tenant's sessions so it bites immediately.
 	SoftDeleteBusiness(ctx context.Context, arg SoftDeleteBusinessParams) (int64, error)
+	StagePartnerTotpSecret(ctx context.Context, arg StagePartnerTotpSecretParams) error
 	// #2 2FA (TOTP). Enrolment is two-phase: StageTotpSecret stores the pending secret (NOT yet active —
 	// enabled only once the user proves a code), then EnableTotp writes the backup codes to mark it live.
 	// We treat "totp_secret present AND backup_codes non-empty" as "2FA enabled" (a staged-but-unverified
@@ -724,6 +771,8 @@ type Querier interface {
 	SumPartnerAccruals(ctx context.Context, partnerID uuid.UUID) (int64, error)
 	// Earned in a window (e.g. this month) — for the dashboard tiles.
 	SumPartnerAccrualsSince(ctx context.Context, arg SumPartnerAccrualsSinceParams) (int64, error)
+	// The "Paid out so far" tile: total of this partner's completed payouts.
+	SumPartnerPaidOut(ctx context.Context, partnerID uuid.UUID) (SumPartnerPaidOutRow, error)
 	// Total already-refunded minor units for a payment: sum of DEBIT lines on the BUSINESS pending/available
 	// across that payment's refund journals. Used by the refund path to reject a cumulative over-refund.
 	// (Refund debits whichever of pending/available currently holds the net; both are the restaurant's.)
@@ -742,6 +791,8 @@ type Querier interface {
 	// #8: stamp a user's last activity (set on every token mint — login/refresh). The Staff screen's
 	// "Last active" column reads this; a never-signed-in invited staffer keeps NULL.
 	TouchLastSeen(ctx context.Context, id uuid.UUID) error
+	TouchPartnerCooldown(ctx context.Context, partnerID uuid.UUID) error
+	TouchPartnerSession(ctx context.Context, tokenHash string) error
 	// A new message moved the ticket: bump last_message_at and (optionally) its status.
 	TouchSupportTicket(ctx context.Context, arg TouchSupportTicketParams) (SupportRequest, error)
 	UnlockPin(ctx context.Context, userID uuid.UUID) error
@@ -757,6 +808,8 @@ type Querier interface {
 	UpdateCategory(ctx context.Context, arg UpdateCategoryParams) (Category, error)
 	UpdateItem(ctx context.Context, arg UpdateItemParams) (Item, error)
 	UpdateMenuGroup(ctx context.Context, arg UpdateMenuGroupParams) (MenuGroup, error)
+	// Settings → Profile: name/work plus the extended contact fields. Logo + login-alerts are set by
+	// their own focused queries (an upload / a toggle) so a profile save never clobbers them.
 	UpdatePartnerProfile(ctx context.Context, arg UpdatePartnerProfileParams) (Partner, error)
 	// Full role update (FLAG-20): permissions AND name/branch_only. name is only applied when non-empty
 	// (NULLIF), so a caller that sends just permissions doesn't blank the name. The owner role is guarded
@@ -784,6 +837,8 @@ type Querier interface {
 	UpsertBusinessSettings(ctx context.Context, arg UpsertBusinessSettingsParams) (BusinessSetting, error)
 	UpsertConfigEntry(ctx context.Context, arg UpsertConfigEntryParams) (ConfigEntry, error)
 	UpsertCredentials(ctx context.Context, arg UpsertCredentialsParams) (Credential, error)
+	UpsertPartnerAutoPayout(ctx context.Context, arg UpsertPartnerAutoPayoutParams) error
+	UpsertPartnerPin(ctx context.Context, arg UpsertPartnerPinParams) error
 	UpsertPayoutPin(ctx context.Context, arg UpsertPayoutPinParams) (PayoutPin, error)
 	// Display names for the "Requested by" column (one read per list page).
 	UserNamesByIDs(ctx context.Context, arg UserNamesByIDsParams) ([]UserNamesByIDsRow, error)

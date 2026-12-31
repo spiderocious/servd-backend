@@ -31,7 +31,7 @@ func (s *stubRepo) AccrualConfig(context.Context) (int, int, error) {
 func (s *stubRepo) AccrualExists(_ context.Context, orderID uuid.UUID) (bool, error) {
 	return s.existing[orderID], nil
 }
-func (s *stubRepo) RecordAccrual(_ context.Context, orderID, _ uuid.UUID, amountMinor int64, _ string) error {
+func (s *stubRepo) RecordAccrual(_ context.Context, orderID, _, _ uuid.UUID, amountMinor int64, _ string) error {
 	s.existing[orderID] = true
 	s.recorded[orderID] = amountMinor
 	return nil
@@ -44,9 +44,28 @@ func (*stubRepo) GetPartner(context.Context, uuid.UUID) (db.Partner, bool, error
 func (*stubRepo) GetPartnerByEmail(context.Context, string) (db.Partner, bool, error) {
 	panic("unused")
 }
-func (*stubRepo) UpdateProfile(context.Context, uuid.UUID, string, string) (db.Partner, error) {
+func (*stubRepo) UpdateProfile(context.Context, uuid.UUID, ProfileFields) (db.Partner, error) {
 	panic("unused")
 }
+func (*stubRepo) SetLogo(context.Context, uuid.UUID, string) error        { panic("unused") }
+func (*stubRepo) SetLoginAlerts(context.Context, uuid.UUID, bool) error   { panic("unused") }
+func (*stubRepo) GetCredentials(context.Context, uuid.UUID) (db.PartnerCredential, bool, error) {
+	panic("unused")
+}
+func (*stubRepo) StageTotpSecret(context.Context, uuid.UUID, string) error { panic("unused") }
+func (*stubRepo) EnableTotp(context.Context, uuid.UUID, []string) error    { panic("unused") }
+func (*stubRepo) DisableTotp(context.Context, uuid.UUID) error             { panic("unused") }
+func (*stubRepo) CreateSession(context.Context, uuid.UUID, string, string, *string, *string) (db.PartnerSession, error) {
+	panic("unused")
+}
+func (*stubRepo) ListSessions(context.Context, uuid.UUID) ([]db.PartnerSession, error) {
+	panic("unused")
+}
+func (*stubRepo) SessionActive(context.Context, string) (bool, error)        { panic("unused") }
+func (*stubRepo) TouchSession(context.Context, string) error                 { panic("unused") }
+func (*stubRepo) RevokeSession(context.Context, uuid.UUID, uuid.UUID) error  { panic("unused") }
+func (*stubRepo) RevokeOtherSessions(context.Context, uuid.UUID, string) error { panic("unused") }
+func (*stubRepo) SeenDevice(context.Context, uuid.UUID, string) (bool, error) { panic("unused") }
 func (*stubRepo) Close(context.Context, uuid.UUID) error                      { panic("unused") }
 func (*stubRepo) CreateReferralCode(context.Context, string, uuid.UUID) error { panic("unused") }
 func (*stubRepo) ActiveReferralCode(context.Context, uuid.UUID) (string, bool, error) {
@@ -58,6 +77,10 @@ func (*stubRepo) ListRestaurants(context.Context, uuid.UUID) ([]db.ListPartnerRe
 	panic("unused")
 }
 func (*stubRepo) CountRestaurants(context.Context, uuid.UUID) (int64, error)   { panic("unused") }
+func (*stubRepo) SumPaidOut(context.Context, uuid.UUID) (int64, int64, error)  { panic("unused") }
+func (*stubRepo) MonthlyEarnings(context.Context, uuid.UUID, time.Time) ([]db.MonthlyPartnerEarningsRow, error) {
+	panic("unused")
+}
 func (*stubRepo) SetAccrualConfig(context.Context, int, int) (int, int, error) { panic("unused") }
 func (*stubRepo) SumLifetime(context.Context, uuid.UUID) (int64, error)        { panic("unused") }
 func (*stubRepo) SumSince(context.Context, uuid.UUID, interface{}) (int64, error) {

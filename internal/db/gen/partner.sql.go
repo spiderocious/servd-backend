@@ -65,7 +65,7 @@ const createPartner = `-- name: CreatePartner :one
 
 INSERT INTO partners (email, name, work_description)
 VALUES ($1, $2, $3)
-RETURNING id, email, name, work_description, status, created_at, updated_at
+RETURNING id, email, name, work_description, status, created_at, updated_at, legal_name, phone, address, logo_url, login_alerts
 `
 
 type CreatePartnerParams struct {
@@ -88,6 +88,50 @@ func (q *Queries) CreatePartner(ctx context.Context, arg CreatePartnerParams) (P
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LegalName,
+		&i.Phone,
+		&i.Address,
+		&i.LogoUrl,
+		&i.LoginAlerts,
+	)
+	return i, err
+}
+
+const createPartnerSession = `-- name: CreatePartnerSession :one
+
+INSERT INTO partner_sessions (partner_id, token_hash, device_label, ip, location)
+VALUES ($1, $2, $3, $4, $5)
+RETURNING id, partner_id, token_hash, device_label, ip, location, created_at, last_used_at, revoked_at
+`
+
+type CreatePartnerSessionParams struct {
+	PartnerID   uuid.UUID
+	TokenHash   string
+	DeviceLabel string
+	Ip          *string
+	Location    *string
+}
+
+// --- signed-in devices (partner sessions) ---
+func (q *Queries) CreatePartnerSession(ctx context.Context, arg CreatePartnerSessionParams) (PartnerSession, error) {
+	row := q.db.QueryRow(ctx, createPartnerSession,
+		arg.PartnerID,
+		arg.TokenHash,
+		arg.DeviceLabel,
+		arg.Ip,
+		arg.Location,
+	)
+	var i PartnerSession
+	err := row.Scan(
+		&i.ID,
+		&i.PartnerID,
+		&i.TokenHash,
+		&i.DeviceLabel,
+		&i.Ip,
+		&i.Location,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
 	)
 	return i, err
 }
@@ -108,6 +152,31 @@ func (q *Queries) CreateReferralCode(ctx context.Context, arg CreateReferralCode
 	var i PartnerReferralCode
 	err := row.Scan(&i.Code, &i.PartnerID, &i.CreatedAt)
 	return i, err
+}
+
+const disablePartnerTotp = `-- name: DisablePartnerTotp :exec
+UPDATE partner_credentials SET totp_secret = NULL, enabled_at = NULL, backup_codes = '{}', updated_at = now()
+WHERE partner_id = $1
+`
+
+func (q *Queries) DisablePartnerTotp(ctx context.Context, partnerID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, disablePartnerTotp, partnerID)
+	return err
+}
+
+const enablePartnerTotp = `-- name: EnablePartnerTotp :exec
+UPDATE partner_credentials SET enabled_at = now(), backup_codes = $1, updated_at = now()
+WHERE partner_id = $2
+`
+
+type EnablePartnerTotpParams struct {
+	BackupCodes []string
+	PartnerID   uuid.UUID
+}
+
+func (q *Queries) EnablePartnerTotp(ctx context.Context, arg EnablePartnerTotpParams) error {
+	_, err := q.db.Exec(ctx, enablePartnerTotp, arg.BackupCodes, arg.PartnerID)
+	return err
 }
 
 const getAccrualConfig = `-- name: GetAccrualConfig :one
@@ -139,7 +208,7 @@ func (q *Queries) GetActiveReferralCodeForPartner(ctx context.Context, partnerID
 }
 
 const getPartner = `-- name: GetPartner :one
-SELECT id, email, name, work_description, status, created_at, updated_at FROM partners WHERE id = $1
+SELECT id, email, name, work_description, status, created_at, updated_at, legal_name, phone, address, logo_url, login_alerts FROM partners WHERE id = $1
 `
 
 func (q *Queries) GetPartner(ctx context.Context, id uuid.UUID) (Partner, error) {
@@ -153,12 +222,17 @@ func (q *Queries) GetPartner(ctx context.Context, id uuid.UUID) (Partner, error)
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LegalName,
+		&i.Phone,
+		&i.Address,
+		&i.LogoUrl,
+		&i.LoginAlerts,
 	)
 	return i, err
 }
 
 const getPartnerByEmail = `-- name: GetPartnerByEmail :one
-SELECT id, email, name, work_description, status, created_at, updated_at FROM partners WHERE lower(email) = lower($1)
+SELECT id, email, name, work_description, status, created_at, updated_at, legal_name, phone, address, logo_url, login_alerts FROM partners WHERE lower(email) = lower($1)
 `
 
 func (q *Queries) GetPartnerByEmail(ctx context.Context, email string) (Partner, error) {
@@ -171,6 +245,30 @@ func (q *Queries) GetPartnerByEmail(ctx context.Context, email string) (Partner,
 		&i.WorkDescription,
 		&i.Status,
 		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LegalName,
+		&i.Phone,
+		&i.Address,
+		&i.LogoUrl,
+		&i.LoginAlerts,
+	)
+	return i, err
+}
+
+const getPartnerCredentials = `-- name: GetPartnerCredentials :one
+
+SELECT partner_id, totp_secret, enabled_at, backup_codes, updated_at FROM partner_credentials WHERE partner_id = $1
+`
+
+// --- 2FA (TOTP), mirroring identity's two-phase enrol ---
+func (q *Queries) GetPartnerCredentials(ctx context.Context, partnerID uuid.UUID) (PartnerCredential, error) {
+	row := q.db.QueryRow(ctx, getPartnerCredentials, partnerID)
+	var i PartnerCredential
+	err := row.Scan(
+		&i.PartnerID,
+		&i.TotpSecret,
+		&i.EnabledAt,
+		&i.BackupCodes,
 		&i.UpdatedAt,
 	)
 	return i, err
@@ -188,20 +286,34 @@ func (q *Queries) GetReferralCode(ctx context.Context, code string) (PartnerRefe
 }
 
 const listPartnerRestaurants = `-- name: ListPartnerRestaurants :many
-SELECT b.id, b.name, b.created_at
+SELECT
+    b.id,
+    b.name,
+    b.created_at,
+    COALESCE(SUM(pa.amount_minor), 0)::bigint AS earned_minor,
+    COALESCE(s.status, '')::text AS subscription_status
 FROM businesses b
+LEFT JOIN partner_accruals pa
+    ON pa.business_id = b.id AND pa.partner_id = $1
+LEFT JOIN subscriptions s
+    ON s.business_id = b.id
 WHERE b.referred_by_partner_id = $1
+GROUP BY b.id, b.name, b.created_at, s.status
 ORDER BY b.created_at DESC
 `
 
 type ListPartnerRestaurantsRow struct {
-	ID        uuid.UUID
-	Name      string
-	CreatedAt time.Time
+	ID                 uuid.UUID
+	Name               string
+	CreatedAt          time.Time
+	EarnedMinor        int64
+	SubscriptionStatus string
 }
 
-// The "Your restaurants" table on the dashboard: businesses this partner brought.
-func (q *Queries) ListPartnerRestaurants(ctx context.Context, partnerID pgtype.UUID) ([]ListPartnerRestaurantsRow, error) {
+// The "Your restaurants" table on the dashboard: businesses this partner brought, with the partner's
+// earnings from each (sum of accruals) and the business's subscription status (NULL = no subscription
+// yet = "setting up"). Casts keep sqlc's types concrete (COALESCE/SUM otherwise come back interface{}).
+func (q *Queries) ListPartnerRestaurants(ctx context.Context, partnerID uuid.UUID) ([]ListPartnerRestaurantsRow, error) {
 	rows, err := q.db.Query(ctx, listPartnerRestaurants, partnerID)
 	if err != nil {
 		return nil, err
@@ -210,7 +322,13 @@ func (q *Queries) ListPartnerRestaurants(ctx context.Context, partnerID pgtype.U
 	items := []ListPartnerRestaurantsRow{}
 	for rows.Next() {
 		var i ListPartnerRestaurantsRow
-		if err := rows.Scan(&i.ID, &i.Name, &i.CreatedAt); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.CreatedAt,
+			&i.EarnedMinor,
+			&i.SubscriptionStatus,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -221,27 +339,216 @@ func (q *Queries) ListPartnerRestaurants(ctx context.Context, partnerID pgtype.U
 	return items, nil
 }
 
+const listPartnerSessions = `-- name: ListPartnerSessions :many
+SELECT id, partner_id, token_hash, device_label, ip, location, created_at, last_used_at, revoked_at FROM partner_sessions
+WHERE partner_id = $1 AND revoked_at IS NULL
+ORDER BY last_used_at DESC
+`
+
+func (q *Queries) ListPartnerSessions(ctx context.Context, partnerID uuid.UUID) ([]PartnerSession, error) {
+	rows, err := q.db.Query(ctx, listPartnerSessions, partnerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PartnerSession{}
+	for rows.Next() {
+		var i PartnerSession
+		if err := rows.Scan(
+			&i.ID,
+			&i.PartnerID,
+			&i.TokenHash,
+			&i.DeviceLabel,
+			&i.Ip,
+			&i.Location,
+			&i.CreatedAt,
+			&i.LastUsedAt,
+			&i.RevokedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const monthlyPartnerEarnings = `-- name: MonthlyPartnerEarnings :many
+SELECT
+    date_trunc('month', created_at)::timestamptz AS month,
+    COALESCE(SUM(amount_minor), 0)::bigint AS amount_minor
+FROM partner_accruals
+WHERE partner_id = $1
+  AND created_at >= $2
+GROUP BY 1
+ORDER BY 1 ASC
+`
+
+type MonthlyPartnerEarningsParams struct {
+	PartnerID uuid.UUID
+	Since     time.Time
+}
+
+type MonthlyPartnerEarningsRow struct {
+	Month       time.Time
+	AmountMinor int64
+}
+
+// The earnings chart: this partner's accruals grouped by calendar month, oldest first, for the last
+// `months` months. date_trunc gives the month bucket; the cast keeps the type concrete.
+func (q *Queries) MonthlyPartnerEarnings(ctx context.Context, arg MonthlyPartnerEarningsParams) ([]MonthlyPartnerEarningsRow, error) {
+	rows, err := q.db.Query(ctx, monthlyPartnerEarnings, arg.PartnerID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MonthlyPartnerEarningsRow{}
+	for rows.Next() {
+		var i MonthlyPartnerEarningsRow
+		if err := rows.Scan(&i.Month, &i.AmountMinor); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const partnerSessionActive = `-- name: PartnerSessionActive :one
+SELECT EXISTS(
+    SELECT 1 FROM partner_sessions WHERE token_hash = $1 AND revoked_at IS NULL
+)::bool
+`
+
+func (q *Queries) PartnerSessionActive(ctx context.Context, tokenHash string) (bool, error) {
+	row := q.db.QueryRow(ctx, partnerSessionActive, tokenHash)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const recordAccrual = `-- name: RecordAccrual :exec
-INSERT INTO partner_accruals (order_id, partner_id, amount_minor, currency)
-VALUES ($1, $2, $3, $4)
+INSERT INTO partner_accruals (order_id, partner_id, business_id, amount_minor, currency)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (order_id) DO NOTHING
 `
 
 type RecordAccrualParams struct {
 	OrderID     uuid.UUID
 	PartnerID   uuid.UUID
+	BusinessID  pgtype.UUID
 	AmountMinor int64
 	Currency    string
 }
 
-// Idempotent: one row per order. ON CONFLICT DO NOTHING means a replay never double-credits.
+// Idempotent: one row per order. ON CONFLICT DO NOTHING means a replay never double-credits. Carries
+// the business so per-restaurant earnings can be summed on the dashboard.
 func (q *Queries) RecordAccrual(ctx context.Context, arg RecordAccrualParams) error {
 	_, err := q.db.Exec(ctx, recordAccrual,
 		arg.OrderID,
 		arg.PartnerID,
+		arg.BusinessID,
 		arg.AmountMinor,
 		arg.Currency,
 	)
+	return err
+}
+
+const revokeOtherPartnerSessions = `-- name: RevokeOtherPartnerSessions :exec
+UPDATE partner_sessions SET revoked_at = now()
+WHERE partner_id = $1 AND token_hash <> $2 AND revoked_at IS NULL
+`
+
+type RevokeOtherPartnerSessionsParams struct {
+	PartnerID     uuid.UUID
+	KeepTokenHash string
+}
+
+func (q *Queries) RevokeOtherPartnerSessions(ctx context.Context, arg RevokeOtherPartnerSessionsParams) error {
+	_, err := q.db.Exec(ctx, revokeOtherPartnerSessions, arg.PartnerID, arg.KeepTokenHash)
+	return err
+}
+
+const revokePartnerSession = `-- name: RevokePartnerSession :exec
+UPDATE partner_sessions SET revoked_at = now()
+WHERE id = $1 AND partner_id = $2 AND revoked_at IS NULL
+`
+
+type RevokePartnerSessionParams struct {
+	ID        uuid.UUID
+	PartnerID uuid.UUID
+}
+
+func (q *Queries) RevokePartnerSession(ctx context.Context, arg RevokePartnerSessionParams) error {
+	_, err := q.db.Exec(ctx, revokePartnerSession, arg.ID, arg.PartnerID)
+	return err
+}
+
+const seenPartnerDevice = `-- name: SeenPartnerDevice :one
+SELECT EXISTS(
+    SELECT 1 FROM partner_sessions WHERE partner_id = $1 AND device_label = $2
+)::bool
+`
+
+type SeenPartnerDeviceParams struct {
+	PartnerID   uuid.UUID
+	DeviceLabel string
+}
+
+// Login-alert dedup: has this partner used this exact device label before (any session, revoked or not)?
+func (q *Queries) SeenPartnerDevice(ctx context.Context, arg SeenPartnerDeviceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, seenPartnerDevice, arg.PartnerID, arg.DeviceLabel)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const setPartnerLoginAlerts = `-- name: SetPartnerLoginAlerts :exec
+UPDATE partners SET login_alerts = $1, updated_at = now() WHERE id = $2
+`
+
+type SetPartnerLoginAlertsParams struct {
+	LoginAlerts bool
+	ID          uuid.UUID
+}
+
+func (q *Queries) SetPartnerLoginAlerts(ctx context.Context, arg SetPartnerLoginAlertsParams) error {
+	_, err := q.db.Exec(ctx, setPartnerLoginAlerts, arg.LoginAlerts, arg.ID)
+	return err
+}
+
+const setPartnerLogo = `-- name: SetPartnerLogo :exec
+UPDATE partners SET logo_url = $1, updated_at = now() WHERE id = $2
+`
+
+type SetPartnerLogoParams struct {
+	LogoUrl string
+	ID      uuid.UUID
+}
+
+func (q *Queries) SetPartnerLogo(ctx context.Context, arg SetPartnerLogoParams) error {
+	_, err := q.db.Exec(ctx, setPartnerLogo, arg.LogoUrl, arg.ID)
+	return err
+}
+
+const stagePartnerTotpSecret = `-- name: StagePartnerTotpSecret :exec
+INSERT INTO partner_credentials (partner_id, totp_secret, enabled_at, backup_codes)
+VALUES ($1, $2, NULL, '{}')
+ON CONFLICT (partner_id) DO UPDATE
+    SET totp_secret = EXCLUDED.totp_secret, enabled_at = NULL, backup_codes = '{}', updated_at = now()
+`
+
+type StagePartnerTotpSecretParams struct {
+	PartnerID  uuid.UUID
+	TotpSecret *string
+}
+
+func (q *Queries) StagePartnerTotpSecret(ctx context.Context, arg StagePartnerTotpSecretParams) error {
+	_, err := q.db.Exec(ctx, stagePartnerTotpSecret, arg.PartnerID, arg.TotpSecret)
 	return err
 }
 
@@ -275,6 +582,36 @@ func (q *Queries) SumPartnerAccrualsSince(ctx context.Context, arg SumPartnerAcc
 	return column_1, err
 }
 
+const sumPartnerPaidOut = `-- name: SumPartnerPaidOut :one
+SELECT
+    COALESCE(SUM(amount_minor), 0)::bigint AS total_minor,
+    COUNT(*)::bigint AS payout_count
+FROM partner_payouts
+WHERE partner_id = $1 AND status = 'completed'
+`
+
+type SumPartnerPaidOutRow struct {
+	TotalMinor  int64
+	PayoutCount int64
+}
+
+// The "Paid out so far" tile: total of this partner's completed payouts.
+func (q *Queries) SumPartnerPaidOut(ctx context.Context, partnerID uuid.UUID) (SumPartnerPaidOutRow, error) {
+	row := q.db.QueryRow(ctx, sumPartnerPaidOut, partnerID)
+	var i SumPartnerPaidOutRow
+	err := row.Scan(&i.TotalMinor, &i.PayoutCount)
+	return i, err
+}
+
+const touchPartnerSession = `-- name: TouchPartnerSession :exec
+UPDATE partner_sessions SET last_used_at = now() WHERE token_hash = $1 AND revoked_at IS NULL
+`
+
+func (q *Queries) TouchPartnerSession(ctx context.Context, tokenHash string) error {
+	_, err := q.db.Exec(ctx, touchPartnerSession, tokenHash)
+	return err
+}
+
 const updateAccrualConfig = `-- name: UpdateAccrualConfig :one
 UPDATE partner_accrual_config
 SET rate_bps = $1, window_months = $2, updated_at = now()
@@ -301,19 +638,36 @@ func (q *Queries) UpdateAccrualConfig(ctx context.Context, arg UpdateAccrualConf
 
 const updatePartnerProfile = `-- name: UpdatePartnerProfile :one
 UPDATE partners
-SET name = $1, work_description = $2, updated_at = now()
-WHERE id = $3
-RETURNING id, email, name, work_description, status, created_at, updated_at
+SET name = $1,
+    work_description = $2,
+    legal_name = $3,
+    phone = $4,
+    address = $5,
+    updated_at = now()
+WHERE id = $6
+RETURNING id, email, name, work_description, status, created_at, updated_at, legal_name, phone, address, logo_url, login_alerts
 `
 
 type UpdatePartnerProfileParams struct {
 	Name            string
 	WorkDescription string
+	LegalName       string
+	Phone           string
+	Address         string
 	ID              uuid.UUID
 }
 
+// Settings → Profile: name/work plus the extended contact fields. Logo + login-alerts are set by
+// their own focused queries (an upload / a toggle) so a profile save never clobbers them.
 func (q *Queries) UpdatePartnerProfile(ctx context.Context, arg UpdatePartnerProfileParams) (Partner, error) {
-	row := q.db.QueryRow(ctx, updatePartnerProfile, arg.Name, arg.WorkDescription, arg.ID)
+	row := q.db.QueryRow(ctx, updatePartnerProfile,
+		arg.Name,
+		arg.WorkDescription,
+		arg.LegalName,
+		arg.Phone,
+		arg.Address,
+		arg.ID,
+	)
 	var i Partner
 	err := row.Scan(
 		&i.ID,
@@ -323,6 +677,11 @@ func (q *Queries) UpdatePartnerProfile(ctx context.Context, arg UpdatePartnerPro
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LegalName,
+		&i.Phone,
+		&i.Address,
+		&i.LogoUrl,
+		&i.LoginAlerts,
 	)
 	return i, err
 }

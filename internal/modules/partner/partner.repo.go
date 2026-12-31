@@ -46,8 +46,75 @@ func (r *pgRepo) GetPartnerByEmail(ctx context.Context, email string) (db.Partne
 	return p, err == nil, err
 }
 
-func (r *pgRepo) UpdateProfile(ctx context.Context, id uuid.UUID, name, work string) (db.Partner, error) {
-	return r.q.UpdatePartnerProfile(ctx, db.UpdatePartnerProfileParams{ID: id, Name: name, WorkDescription: work})
+func (r *pgRepo) UpdateProfile(ctx context.Context, id uuid.UUID, p ProfileFields) (db.Partner, error) {
+	return r.q.UpdatePartnerProfile(ctx, db.UpdatePartnerProfileParams{
+		ID: id, Name: p.Name, WorkDescription: p.Work, LegalName: p.LegalName, Phone: p.Phone, Address: p.Address,
+	})
+}
+
+func (r *pgRepo) SetLogo(ctx context.Context, id uuid.UUID, url string) error {
+	return r.q.SetPartnerLogo(ctx, db.SetPartnerLogoParams{ID: id, LogoUrl: url})
+}
+
+func (r *pgRepo) SetLoginAlerts(ctx context.Context, id uuid.UUID, enabled bool) error {
+	return r.q.SetPartnerLoginAlerts(ctx, db.SetPartnerLoginAlertsParams{ID: id, LoginAlerts: enabled})
+}
+
+// --- 2FA (TOTP) ---
+
+func (r *pgRepo) GetCredentials(ctx context.Context, partnerID uuid.UUID) (db.PartnerCredential, bool, error) {
+	cred, err := r.q.GetPartnerCredentials(ctx, partnerID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.PartnerCredential{}, false, nil
+	}
+	if err != nil {
+		return db.PartnerCredential{}, false, err
+	}
+	return cred, true, nil
+}
+
+func (r *pgRepo) StageTotpSecret(ctx context.Context, partnerID uuid.UUID, secret string) error {
+	return r.q.StagePartnerTotpSecret(ctx, db.StagePartnerTotpSecretParams{PartnerID: partnerID, TotpSecret: &secret})
+}
+
+func (r *pgRepo) EnableTotp(ctx context.Context, partnerID uuid.UUID, backupCodes []string) error {
+	return r.q.EnablePartnerTotp(ctx, db.EnablePartnerTotpParams{PartnerID: partnerID, BackupCodes: backupCodes})
+}
+
+func (r *pgRepo) DisableTotp(ctx context.Context, partnerID uuid.UUID) error {
+	return r.q.DisablePartnerTotp(ctx, partnerID)
+}
+
+// --- signed-in devices (sessions) ---
+
+func (r *pgRepo) CreateSession(ctx context.Context, partnerID uuid.UUID, tokenHash, deviceLabel string, ip, location *string) (db.PartnerSession, error) {
+	return r.q.CreatePartnerSession(ctx, db.CreatePartnerSessionParams{
+		PartnerID: partnerID, TokenHash: tokenHash, DeviceLabel: deviceLabel, Ip: ip, Location: location,
+	})
+}
+
+func (r *pgRepo) ListSessions(ctx context.Context, partnerID uuid.UUID) ([]db.PartnerSession, error) {
+	return r.q.ListPartnerSessions(ctx, partnerID)
+}
+
+func (r *pgRepo) SessionActive(ctx context.Context, tokenHash string) (bool, error) {
+	return r.q.PartnerSessionActive(ctx, tokenHash)
+}
+
+func (r *pgRepo) TouchSession(ctx context.Context, tokenHash string) error {
+	return r.q.TouchPartnerSession(ctx, tokenHash)
+}
+
+func (r *pgRepo) RevokeSession(ctx context.Context, partnerID, sessionID uuid.UUID) error {
+	return r.q.RevokePartnerSession(ctx, db.RevokePartnerSessionParams{ID: sessionID, PartnerID: partnerID})
+}
+
+func (r *pgRepo) RevokeOtherSessions(ctx context.Context, partnerID uuid.UUID, keepTokenHash string) error {
+	return r.q.RevokeOtherPartnerSessions(ctx, db.RevokeOtherPartnerSessionsParams{PartnerID: partnerID, KeepTokenHash: keepTokenHash})
+}
+
+func (r *pgRepo) SeenDevice(ctx context.Context, partnerID uuid.UUID, deviceLabel string) (bool, error) {
+	return r.q.SeenPartnerDevice(ctx, db.SeenPartnerDeviceParams{PartnerID: partnerID, DeviceLabel: deviceLabel})
 }
 
 func (r *pgRepo) Close(ctx context.Context, id uuid.UUID) error {
@@ -88,11 +155,23 @@ func (r *pgRepo) attribute(ctx context.Context, businessID, partnerID uuid.UUID)
 }
 
 func (r *pgRepo) ListRestaurants(ctx context.Context, partnerID uuid.UUID) ([]db.ListPartnerRestaurantsRow, error) {
-	return r.q.ListPartnerRestaurants(ctx, pgUUID(partnerID))
+	return r.q.ListPartnerRestaurants(ctx, partnerID)
 }
 
 func (r *pgRepo) CountRestaurants(ctx context.Context, partnerID uuid.UUID) (int64, error) {
 	return r.q.CountPartnerRestaurants(ctx, pgUUID(partnerID))
+}
+
+func (r *pgRepo) SumPaidOut(ctx context.Context, partnerID uuid.UUID) (int64, int64, error) {
+	row, err := r.q.SumPartnerPaidOut(ctx, partnerID)
+	if err != nil {
+		return 0, 0, err
+	}
+	return row.TotalMinor, row.PayoutCount, nil
+}
+
+func (r *pgRepo) MonthlyEarnings(ctx context.Context, partnerID uuid.UUID, since time.Time) ([]db.MonthlyPartnerEarningsRow, error) {
+	return r.q.MonthlyPartnerEarnings(ctx, db.MonthlyPartnerEarningsParams{PartnerID: partnerID, Since: since})
 }
 
 func (r *pgRepo) AccrualConfig(ctx context.Context) (int, int, error) {
@@ -126,8 +205,9 @@ func (r *pgRepo) AccrualExists(ctx context.Context, orderID uuid.UUID) (bool, er
 	return r.q.AccrualExists(ctx, orderID)
 }
 
-func (r *pgRepo) RecordAccrual(ctx context.Context, orderID, partnerID uuid.UUID, amountMinor int64, currency string) error {
+func (r *pgRepo) RecordAccrual(ctx context.Context, orderID, partnerID, businessID uuid.UUID, amountMinor int64, currency string) error {
 	return r.q.RecordAccrual(ctx, db.RecordAccrualParams{
-		OrderID: orderID, PartnerID: partnerID, AmountMinor: amountMinor, Currency: currency,
+		OrderID: orderID, PartnerID: partnerID, BusinessID: pgUUID(businessID),
+		AmountMinor: amountMinor, Currency: currency,
 	})
 }

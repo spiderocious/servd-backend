@@ -369,6 +369,11 @@ type Partner struct {
 	Status          string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+	LegalName       string
+	Phone           string
+	Address         string
+	LogoUrl         string
+	LoginAlerts     bool
 }
 
 type PartnerAccrual struct {
@@ -377,6 +382,7 @@ type PartnerAccrual struct {
 	AmountMinor int64
 	Currency    string
 	CreatedAt   time.Time
+	BusinessID  pgtype.UUID
 }
 
 type PartnerAccrualConfig struct {
@@ -386,10 +392,76 @@ type PartnerAccrualConfig struct {
 	UpdatedAt    time.Time
 }
 
+type PartnerAutopayout struct {
+	PartnerID      uuid.UUID
+	Enabled        bool
+	Frequency      string
+	MinAmountMinor int64
+	LastPeriod     string
+	UpdatedAt      time.Time
+	AlertsEnabled  bool
+}
+
+type PartnerCredential struct {
+	PartnerID   uuid.UUID
+	TotpSecret  *string
+	EnabledAt   *time.Time
+	BackupCodes []string
+	UpdatedAt   time.Time
+}
+
+type PartnerPayout struct {
+	ID              uuid.UUID
+	PartnerID       uuid.UUID
+	PayoutAccountID pgtype.UUID
+	AmountMinor     int64
+	Currency        string
+	Status          string
+	ProviderRef     *string
+	IdempotencyKey  string
+	CreatedAt       time.Time
+	CompletedAt     *time.Time
+}
+
+type PartnerPayoutAccount struct {
+	ID            uuid.UUID
+	PartnerID     uuid.UUID
+	BankCode      string
+	AccountNumber string
+	AccountName   string
+	Verified      bool
+	IsDefault     bool
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type PartnerPayoutCooldown struct {
+	PartnerID        uuid.UUID
+	DefaultChangedAt time.Time
+}
+
+type PartnerPayoutPin struct {
+	PartnerID uuid.UUID
+	PinHash   string
+	ChangedAt time.Time
+}
+
 type PartnerReferralCode struct {
 	Code      string
 	PartnerID uuid.UUID
 	CreatedAt time.Time
+}
+
+type PartnerSession struct {
+	ID          uuid.UUID
+	PartnerID   uuid.UUID
+	TokenHash   string
+	DeviceLabel string
+	Ip          *string
+	Location    *string
+	CreatedAt   time.Time
+	LastUsedAt  time.Time
+	RevokedAt   *time.Time
 }
 
 type Payment struct {

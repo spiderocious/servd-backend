@@ -25,7 +25,8 @@ type service struct {
 	otp      Challenge
 	sender   Sender
 	balances Balances
-	linkBase string // <linkBase>/r/<code> is the partner's referral link
+	alerter  Alerter // nil = new-device login alerts are not sent (devices + toggle still work)
+	linkBase string  // <linkBase>/r/<code> is the partner's referral link
 	cur      money.Currency
 	now      func() time.Time
 	accrual  *accrualDeps // nil until WithAccrual wires it; Accrue is a no-op without it
@@ -100,7 +101,7 @@ func (s *service) RequestOTP(ctx context.Context, req OTPStartReq) httpx.Service
 	return httpx.Ok(struct{}{}, CodeOTPSent)
 }
 
-func (s *service) VerifyOTP(ctx context.Context, req OTPVerifyReq) httpx.ServiceResult[SessionView] {
+func (s *service) VerifyOTP(ctx context.Context, req OTPVerifyReq, dev DeviceInfo) httpx.ServiceResult[SessionView] {
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	p, found, err := s.repo.GetPartnerByEmail(ctx, email)
 	if err != nil {
@@ -124,6 +125,15 @@ func (s *service) VerifyOTP(ctx context.Context, req OTPVerifyReq) httpx.Service
 	tok, expUnix, err := s.tokens.MintPartner(p.ID)
 	if err != nil {
 		return persist[SessionView]("mint", err)
+	}
+	// Record the signed-in device (best-effort: a session write failure must not fail the login).
+	label := dev.DeviceLabel
+	if label == "" {
+		label = "Unknown device"
+	}
+	if rerr := s.RecordSession(ctx, p.ID, tok, label, dev.IP, dev.Location); rerr != nil {
+		// Non-fatal: the token is valid; the device list just won't include this login.
+		_ = rerr
 	}
 	return httpx.Ok(SessionView{
 		Token:     tok,
@@ -167,27 +177,55 @@ func (s *service) Dashboard(ctx context.Context, partnerID uuid.UUID) httpx.Serv
 	if err != nil {
 		return persist[DashboardView]("count restaurants", err)
 	}
+	rateBps, _, err := s.repo.AccrualConfig(ctx)
+	if err != nil {
+		return persist[DashboardView]("accrual config", err)
+	}
 	rows, err := s.repo.ListRestaurants(ctx, partnerID)
 	if err != nil {
 		return persist[DashboardView]("list restaurants", err)
 	}
 	restaurants := make([]RestaurantRow, 0, len(rows))
 	for _, r := range rows {
-		restaurants = append(restaurants, restaurantToRow(r))
+		restaurants = append(restaurants, restaurantToRow(r, s.cur, rateBps))
+	}
+	paidOutMinor, paidOutCount, err := s.repo.SumPaidOut(ctx, partnerID)
+	if err != nil {
+		return persist[DashboardView]("sum paid out", err)
+	}
+	// Chart: the trailing 12 months of earnings. date_trunc buckets are at month starts.
+	chartSince := startOfMonth(s.now()).AddDate(0, -11, 0)
+	monthRows, err := s.repo.MonthlyEarnings(ctx, partnerID, chartSince)
+	if err != nil {
+		return persist[DashboardView]("monthly earnings", err)
+	}
+	monthly := make([]MonthPoint, 0, len(monthRows))
+	for _, m := range monthRows {
+		monthly = append(monthly, MonthPoint{Month: m.Month, Amount: money.New(m.AmountMinor, s.cur)})
 	}
 	return httpx.Ok(DashboardView{
 		Available:       available,
 		EarnedThisMonth: money.New(monthMinor, s.cur),
 		Lifetime:        money.New(lifetimeMinor, s.cur),
+		PaidOut:         money.New(paidOutMinor, s.cur),
+		PaidOutCount:    paidOutCount,
 		ReferralCode:    code,
 		ReferralLink:    s.referralLink(code),
+		RateBps:         rateBps,
 		RestaurantCount: count,
 		Restaurants:     restaurants,
+		MonthlyEarnings: monthly,
 	}, CodeDashboard)
 }
 
 func (s *service) UpdateProfile(ctx context.Context, partnerID uuid.UUID, req ProfileReq) httpx.ServiceResult[PartnerView] {
-	p, err := s.repo.UpdateProfile(ctx, partnerID, strings.TrimSpace(req.Name), strings.TrimSpace(req.WorkDescription))
+	p, err := s.repo.UpdateProfile(ctx, partnerID, ProfileFields{
+		Name:      strings.TrimSpace(req.Name),
+		Work:      strings.TrimSpace(req.WorkDescription),
+		LegalName: strings.TrimSpace(req.LegalName),
+		Phone:     strings.TrimSpace(req.Phone),
+		Address:   strings.TrimSpace(req.Address),
+	})
 	if err != nil {
 		return persist[PartnerView]("update profile", err)
 	}

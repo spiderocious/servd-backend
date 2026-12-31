@@ -17,7 +17,9 @@ type Deps struct {
 	Log    *slog.Logger
 	Issuer *auth.Issuer // verifies aud:partner tokens (the module owns its own authenticator)
 
-	Service controllerService
+	Service       controllerService
+	PayoutService payoutControllerService
+	Sessions      SessionChecker // checks a bearer's session is not revoked (signed-in-devices sign-out)
 
 	// middleware supplied from outside (admin side reuses the admin module's gates)
 	AuthAdmin    gin.HandlerFunc // authenticate an aud:admin token (for the config routes)
@@ -30,6 +32,7 @@ type Module struct {
 	ru           *httpx.ResponseUtil
 	issuer       *auth.Issuer
 	Service      controllerService
+	sessions     SessionChecker
 	authAdmin    gin.HandlerFunc
 	requireAdmin gin.HandlerFunc
 	loginLimiter gin.HandlerFunc
@@ -40,17 +43,22 @@ func New(d Deps) *Module {
 		ru:           d.RU,
 		issuer:       d.Issuer,
 		Service:      d.Service,
+		sessions:     d.Sessions,
 		authAdmin:    d.AuthAdmin,
 		requireAdmin: d.RequireAdmin,
 		loginLimiter: d.LoginLimiter,
 	}
-	m.controller = newController(d.Service, d.RU, currentPartnerID)
+	m.controller = newController(d.Service, d.PayoutService, d.RU, currentPartnerID)
 	return m
 }
 
 func (m *Module) Init(ctx context.Context) error {
 	registerMessages()
-	return messages.MustHave(requiredMessageKeys()...)
+	registerPayoutMessages()
+	registerSecurityMessages()
+	keys := append(requiredMessageKeys(), requiredPayoutMessageKeys()...)
+	keys = append(keys, requiredSecurityMessageKeys()...)
+	return messages.MustHave(keys...)
 }
 
 // Register mounts the partner routes (sprint 019 F2).
@@ -73,7 +81,31 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		me.GET("/me", m.controller.getMe)
 		me.GET("/dashboard", m.controller.dashboard)
 		me.PATCH("/profile", m.controller.updateProfile)
+		me.PUT("/logo", m.controller.setLogo)
 		me.POST("/close", m.controller.closeAccount)
+
+		// Settings → Security: 2FA (TOTP), login alerts, signed-in devices.
+		me.GET("/security", m.controller.securityStatus)
+		me.POST("/security/2fa/enrol", m.controller.enrolTotp)
+		me.POST("/security/2fa/verify", m.controller.verifyTotp)
+		me.POST("/security/2fa/disable", m.controller.disableTotp)
+		me.PUT("/security/login-alerts", m.controller.setLoginAlerts)
+		me.GET("/security/devices", m.controller.listDevices)
+		me.DELETE("/security/devices/:id", m.controller.signOutDevice)
+		me.POST("/security/devices/sign-out-others", m.controller.signOutOtherDevices)
+
+		// payouts (same rails as business: accounts, PIN, request → transfer).
+		me.GET("/payout-balance", m.controller.payoutBalance)
+		me.GET("/payouts", m.controller.listPayouts)
+		me.POST("/payouts", m.controller.requestPayout)
+		me.GET("/payout-accounts", m.controller.listAccounts)
+		me.POST("/payout-accounts", m.controller.addAccount)
+		me.PATCH("/payout-accounts/:id/default", m.controller.setDefaultAccount)
+		me.POST("/resolve-account", m.controller.resolveAccount)
+		me.GET("/payout-pin", m.controller.pinStatus)
+		me.PUT("/payout-pin", m.controller.setPin)
+		me.GET("/auto-payout", m.controller.getAutoPayout)
+		me.PUT("/auto-payout", m.controller.setAutoPayout)
 	}
 
 	// admin: the accrual policy (aud:admin + admin:config).

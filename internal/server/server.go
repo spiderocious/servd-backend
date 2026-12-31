@@ -682,22 +682,31 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// sign-up/login/dashboard, an earnings wallet, and accrual on settled orders. Reuses the shared
 	// OTP store + email sender (same as admin), the wallet reader/engine, and the admin gates for the
 	// accrual-policy config routes.
+	partnerRepo := partnermod.NewRepo(pg.Pool())
 	partnerSvc := partnermod.NewService(
-		partnermod.NewRepo(pg.Pool()),
+		partnerRepo,
 		partnerTokens{issuer: issuer},
 		otpStore,
 		adminSender{reg: registry, log: log},
 		partnerBalances{r: wallet.NewReader(pg.Pool())},
 		cfg.Mail.SiteURL,
-	).WithAccrual(partnerAttribution{pool: pg.Pool()}, partnerWalletPoster{})
+	).WithAccrual(partnerAttribution{pool: pg.Pool()}, partnerWalletPoster{}).
+		WithAlerter(partnerAlerter{reg: registry, log: log})
+	partnerPayoutSvc := partnermod.NewPayoutService(
+		partnermod.NewPayoutRepo(pg.Pool()),
+		registry,
+		partnerBalances{r: wallet.NewReader(pg.Pool())},
+	)
 	partnerMod := partnermod.New(partnermod.Deps{
-		RU:           ru,
-		Log:          log,
-		Issuer:       issuer,
-		Service:      partnerSvc,
-		AuthAdmin:    adminMod.Authenticator(),
-		RequireAdmin: adminMod.RequirePerm(auth.AdminPermConfig),
-		LoginLimiter: adminLoginLimiter.Middleware(),
+		RU:            ru,
+		Log:           log,
+		Issuer:        issuer,
+		Service:       partnerSvc,
+		PayoutService: partnerPayoutSvc,
+		Sessions:      partnerRepo, // the repo satisfies SessionChecker (signed-in-devices sign-out)
+		AuthAdmin:     adminMod.Authenticator(),
+		RequireAdmin:  adminMod.RequirePerm(auth.AdminPermConfig),
+		LoginLimiter:  adminLoginLimiter.Middleware(),
 	})
 	if err := partnerMod.Init(ctx); err != nil {
 		return nil, err
@@ -1397,6 +1406,35 @@ func (partnerWalletPoster) CreditPartnerFromPlatform(ctx context.Context, tx pgx
 		},
 	})
 	return err
+}
+
+// partnerAlerter sends the new-device login alert (Settings → Security "Login alerts") through the
+// globally-selected email provider. Best-effort: a send failure never blocks login.
+type partnerAlerter struct {
+	reg *providers.Registry
+	log *slog.Logger
+}
+
+func (a partnerAlerter) NewDeviceLogin(ctx context.Context, email, name, deviceLabel, location string) error {
+	em, err := a.reg.Email(ctx)
+	if err != nil {
+		return err
+	}
+	where := ""
+	if location != "" {
+		where = " from " + location
+	}
+	greeting := "there"
+	if name != "" {
+		greeting = name
+	}
+	return em.SendEmail(ctx, providers.Email{
+		To:      []string{email},
+		Subject: "New sign-in to your Servd partner account",
+		Text: "Hi " + greeting + ",\n\nYour Servd partner account was just used to sign in on a new device: " +
+			deviceLabel + where + ".\n\nIf this was you, no action is needed. If not, change your login email’s " +
+			"password and turn on two-step verification in Settings → Security.",
+	})
 }
 
 type adminTokens struct{ issuer *auth.Issuer }

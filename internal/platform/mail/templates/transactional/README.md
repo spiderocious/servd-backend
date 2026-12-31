@@ -48,10 +48,11 @@ Every template is a full, self-contained HTML document in the house style alread
 | — | re-skin: booking customer/team | demo booking (already live; restyle onto this shell) |
 | — | re-skin: support ack/reply | support thread (currently plain-text) |
 
-The ✅ templates are built in this folder as the worked examples that establish every shared block; the rest
-follow the identical shell + the blocks they already demonstrate (hero + steps = 02; detail rows = 10/16; line
-items + amount = 17; code block = 01; single CTA = 05). Each remaining file is a copy of the nearest built one
-with its copy + fields swapped to its Figma frame — no new patterns.
+**All 17 are now built as .html files** (verified: every one parses as a valid html/template and renders with
+sample data without error — see `TestTransactionalTemplatesParse`). They share one shell + the block set
+(hero/steps, detail rows, line items, amount, stats, bullets, check rows, code block, CTA). Still **not wired**
+to any send path (per decision) — they are ready-to-wire files. A `.txt` twin per template is the only piece
+left for when they are wired.
 
 ## A `.txt` counterpart
 The live mailer pairs `.html` + `.txt`. When these are wired, add a plain-text twin per template (as the booking

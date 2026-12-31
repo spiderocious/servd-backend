@@ -43,6 +43,12 @@ func (s *service) WithAccrual(attribution AttributionReader, poster WalletPoster
 	return s
 }
 
+// WithAlerter wires the optional new-device login-alert sender. Without it, login alerts are a no-op.
+func (s *service) WithAlerter(a Alerter) *service {
+	s.alerter = a
+	return s
+}
+
 // Accrue credits the referring partner a share of this order's service fee, once, if in-window.
 func (s *service) Accrue(ctx context.Context, tx pgx.Tx, businessID, orderID uuid.UUID, serviceFee money.Money) error {
 	if s.accrual == nil || serviceFee.Amount() <= 0 {
@@ -79,7 +85,7 @@ func (s *service) Accrue(ctx context.Context, tx pgx.Tx, businessID, orderID uui
 		return nil // already accrued for this order
 	}
 	amount := money.New(amountMinor, serviceFee.Currency())
-	if err := s.repo.RecordAccrual(ctx, orderID, partnerID, amount.Amount(), string(amount.Currency())); err != nil {
+	if err := s.repo.RecordAccrual(ctx, orderID, partnerID, businessID, amount.Amount(), string(amount.Currency())); err != nil {
 		return err
 	}
 	return s.accrual.poster.CreditPartnerFromPlatform(ctx, tx, partnerID, amount, orderID)
