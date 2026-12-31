@@ -160,6 +160,14 @@ type InvoiceView struct {
 	CreatedAt   string      `json:"createdAt"`
 }
 
+// InvoicePdfView carries a short-lived presigned link to the rendered invoice PDF (invoice-PDF
+// download endpoint). The client opens downloadUrl; filename is the suggested save-as name.
+type InvoicePdfView struct {
+	DownloadURL string `json:"downloadUrl"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"contentType"`
+}
+
 // --- mappers ---
 
 func iso(t time.Time) string { return t.UTC().Format(time.RFC3339) }

@@ -26,6 +26,9 @@ var (
 	CodeCardSetupInitiated = codes.New("SV-SUB-OK-0010", "subscription.card_setup_initiated", codes.SevOK, http.StatusCreated)
 	// CodeBillingContactSet (#12): the billing contact email was set/cleared; the view echoes it.
 	CodeBillingContactSet = codes.New("SV-SUB-OK-0011", "subscription.billing_contact_set", codes.SevOK, http.StatusOK)
+	// CodeInvoicePdfReady — a presigned link to the invoice PDF was minted; the view carries the
+	// short-lived download URL (note-01 #11 real documents, email 10 "View invoice").
+	CodeInvoicePdfReady = codes.New("SV-SUB-OK-0012", "subscription.invoice_pdf_ready", codes.SevOK, http.StatusOK)
 
 	// validation
 	CodeValidation = codes.New("SV-SUB-ERR-0001", "subscription.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
@@ -55,6 +58,9 @@ var (
 	// provider / persistence
 	CodeProviderDown = codes.New("SV-SUB-ERR-0040", "subscription.provider_error", codes.SevServerFault, http.StatusBadGateway)
 	CodePersist      = codes.New("SV-SUB-ERR-0041", "subscription.persist", codes.SevServerFault, http.StatusInternalServerError)
+	// CodeStorageUnavailable — object storage isn't configured or is unreachable, so the invoice PDF
+	// can't be rendered/stored/served right now. A clean 503, distinct from a persistence fault.
+	CodeStorageUnavailable = codes.New("SV-SUB-ERR-0042", "subscription.storage_unavailable", codes.SevServerFault, http.StatusServiceUnavailable)
 )
 
 func init() {
@@ -70,6 +76,8 @@ func init() {
 		"subscription.card_auth_set":        "Your card has been saved for billing.",
 		"subscription.card_setup_initiated": "Continue to add your card securely.",
 		"subscription.billing_contact_set":  "Billing contact updated.",
+		"subscription.invoice_pdf_ready":    "OK",
+		"subscription.storage_unavailable":  "Invoice downloads are temporarily unavailable. Please try again shortly.",
 		"subscription.validation":           "Some fields need attention.",
 		"subscription.bad_cycle":            "Choose monthly, quarterly, or annual.",
 		"subscription.bad_pause_window":     "A subscription can be paused for up to 3 months.",
@@ -96,6 +104,7 @@ func requiredMessageKeys() []string {
 		"subscription.cancel_scheduled", "subscription.paused", "subscription.resumed",
 		"subscription.invoice_list", "subscription.invoice_detail", "subscription.card_auth_set",
 		"subscription.card_setup_initiated", "subscription.billing_contact_set",
+		"subscription.invoice_pdf_ready", "subscription.storage_unavailable",
 		"subscription.validation", "subscription.bad_cycle", "subscription.bad_pause_window",
 		"subscription.plan_not_found", "subscription.not_found", "subscription.invoice_not_found",
 		"subscription.not_pausable", "subscription.not_resumable", "subscription.already_on_plan",

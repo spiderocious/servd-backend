@@ -1,0 +1,17 @@
+We got your message
+Reference {{.Reference}}
+
+Hello {{.Name}},
+
+Thanks for reaching out. We've received your message and our team will reply here soon.
+
+You wrote:
+{{.Message}}
+
+Your reference is {{.Reference}}. Reply to this email to add anything.
+
+Served with care, the Servd support team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because you contacted Servd support.

@@ -333,7 +333,18 @@ func (s *service) ConfirmAddAccount(ctx context.Context, businessID, userID uuid
 		_ = s.flow.Pending.Delete(ctx, challengeID)
 		return fail[AccountView](CodeAccountDuplicate)
 	}
+	// Capture the previous default BEFORE clearing it, so the 16 "payout account changed" email can show
+	// the owner what it changed from (the security value of this email).
+	prevLabel := ""
 	if pending.MakeDefault {
+		if accts, lerr := s.repo.ListAccounts(ctx, businessID); lerr == nil {
+			for _, a := range accts {
+				if a.IsDefault {
+					prevLabel = a.BankCode + " " + maskAccount(a.AccountNumber)
+					break
+				}
+			}
+		}
 		if err := s.repo.ClearDefaults(ctx, businessID); err != nil {
 			return persist[AccountView]("clear defaults", err)
 		}
@@ -348,6 +359,16 @@ func (s *service) ConfirmAddAccount(ctx context.Context, businessID, userID uuid
 		return persist[AccountView]("create account", err)
 	}
 	_ = s.flow.Pending.Delete(ctx, challengeID)
+	// 16 payout-account-changed security email (best-effort): only when this becomes the default.
+	if pending.MakeDefault && s.accountChanged != nil {
+		s.accountChanged(ctx, businessID, map[string]any{
+			"businessId":      businessID.String(),
+			"previousAccount": prevLabel,
+			"newAccount":      pending.BankCode + " " + maskAccount(pending.Number),
+			"accountName":     pending.AccountName,
+			"changedAt":       s.now().Format("2 Jan, 3:04pm"),
+		})
+	}
 	return httpx.Ok(toAccountView(created), CodeAccountAdded)
 }
 

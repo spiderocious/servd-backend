@@ -46,6 +46,7 @@ import (
 	"servd/backend/internal/platform/exportjob"
 	"servd/backend/internal/platform/geoip"
 	"servd/backend/internal/platform/httpx"
+	"servd/backend/internal/platform/lifecycleemails"
 	"servd/backend/internal/platform/metrics"
 	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/mongo"
@@ -59,6 +60,7 @@ import (
 	"servd/backend/internal/platform/queue"
 	"servd/backend/internal/platform/redis"
 	"servd/backend/internal/platform/sse"
+	"servd/backend/internal/platform/transactional"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -191,13 +193,22 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		// allow-list fails closed (every /auth/authorize is rejected).
 		AuthCodes:                  authCodeStore,
 		AuthRedirectAllowedOrigins: cfg.AuthRedirectAllowedOrigins,
-		// GeoIP left nil ⇒ no-op resolver (session locations stay null until a geo provider is wired).
-		// A real provider is an opt-in enrichment; sign-in never depends on it.
-		GeoIP: geoip.NewNoop(log),
+		// GeoIP is a first-class, admin-switchable provider (config_entries provider.geoip): noop
+		// (default), mock (scripted), or ipapi (hosted ip-api.com — opt-in, sends the IP to a third
+		// party). The registry reads the live choice per login; geo never blocks or fails a sign-in.
+		GeoIP: geoip.FromRegistry(func(ctx context.Context) geoip.Resolver { return registry.GeoIP(ctx) }),
 	})
 	if err := identityMod.Init(ctx); err != nil {
 		return nil, err
 	}
+	// New-sign-in security email (06): emit a best-effort outbox event on owner login, outside the
+	// login tx (the session is already committed; the email is enrichment). The worker's billing-emails
+	// dispatcher turns it into the designed email, deduped per device.
+	identityMod.SetSignInEvent(func(ectx context.Context, businessID uuid.UUID, kind string, payload any) {
+		if err := outbox.Enqueue(ectx, pg.Pool(), kind, &businessID, nil, payload); err != nil {
+			log.Warn("new sign-in event enqueue failed", "err", err.Error())
+		}
+	})
 	identityMod.Register(v1, authLimiter.Middleware())
 
 	// Business module: owner-facing profile / branches / areas / devices / settings. It reuses the
@@ -453,6 +464,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Principal:    menuPrincipal,
 		Auth:         identityMod.Authenticator(),
 		RequireOwner: identityMod.RequireOwner(),
+		Storage:      registry, // invoice-PDF download: render→store→presign via the active object store
 	})
 	if err := subscriptionMod.Init(ctx); err != nil {
 		return nil, err
@@ -495,6 +507,12 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 			}
 			return ""
 		},
+	})
+	// 16 payout-account-changed security email: best-effort outbox event when the default account changes.
+	payoutMod.SetAccountChangedEvent(func(ectx context.Context, businessID uuid.UUID, payload any) {
+		if err := outbox.Enqueue(ectx, pg.Pool(), "payout.account_changed", &businessID, nil, payload); err != nil {
+			log.Warn("payout account-changed event enqueue failed", "err", err.Error())
+		}
 	})
 	if err := payoutMod.Init(ctx); err != nil {
 		return nil, err
@@ -727,6 +745,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Email:          registry,
 		TeamRecipients: teamInbox,
 		AppURL:         getenvDefault("OWNER_BASE_URL", "https://owner.getservd.io"),
+		AssetBase:      cfg.Mail.AssetBase,
+		SiteURL:        cfg.Mail.SiteURL,
 		Auth:           identityMod.Authenticator(),
 		OptionalAuth:   identityMod.OptionalAuthenticator(),
 		UserPrincipal: func(c *gin.Context) (uuid.UUID, uuid.UUID, bool) {
@@ -814,11 +834,57 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 // mailer (reads the live code from Redis, sends via the active provider); everything else goes to
 // the SSE fan-out as before.
 func BuildWorkerOutboxDispatcher(pool *pgxpool.Pool, rdb *goredis.Client, reg *providers.Registry, sse outbox.Dispatcher, cfg config.Config, log *slog.Logger) outbox.Dispatcher {
+	// email.send events render + send a designed transactional email (sprint 019 F4), idempotent via
+	// transactional_email_log. The dispatcher handles its own kind and forwards everything else to the
+	// payout-alert → SSE chain. Wrapping keeps a mail failure from ever re-firing the SSE event.
+	txCfg := TxConfig(cfg.Mail)
+	// Default chain (non-email.send, non-OTP): billing emails → payout alerts → SSE. lifecycleemails
+	// enqueues email.send events (idempotent via the sent-log), which the routing dispatcher handles.
+	defaultChain := lifecycleemails.New(pool, payoutalerts.New(pool, reg, sse, log), txCfg, log)
+	emailChain := transactional.NewRoutingDispatcher(
+		transactional.NewDispatcher(pool, txEmailSenders{reg}, txCfg, log),
+		defaultChain,
+	)
 	return otpdelivery.Mux{
-		OTP: otpdelivery.NewDispatcher(auth.NewOTPStore(rdb), reg, log),
-		// Everything else rides SSE; payout lifecycle events also email the owners (C-08 alerts).
-		Default: payoutalerts.New(pool, reg, sse, log),
+		OTP:     otpdelivery.NewDispatcher(auth.NewOTPStore(rdb), reg, cfg.Mail.AssetBase, cfg.Mail.SiteURL, cfg.Mail.AccountsURL, log),
+		Default: emailChain,
 	}
+}
+
+// TxConfig maps the mail config (asset host, marketing site + per-app base URLs) into the
+// transactional email Config every dispatcher uses to build correct, app-targeted links
+// (hosting/domains.md). Kept in one place so the api and worker build identical link targets.
+func TxConfig(mc config.MailConfig) transactional.Config {
+	return transactional.Config{
+		AssetBase:   mc.AssetBase,
+		SiteURL:     mc.SiteURL,
+		OwnerURL:    mc.OwnerURL,
+		AccountsURL: mc.AccountsURL,
+		AdminURL:    mc.AdminURL,
+		WaiterURL:   mc.WaiterURL,
+		KitchenURL:  mc.KitchenURL,
+		PartnerURL:  mc.PartnerURL,
+		GuestURL:    mc.GuestURL,
+	}
+}
+
+// txEmailSenders adapts the provider registry to transactional.SenderResolver/Sender so the
+// transactional package never imports providers (which would cycle via the OTP body).
+type txEmailSenders struct{ reg *providers.Registry }
+
+func (t txEmailSenders) ResolveEmailSender(ctx context.Context) (transactional.Sender, error) {
+	em, err := t.reg.Email(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return txEmailSender{em}, nil
+}
+
+type txEmailSender struct{ em providers.Emailer }
+
+func (s txEmailSender) Name() string { return s.em.Name() }
+func (s txEmailSender) Send(ctx context.Context, m transactional.Mail) error {
+	return s.em.SendEmail(ctx, providers.Email{To: m.To, Subject: m.Subject, HTML: m.HTML, Text: m.Text})
 }
 
 // BuildWorkerProviders assembles the SAME global provider registry the api process uses, for the
@@ -886,6 +952,14 @@ func buildProviders(cfgStore *configstore.Store, cfg config.Config, log *slog.Lo
 	reg.RegisterPayment("mock", providers.NewMockPayment(log))
 	reg.RegisterAI("mock", providers.NewMockAI(log))
 	reg.RegisterStorage("mock", providers.NewMockStorage(log))
+
+	// GeoIP (sprint 019 F4): sign-in location for the devices list + the new-sign-in email. Default
+	// "noop" (no IP leaves the building). "mock" (scripted) + "ipapi" (hosted ip-api.com) are available
+	// for an admin to switch to live via config_entries provider.geoip. ipapi sends the IP to a third
+	// party, so it is deliberately opt-in, never the default.
+	reg.RegisterGeo("noop", geoip.NewNoop(log))
+	reg.RegisterGeo("mock", geoip.NewMock(""))
+	reg.RegisterGeo("ipapi", geoip.NewIPAPI(""))
 
 	// Real payment providers (RFC §6a: Payshiga-first, Paystack alternate). Each registers ONLY when
 	// its key is present — a deploy without keys keeps "mock" the sole payment impl and the active
@@ -956,7 +1030,7 @@ func buildProviders(cfgStore *configstore.Store, cfg config.Config, log *slog.Lo
 		reg.RegisterEmail("resend", resend)
 		otpEmailer = resend
 	}
-	reg.RegisterOtp("email", providers.NewEmailOtpSender(otpEmailer, log))
+	reg.RegisterOtp("email", providers.NewEmailOtpSender(otpEmailer, cfg.Mail.AssetBase, cfg.Mail.SiteURL, cfg.Mail.AccountsURL, log))
 	return reg
 }
 

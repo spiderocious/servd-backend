@@ -188,3 +188,18 @@ ORDER BY created_at DESC LIMIT sqlc.arg(lim);
 -- name: ListInvoicesForBusiness :many
 SELECT * FROM invoices WHERE business_id = sqlc.arg(business_id)
 ORDER BY created_at DESC LIMIT sqlc.arg(lim);
+
+-- name: SetInvoicePdfRef :one
+-- Cache the object-storage ref of the rendered invoice PDF so a re-download re-presigns the SAME
+-- object rather than re-rendering (invoice-PDF download endpoint, note-01 #11).
+UPDATE invoices SET pdf_ref = sqlc.arg(pdf_ref)
+WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
+RETURNING *;
+
+-- name: GetInvoiceBusinessName :one
+-- The business display name + billing contact for the invoice header (bill-to block).
+SELECT b.name AS business_name, s.billing_email
+FROM invoices i
+JOIN businesses b ON b.id = i.business_id
+JOIN subscriptions s ON s.id = i.subscription_id
+WHERE i.id = sqlc.arg(id) AND i.business_id = sqlc.arg(business_id);

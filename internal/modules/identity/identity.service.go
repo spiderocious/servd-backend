@@ -69,6 +69,10 @@ type service struct {
 	// allowedRedirectOrigins is the set of app origins (scheme://host[:port]) a code may redirect to.
 	// Empty ⇒ fail closed: every authorize is rejected. Built from config at construction.
 	allowedRedirectOrigins map[string]struct{}
+	// signInEvent emits a best-effort outbox event on a new owner sign-in (drives the "new sign-in"
+	// security email, 06). It runs OUTSIDE the login tx (the session is already committed and the email
+	// is enrichment, not integrity), so it uses the standalone pool enqueue wired at the root. nil ⇒ off.
+	signInEvent func(ctx context.Context, businessID uuid.UUID, kind string, payload any)
 }
 
 // ServiceOption configures the service.
@@ -94,6 +98,16 @@ func WithGeoIP(r geoip.Resolver) ServiceOption {
 // WithOnboardingHook sets the post-signup hook (start the trial). Best-effort; see the field doc.
 func WithOnboardingHook(h func(ctx context.Context, businessID uuid.UUID) error) ServiceOption {
 	return func(s *service) { s.onboarding = h }
+}
+
+// WithSignInEvent wires the best-effort new-sign-in outbox emitter (drives the 06 security email). A
+// nil fn is ignored (no sign-in emails). Emitted outside the login tx — see the field doc.
+func WithSignInEvent(fn func(ctx context.Context, businessID uuid.UUID, kind string, payload any)) ServiceOption {
+	return func(s *service) {
+		if fn != nil {
+			s.signInEvent = fn
+		}
+	}
 }
 
 // WithAuthCodes wires the cross-app login-handoff code store (sprint 011). A nil store is ignored, so
@@ -326,6 +340,7 @@ func (s *service) verifyOTP(ctx context.Context, addr, code string) *httpx.Failu
 type builtinRole struct {
 	name       string
 	perms      []string
+	apps       []string // staff apps this preset may sign in to (A-02)
 	branchOnly bool
 }
 
@@ -345,6 +360,7 @@ func builtinRoles() []builtinRole {
 				auth.PermSoldOut, auth.PermEditMenus, auth.PermManageTables, auth.PermViewReports,
 				auth.PermManageStaff, auth.PermRequestPayouts,
 			},
+			apps: []string{AppKitchen, AppWaiter},
 		},
 		{
 			name: "Cashier",
@@ -352,6 +368,7 @@ func builtinRoles() []builtinRole {
 				auth.PermCollectPayments, auth.PermPrintBills, auth.PermIssueRefunds,
 				auth.PermMarkServed, auth.PermViewReports,
 			},
+			apps: []string{AppWaiter},
 		},
 		{
 			// Kitchen runs the ticket board: it needs take-orders (view/advance the branch's
@@ -363,6 +380,7 @@ func builtinRoles() []builtinRole {
 			perms: []string{
 				auth.PermTakeOrders, auth.PermTableCalls, auth.PermMarkServed, auth.PermSoldOut,
 			},
+			apps:       []string{AppKitchen},
 			branchOnly: true,
 		},
 		{
@@ -371,6 +389,7 @@ func builtinRoles() []builtinRole {
 				auth.PermTakeOrders, auth.PermTableCalls, auth.PermMarkServed,
 				auth.PermCollectPayments, auth.PermPrintBills, auth.PermSoldOut,
 			},
+			apps:       []string{AppWaiter},
 			branchOnly: true,
 		},
 	}
@@ -451,7 +470,7 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 		if err != nil {
 			return fmt.Errorf("create branch: %w", err)
 		}
-		role, err := r.CreateRole(ctx, b.ID, "Owner", "owner", perms, false, nil)
+		role, err := r.CreateRole(ctx, b.ID, "Owner", "owner", perms, false, nil, nil)
 		if err != nil {
 			return fmt.Errorf("create role: %w", err)
 		}
@@ -459,7 +478,7 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 		// with Manager/Cashier/Kitchen/Waiter rather than only Owner — the taxonomy the Staff/Roles
 		// UI (and its "invite staff" role picker) is designed around.
 		for _, br := range builtinRoles() {
-			if _, err := r.CreateRole(ctx, b.ID, br.name, "builtin", sanitizePerms(br.perms), br.branchOnly, nil); err != nil {
+			if _, err := r.CreateRole(ctx, b.ID, br.name, "builtin", sanitizePerms(br.perms), br.branchOnly, nil, br.apps); err != nil {
 				return fmt.Errorf("create builtin role %q: %w", br.name, err)
 			}
 		}
@@ -699,14 +718,36 @@ func (s *service) Authorize(ctx context.Context, in AuthorizeInput) httpx.Servic
 	role, roleOK := s.roleFor(ctx, user)
 	userAud := audienceForRole(role, roleOK)
 	wantApp := strings.ToLower(strings.TrimSpace(in.Target))
-	correctApp := correctTargetFor(role, roleOK, userAud)
 	corrected := ""
-	if correctApp != "" && correctApp != wantApp {
-		// We know where they belong and it isn't here → redirect-correct.
-		corrected = correctApp
-	} else if userAud != wantAud {
-		// Audience mismatch and we can't name the right app (ambiguous staff role) → hard mismatch.
-		return fail[AuthorizeView](CodeCodeAudienceMismatch)
+	switch {
+	case userAud == auth.AudOwner:
+		// An owner-kind account belongs in the owner app, wherever it knocked.
+		if wantApp != "owner" {
+			corrected = "owner"
+		}
+	case wantAud != auth.AudStaff:
+		// A staff account at the owner/admin door: send it to its one app if the role has exactly one,
+		// otherwise we can't name it → hard mismatch (the FE shows the pick-an-app interstitial).
+		var apps []string
+		if roleOK {
+			apps = role.Apps
+		}
+		c, ok := routeStaffApp(apps, wantApp)
+		if !ok || c == "" {
+			return fail[AuthorizeView](CodeCodeAudienceMismatch)
+		}
+		corrected = c
+	default:
+		// A staff account at the kitchen/waiter door: the ROLE's `apps` decide (A-02).
+		var apps []string
+		if roleOK {
+			apps = role.Apps
+		}
+		c, ok := routeStaffApp(apps, wantApp)
+		if !ok {
+			return fail[AuthorizeView](CodeCodeAudienceMismatch)
+		}
+		corrected = c
 	}
 	code, err := s.authCodes.Issue(ctx, auth.AuthCodePayload{
 		UserID:     user.ID.String(),
@@ -760,27 +801,6 @@ func audienceForRole(role RoleRow, ok bool) string {
 		return auth.AudOwner
 	}
 	return auth.AudStaff
-}
-
-// correctTargetFor resolves the app slug a user actually belongs to, for the mismatch redirect. Owner
-// audience → the owner app. Staff → kitchen or waiter by role NAME (both are aud=staff, so the name is
-// the only discriminator). Returns "" when the staff role name maps to neither (custom/ambiguous role)
-// — the caller then shows the pick-an-app interstitial rather than guessing.
-func correctTargetFor(role RoleRow, roleOK bool, userAud string) string {
-	if userAud == auth.AudOwner {
-		return "owner"
-	}
-	if !roleOK {
-		return ""
-	}
-	switch strings.ToLower(strings.TrimSpace(role.Name)) {
-	case "kitchen":
-		return "kitchen"
-	case "waiter":
-		return "waiter"
-	default:
-		return ""
-	}
 }
 
 // Exchange trades a one-time code for the real token pair (same TokenView /auth/login returns). It
@@ -1007,6 +1027,10 @@ func (s *service) CreateRole(ctx context.Context, businessID uuid.UUID, in RoleI
 		return failFields[RoleView](CodeValidation, map[string]string{"name": "required"})
 	}
 	perms := sanitizePerms(in.Permissions)
+	apps, af := resolveRoleApps(in.Apps, perms)
+	if af != nil {
+		return httpx.Err[RoleView](*af)
+	}
 	count, err := s.repo.CountCustomRoles(ctx, businessID)
 	if err != nil {
 		return httpx.Err[RoleView](httpx.NewFailure(CodePersist).WithDiagnostic("count roles: " + err.Error()))
@@ -1014,7 +1038,7 @@ func (s *service) CreateRole(ctx context.Context, businessID uuid.UUID, in RoleI
 	if int(count) >= s.maxRoles {
 		return fail[RoleView](CodeRoleLimit)
 	}
-	row, err := s.repo.CreateRole(ctx, businessID, name, "custom", perms, in.BranchOnly, trimPtr(in.Description))
+	row, err := s.repo.CreateRole(ctx, businessID, name, "custom", perms, in.BranchOnly, trimPtr(in.Description), apps)
 	if err != nil {
 		return httpx.Err[RoleView](httpx.NewFailure(CodePersist).WithDiagnostic("create role: " + err.Error()))
 	}
@@ -1402,7 +1426,15 @@ func (s *service) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, 
 	if role.Kind == "owner" || role.Kind == "builtin" {
 		return fail[RoleView](CodeRoleLimit)
 	}
-	row, err := s.repo.UpdateRole(ctx, businessID, roleID, strings.TrimSpace(in.Name), sanitizePerms(in.Permissions), in.BranchOnly, trimPtr(in.Description))
+	perms := sanitizePerms(in.Permissions)
+	apps := role.Apps // an update that doesn't mention apps keeps what the role already had
+	if in.Apps != nil {
+		var af *httpx.Failure
+		if apps, af = resolveRoleApps(in.Apps, perms); af != nil {
+			return httpx.Err[RoleView](*af)
+		}
+	}
+	row, err := s.repo.UpdateRole(ctx, businessID, roleID, strings.TrimSpace(in.Name), perms, in.BranchOnly, trimPtr(in.Description), apps)
 	if err != nil {
 		return httpx.Err[RoleView](httpx.NewFailure(CodePersist).WithDiagnostic("update role: " + err.Error()))
 	}
@@ -1531,6 +1563,22 @@ func (s *service) mintSession(ctx context.Context, user UserRow, businessID uuid
 	// must never fail the sign-in, so the error is deliberately ignored (the Staff "Last active"
 	// column simply keeps its previous value).
 	_ = s.repo.TouchLastSeen(ctx, user.ID)
+	// New-sign-in security email (06): owner audience only, best-effort, outside the tx. The email
+	// dedupes per (business + device label), so the same device does not re-alert on every login.
+	if s.signInEvent != nil && aud == auth.AudOwner {
+		loc := ""
+		if location != nil {
+			loc = *location
+		}
+		s.signInEvent(ctx, businessID, EventNewSignIn, map[string]any{
+			"businessId": businessID.String(),
+			"userEmail":  user.Email,
+			"userName":   user.Name,
+			"device":     dev.Label,
+			"location":   loc,
+			"signInTime": time.Now().Format("2 Jan, 3:04pm"),
+		})
+	}
 	access, accessExp, err := s.mintAccess(user, businessID, perms, branchScope, aud, sess.ID.String())
 	if err != nil {
 		f := httpx.NewFailure(CodePersist).WithDiagnostic("mint access: " + err.Error())

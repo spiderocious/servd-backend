@@ -128,9 +128,9 @@ func (q *Queries) CreateDevice(ctx context.Context, arg CreateDeviceParams) (Dev
 
 const createRole = `-- name: CreateRole :one
 
-INSERT INTO roles (business_id, name, kind, permissions, branch_only, description)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description
+INSERT INTO roles (business_id, name, kind, permissions, branch_only, description, apps)
+VALUES ($1, $2, $3, $4, $5, $6, $7::text[])
+RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description, apps
 `
 
 type CreateRoleParams struct {
@@ -140,6 +140,7 @@ type CreateRoleParams struct {
 	Permissions []string
 	BranchOnly  bool
 	Description *string
+	Apps        []string
 }
 
 // Identity queries: users, roles, credentials, sessions, devices, table tokens.
@@ -151,6 +152,7 @@ func (q *Queries) CreateRole(ctx context.Context, arg CreateRoleParams) (Role, e
 		arg.Permissions,
 		arg.BranchOnly,
 		arg.Description,
+		arg.Apps,
 	)
 	var i Role
 	err := row.Scan(
@@ -162,6 +164,7 @@ func (q *Queries) CreateRole(ctx context.Context, arg CreateRoleParams) (Role, e
 		&i.BranchOnly,
 		&i.CreatedAt,
 		&i.Description,
+		&i.Apps,
 	)
 	return i, err
 }
@@ -431,7 +434,7 @@ func (q *Queries) GetDevice(ctx context.Context, arg GetDeviceParams) (Device, e
 }
 
 const getRole = `-- name: GetRole :one
-SELECT id, business_id, name, kind, permissions, branch_only, created_at, description FROM roles WHERE id = $1 AND business_id = $2
+SELECT id, business_id, name, kind, permissions, branch_only, created_at, description, apps FROM roles WHERE id = $1 AND business_id = $2
 `
 
 type GetRoleParams struct {
@@ -451,6 +454,7 @@ func (q *Queries) GetRole(ctx context.Context, arg GetRoleParams) (Role, error) 
 		&i.BranchOnly,
 		&i.CreatedAt,
 		&i.Description,
+		&i.Apps,
 	)
 	return i, err
 }
@@ -568,7 +572,7 @@ func (q *Queries) ListDevices(ctx context.Context, branchID uuid.UUID) ([]Device
 }
 
 const listRoles = `-- name: ListRoles :many
-SELECT id, business_id, name, kind, permissions, branch_only, created_at, description FROM roles WHERE business_id = $1 ORDER BY kind, name
+SELECT id, business_id, name, kind, permissions, branch_only, created_at, description, apps FROM roles WHERE business_id = $1 ORDER BY kind, name
 `
 
 func (q *Queries) ListRoles(ctx context.Context, businessID uuid.UUID) ([]Role, error) {
@@ -589,6 +593,7 @@ func (q *Queries) ListRoles(ctx context.Context, businessID uuid.UUID) ([]Role, 
 			&i.BranchOnly,
 			&i.CreatedAt,
 			&i.Description,
+			&i.Apps,
 		); err != nil {
 			return nil, err
 		}
@@ -948,9 +953,10 @@ UPDATE roles
 SET permissions = $1,
     name = COALESCE(NULLIF($2::text, ''), name),
     branch_only = $3,
-    description = $4
-WHERE id = $5 AND business_id = $6
-RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description
+    description = $4,
+    apps = $5::text[]
+WHERE id = $6 AND business_id = $7
+RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description, apps
 `
 
 type UpdateRoleParams struct {
@@ -958,6 +964,7 @@ type UpdateRoleParams struct {
 	Name        string
 	BranchOnly  bool
 	Description *string
+	Apps        []string
 	ID          uuid.UUID
 	BusinessID  uuid.UUID
 }
@@ -971,6 +978,7 @@ func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, e
 		arg.Name,
 		arg.BranchOnly,
 		arg.Description,
+		arg.Apps,
 		arg.ID,
 		arg.BusinessID,
 	)
@@ -984,12 +992,13 @@ func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, e
 		&i.BranchOnly,
 		&i.CreatedAt,
 		&i.Description,
+		&i.Apps,
 	)
 	return i, err
 }
 
 const updateRolePermissions = `-- name: UpdateRolePermissions :one
-UPDATE roles SET permissions = $3 WHERE id = $1 AND business_id = $2 RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description
+UPDATE roles SET permissions = $3 WHERE id = $1 AND business_id = $2 RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description, apps
 `
 
 type UpdateRolePermissionsParams struct {
@@ -1010,6 +1019,7 @@ func (q *Queries) UpdateRolePermissions(ctx context.Context, arg UpdateRolePermi
 		&i.BranchOnly,
 		&i.CreatedAt,
 		&i.Description,
+		&i.Apps,
 	)
 	return i, err
 }

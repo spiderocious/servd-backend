@@ -12,6 +12,7 @@ import (
 	"servd/backend/internal/platform/messages"
 	"servd/backend/internal/platform/outbox"
 	"servd/backend/internal/platform/providers"
+	"servd/backend/internal/platform/transactional"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -93,11 +94,13 @@ type EmailResolver interface {
 	Email(ctx context.Context) (providers.Emailer, error)
 }
 
-// providerMailer sends plain-text mail through the active email provider — in the background with its own timeout,
+// providerMailer sends mail through the active email provider — in the background with its own timeout,
 // so a slow/failing provider never holds up (or fails) the request that triggered it.
 type providerMailer struct {
-	em  EmailResolver
-	log *slog.Logger
+	em        EmailResolver
+	assetBase string
+	siteURL   string
+	log       *slog.Logger
 }
 
 func (m providerMailer) Send(_ context.Context, to []string, subject, text string) {
@@ -114,6 +117,31 @@ func (m providerMailer) Send(_ context.Context, to []string, subject, text strin
 		}
 		if err := sender.SendEmail(ctx, providers.Email{To: to, Subject: subject, Text: text}); err != nil {
 			m.log.Warn("support email: send failed", "subject", subject, "err", err.Error())
+		}
+	}()
+}
+
+// SendDesigned renders a designed transactional template (support ack/reply) and sends it. Best-effort,
+// background. The caller passes the typed data for kind; this injects the asset host + site URL.
+func (m providerMailer) SendDesigned(_ context.Context, to []string, kind string, data any) {
+	if len(to) == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		r, err := transactional.Render(kind, data)
+		if err != nil {
+			m.log.Warn("support email: render failed", "kind", kind, "err", err.Error())
+			return
+		}
+		sender, err := m.em.Email(ctx)
+		if err != nil {
+			m.log.Warn("support email: no provider", "err", err.Error())
+			return
+		}
+		if err := sender.SendEmail(ctx, providers.Email{To: to, Subject: r.Subject, HTML: r.HTML, Text: r.Text}); err != nil {
+			m.log.Warn("support email: send failed", "kind", kind, "err", err.Error())
 		}
 	}()
 }
@@ -141,6 +169,8 @@ type Deps struct {
 	Email          EmailResolver
 	TeamRecipients []string
 	AppURL         string
+	AssetBase      string // email asset host (…/email), for designed customer emails
+	SiteURL        string // https://getservd.io, for designed customer emails
 
 	// Signed-in users (any audience) — their own tickets only.
 	Auth          gin.HandlerFunc
@@ -163,7 +193,7 @@ type Module struct {
 func New(d Deps) *Module {
 	svc := NewService(pgRepo{q: db.New(d.Pool)}, d.Log)
 	if d.Email != nil {
-		svc.WithMail(providerMailer{em: d.Email, log: d.Log}, d.TeamRecipients, d.AppURL)
+		svc.WithMail(providerMailer{em: d.Email, assetBase: d.AssetBase, siteURL: d.SiteURL, log: d.Log}, d.TeamRecipients, d.AppURL)
 	}
 	svc.WithNotifier(outboxNotifier{pool: d.Pool})
 	return &Module{svc: svc, ru: d.RU, d: d}

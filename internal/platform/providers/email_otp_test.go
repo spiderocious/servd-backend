@@ -27,7 +27,7 @@ func (c *captureEmailer) SendEmail(_ context.Context, msg Email) error {
 }
 
 func newEmailOtpForTest(em Emailer) OtpSender {
-	return NewEmailOtpSender(em, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return NewEmailOtpSender(em, "https://getservd.io/email", "https://getservd.io", "https://accounts.getservd.io", slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 func TestEmailOtpSender_SendsCodeAsEmail(t *testing.T) {

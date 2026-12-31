@@ -1,8 +1,8 @@
 -- Identity queries: users, roles, credentials, sessions, devices, table tokens.
 
 -- name: CreateRole :one
-INSERT INTO roles (business_id, name, kind, permissions, branch_only, description)
-VALUES ($1, $2, $3, $4, $5, sqlc.narg(description))
+INSERT INTO roles (business_id, name, kind, permissions, branch_only, description, apps)
+VALUES ($1, $2, $3, $4, $5, sqlc.narg(description), sqlc.arg(apps)::text[])
 RETURNING *;
 
 -- name: GetRole :one
@@ -22,7 +22,8 @@ UPDATE roles
 SET permissions = sqlc.arg(permissions),
     name = COALESCE(NULLIF(sqlc.arg(name)::text, ''), name),
     branch_only = sqlc.arg(branch_only),
-    description = sqlc.narg(description)
+    description = sqlc.narg(description),
+    apps = sqlc.arg(apps)::text[]
 WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id)
 RETURNING *;
 

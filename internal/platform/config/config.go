@@ -180,7 +180,42 @@ type MailConfig struct {
 	TeamRecipients []string // team inbox(es), comma-separated in env
 	ReplyTo        string   // optional override for the customer email's Reply-To
 	AssetBase      string   // public https host for email PNGs (…/email)
-	SiteURL        string   // https://getservd.io
+	SiteURL        string   // https://getservd.io — the marketing site (help, privacy, pricing)
+	// Per-app base URLs (hosting/domains.md). Email links MUST target the app they belong to, not the
+	// marketing site: an owner "Go to dashboard" is owner.getservd.io, not getservd.io/owner. Auth /
+	// invite links go through AccountsURL (the login front door + cross-app handoff). Defaults are the
+	// production subdomains; override per environment via env.
+	OwnerURL    string // https://owner.getservd.io
+	AccountsURL string // https://accounts.getservd.io (login/signup + handoff)
+	AdminURL    string // https://admin.getservd.io
+	WaiterURL   string // https://waiter.getservd.io
+	KitchenURL  string // https://kitchen.getservd.io
+	PartnerURL  string // https://partner.getservd.io
+	GuestURL    string // https://buy.getservd.io (QR storefront)
+}
+
+// AppURL returns the base URL for an app by its slug ("owner","accounts","admin","waiter","kitchen",
+// "partner","guest"). Unknown slugs fall back to AccountsURL (the safe login front door), never the
+// marketing site — so a link is always to an app, never a 404 on getservd.io.
+func (m MailConfig) AppURL(app string) string {
+	switch app {
+	case "owner":
+		return m.OwnerURL
+	case "admin":
+		return m.AdminURL
+	case "waiter":
+		return m.WaiterURL
+	case "kitchen":
+		return m.KitchenURL
+	case "partner":
+		return m.PartnerURL
+	case "guest":
+		return m.GuestURL
+	case "accounts":
+		return m.AccountsURL
+	default:
+		return m.AccountsURL
+	}
 }
 
 // Enabled reports whether a real provider is configured. When false, the app wires the noop
@@ -241,6 +276,14 @@ func Load() (Config, error) {
 			// https://getservd.io/email. Override per environment if the host changes.
 			AssetBase: getenv("MAIL_ASSET_BASE", "https://getservd.io/email"),
 			SiteURL:   getenv("MAIL_SITE_URL", "https://getservd.io"),
+			// Per-app link targets (hosting/domains.md). Defaults are the live production subdomains.
+			OwnerURL:    strings.TrimRight(getenv("OWNER_BASE_URL", "https://owner.getservd.io"), "/"),
+			AccountsURL: strings.TrimRight(getenv("ACCOUNTS_BASE_URL", "https://accounts.getservd.io"), "/"),
+			AdminURL:    strings.TrimRight(getenv("ADMIN_BASE_URL", "https://admin.getservd.io"), "/"),
+			WaiterURL:   strings.TrimRight(getenv("WAITER_BASE_URL", "https://waiter.getservd.io"), "/"),
+			KitchenURL:  strings.TrimRight(getenv("KITCHEN_BASE_URL", "https://kitchen.getservd.io"), "/"),
+			PartnerURL:  strings.TrimRight(getenv("PARTNER_BASE_URL", "https://partner.getservd.io"), "/"),
+			GuestURL:    strings.TrimRight(getenv("GUEST_BASE_URL", "https://buy.getservd.io"), "/"),
 		},
 		Payment: PaymentConfig{
 			PayshigaAPIKey:        strings.TrimSpace(os.Getenv("PAYSHIGA_API_KEY")),

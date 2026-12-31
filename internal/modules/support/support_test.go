@@ -179,6 +179,14 @@ func (m *fakeMail) Send(_ context.Context, to []string, subject, _ string) {
 	}{to, subject})
 }
 
+// SendDesigned records the send keyed by template kind so assertions can tell ack/reply apart.
+func (m *fakeMail) SendDesigned(_ context.Context, to []string, kind string, _ any) {
+	m.sent = append(m.sent, struct {
+		to      []string
+		subject string
+	}{to, kind})
+}
+
 type fakeNotify struct{ kinds []string }
 
 func (n *fakeNotify) Notify(_ context.Context, _ uuid.UUID, kind string, _ any) error {

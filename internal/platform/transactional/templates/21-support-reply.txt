@@ -1,0 +1,17 @@
+We've replied
+Reference {{.Reference}}
+
+Hello {{.Name}},
+
+{{.AgentName}} wrote:
+{{.Body}}
+
+Open the conversation: {{.ConversationURL}}
+
+Reference {{.Reference}}. Just reply to this email to continue the conversation.
+
+Served with care, {{.AgentName}}, Servd support
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because you have an open Servd support conversation.

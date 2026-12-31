@@ -58,6 +58,11 @@ type Querier interface {
 	// row (the service then returns the job as-is).
 	CancelExportJob(ctx context.Context, arg CancelExportJobParams) (ExportJob, error)
 	CancelSubscriptionNow(ctx context.Context, id uuid.UUID) (Subscription, error)
+	// Transactional email log (sprint 019 F4). Backs idempotency (dedupe_key unique) + audit. The worker
+	// dispatcher claims a dedupe_key BEFORE sending, then marks it sent/failed.
+	// ClaimTransactionalEmail inserts a pending row for a logical send. ON CONFLICT DO NOTHING means a
+	// redelivered outbox event (at-least-once) is a no-op: rows_affected 0 → already handled, skip the send.
+	ClaimTransactionalEmail(ctx context.Context, arg ClaimTransactionalEmailParams) (int64, error)
 	ClearDefaultPayoutAccounts(ctx context.Context, businessID uuid.UUID) error
 	// Worker auto-return: any state whose `until` has passed flips back to available (returns ids).
 	ClearExpiredAvailability(ctx context.Context) ([]ClearExpiredAvailabilityRow, error)
@@ -98,6 +103,8 @@ type Querier interface {
 	CountTableScansSince(ctx context.Context, arg CountTableScansSinceParams) (int64, error)
 	CountTables(ctx context.Context, businessID uuid.UUID) (int64, error)
 	CountTablesPage(ctx context.Context, arg CountTablesPageParams) (int64, error)
+	// CountDailySummarySent — scheduled dedupe helper: has this business already had today's daily summary?
+	CountTransactionalEmailByDedupe(ctx context.Context, dedupeKey string) (int64, error)
 	CountUserUnreadSupportTickets(ctx context.Context, userID pgtype.UUID) (int64, error)
 	// Used by the bootstrap upsert at boot and by super_admin inviting another operator.
 	CreateAdminUser(ctx context.Context, arg CreateAdminUserParams) (AdminUser, error)
@@ -256,6 +263,8 @@ type Querier interface {
 	GetGlobalConfig(ctx context.Context, key string) (ConfigEntry, error)
 	GetIdempotency(ctx context.Context, arg GetIdempotencyParams) (IdempotencyKey, error)
 	GetInvoice(ctx context.Context, arg GetInvoiceParams) (Invoice, error)
+	// The business display name + billing contact for the invoice header (bill-to block).
+	GetInvoiceBusinessName(ctx context.Context, arg GetInvoiceBusinessNameParams) (GetInvoiceBusinessNameRow, error)
 	GetItem(ctx context.Context, arg GetItemParams) (Item, error)
 	GetMenuGroup(ctx context.Context, arg GetMenuGroupParams) (MenuGroup, error)
 	// #28 onboarding / setup-progress ---------------------------------------------------------------
@@ -326,6 +335,9 @@ type Querier interface {
 	GetTaxRule(ctx context.Context, arg GetTaxRuleParams) (TaxRule, error)
 	GetTicket(ctx context.Context, arg GetTicketParams) (Ticket, error)
 	GetTicketByOrder(ctx context.Context, orderID uuid.UUID) (Ticket, error)
+	// GetTransactionalEmailStatus reads a logical send's current state (used by the dispatcher to decide
+	// whether to retry a 'failed' row vs skip a 'sent' one).
+	GetTransactionalEmailStatus(ctx context.Context, dedupeKey string) (string, error)
 	GetUser(ctx context.Context, arg GetUserParams) (User, error)
 	GetUserByEmail(ctx context.Context, arg GetUserByEmailParams) (User, error)
 	GetUserSupportTicket(ctx context.Context, arg GetUserSupportTicketParams) (SupportRequest, error)
@@ -561,6 +573,11 @@ type Querier interface {
 	// Called on a failed renewal charge: increment dunning counter, flip to past_due.
 	MarkSubscriptionPastDue(ctx context.Context, id uuid.UUID) (Subscription, error)
 	MarkSupportTicketRead(ctx context.Context, arg MarkSupportTicketReadParams) error
+	// MarkTransactionalEmailFailed records a failure (keeps the row so a retry re-reads it, but the send
+	// won't duplicate because the dedupe row exists; a failed row can be retried by the worker).
+	MarkTransactionalEmailFailed(ctx context.Context, arg MarkTransactionalEmailFailedParams) error
+	// MarkTransactionalEmailSent records a successful send + the provider's message id.
+	MarkTransactionalEmailSent(ctx context.Context, arg MarkTransactionalEmailSentParams) error
 	MenuGroupLinksForTables(ctx context.Context, tableIds []string) ([]MenuGroupLinksForTablesRow, error)
 	// The earnings chart: this partner's accruals grouped by calendar month, oldest first, for the last
 	// `months` months. date_trunc gives the month bucket; the cast keeps the type concrete.
@@ -701,6 +718,9 @@ type Querier interface {
 	// Advance a live job's stage/progress. Rows-affected = 0 means the job is no longer queued/processing
 	// (cancelled or finished) — the worker uses that to abandon work.
 	SetExportJobStage(ctx context.Context, arg SetExportJobStageParams) (int64, error)
+	// Cache the object-storage ref of the rendered invoice PDF so a re-download re-presigns the SAME
+	// object rather than re-rendering (invoice-PDF download endpoint, note-01 #11).
+	SetInvoicePdfRef(ctx context.Context, arg SetInvoicePdfRefParams) (Invoice, error)
 	SetInvoiceStatus(ctx context.Context, arg SetInvoiceStatusParams) (Invoice, error)
 	SetItemStatus(ctx context.Context, arg SetItemStatusParams) error
 	SetOrderPaymentState(ctx context.Context, arg SetOrderPaymentStateParams) error

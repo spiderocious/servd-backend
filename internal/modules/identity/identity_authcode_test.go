@@ -5,7 +5,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"servd/backend/internal/platform/auth"
+	"servd/backend/internal/platform/httpx"
 )
 
 // fakeAuthCodes is an in-memory authCodeStore for unit tests: Issue stores a payload under a
@@ -334,8 +337,8 @@ func TestAuthorize_StaffToWaiterOK_OwnerToKitchenRejected(t *testing.T) {
 	}
 }
 
-// A Kitchen-role staffer who lands on the WAITER door is corrected to the kitchen app (both are the
-// `staff` audience, so the role NAME is what distinguishes them). A staff role whose name maps to
+// A staffer whose role opens ONLY the kitchen app, who lands on the WAITER door, is corrected to the
+// kitchen app (both are the `staff` audience, so the role's `apps` is what distinguishes them — A-02). A staff role whose name maps to
 // neither app stays a hard mismatch, so the FE shows the pick-an-app interstitial.
 func TestAuthorize_StaffWrongApp_CorrectedByRoleName(t *testing.T) {
 	repo := newFakeRepo()
@@ -346,7 +349,7 @@ func TestAuthorize_StaffWrongApp_CorrectedByRoleName(t *testing.T) {
 	biz, _ := seedBizWithRole(t, svc, repo)
 
 	// A Kitchen-role staffer.
-	kitchenRole := svc.CreateRole(context.Background(), biz, RoleInput{Name: "Kitchen", Permissions: []string{auth.PermSoldOut}})
+	kitchenRole := svc.CreateRole(context.Background(), biz, RoleInput{Name: "Kitchen", Permissions: []string{auth.PermSoldOut}, Apps: []string{AppKitchen}})
 	if !kitchenRole.IsOk() {
 		t.Fatalf("create kitchen role: %s", kitchenRole.Failure().Code.Identity)
 	}
@@ -526,5 +529,137 @@ func TestExchange_InvalidCode(t *testing.T) {
 	res := svc.Exchange(context.Background(), ExchangeInput{Code: "never-minted", App: "owner", Device: DeviceInfo{IP: "1.2.3.4"}})
 	if res.IsOk() || res.Failure().Code.Identity != CodeCodeInvalid.Identity {
 		t.Fatalf("want code_invalid, got %+v", res)
+	}
+}
+
+// A-02: the role's `apps` — not its NAME — decides which staff app an account may open.
+func TestAuthorize_RoleApps_DecideTheApp(t *testing.T) {
+	repo := newFakeRepo()
+	otp := &fakeOTP{code: "111111"}
+	codes := newFakeAuthCodes()
+	svc := newHandoffService(repo, otp, codes)
+	biz, _ := seedBizWithRole(t, svc, repo)
+	ctx := context.Background()
+
+	mk := func(name, email string, apps []string) {
+		t.Helper()
+		r := svc.CreateRole(ctx, biz, RoleInput{Name: name, Permissions: []string{auth.PermTakeOrders}, Apps: apps})
+		if !r.IsOk() {
+			t.Fatalf("create role %s: %s", name, r.Failure().Code.Identity)
+		}
+		if cs := svc.CreateStaff(ctx, biz, StaffInput{Name: name, Email: email, RoleID: r.Value().ID}); !cs.IsOk() {
+			t.Fatalf("create staff %s: %s", name, cs.Failure().Code.Identity)
+		}
+	}
+	authorize := func(email, target string) httpx.ServiceResult[AuthorizeView] {
+		return svc.Authorize(ctx, AuthorizeInput{
+			Email: email, Code: "111111", Target: target,
+			RedirectURI: "https://" + target + ".getservd.io/auth/callback", Device: DeviceInfo{IP: "9.9.9.9"},
+		})
+	}
+
+	mk("Floor lead", "both@shop.com", []string{AppKitchen, AppWaiter}) // multi-app, name maps to neither app
+	mk("Kitchen", "kitchen-named-waiter@shop.com", []string{AppWaiter}) // NAME says kitchen, apps say waiter
+	mk("Expo", "kitchen-only@shop.com", []string{AppKitchen})
+
+	// 1) A multi-app role stays in whichever of its apps it knocked on — the A-02 bug (a Manager-style role
+	//    was sent to the waiter app when it asked for the kitchen).
+	for _, target := range []string{"kitchen", "waiter"} {
+		res := authorize("both@shop.com", target)
+		if !res.IsOk() || res.Value().CorrectedTarget != "" || res.Value().RedirectURI == "" {
+			t.Fatalf("multi-app role at %s should stay put (no correction), got %+v / %+v", target, res.Value(), res)
+		}
+	}
+
+	// 2) The role NAME no longer matters: "Kitchen" with apps=[waiter] is sent to the waiter app.
+	res := authorize("kitchen-named-waiter@shop.com", "kitchen")
+	if !res.IsOk() || res.Value().CorrectedTarget != "waiter" {
+		t.Fatalf("role named Kitchen but apps=[waiter] must be corrected to waiter, got %+v", res)
+	}
+
+	// 3) A single-app role knocking on the other staff door is corrected to its one app; on its own door it stays.
+	if res := authorize("kitchen-only@shop.com", "waiter"); !res.IsOk() || res.Value().CorrectedTarget != "kitchen" {
+		t.Fatalf("kitchen-only at waiter door → kitchen, got %+v", res)
+	}
+	if res := authorize("kitchen-only@shop.com", "kitchen"); !res.IsOk() || res.Value().CorrectedTarget != "" {
+		t.Fatalf("kitchen-only at kitchen door must stay, got %+v", res)
+	}
+
+	// 4) A multi-app role at the OWNER door is ambiguous → hard mismatch (the FE picker); a single-app role
+	//    at the owner door is sent to its one app.
+	if res := authorize("both@shop.com", "owner"); res.IsOk() || res.Failure().Code.Identity != CodeCodeAudienceMismatch.Identity {
+		t.Fatalf("multi-app role at owner door must be a hard mismatch, got %+v", res)
+	}
+	if res := authorize("kitchen-only@shop.com", "owner"); !res.IsOk() || res.Value().CorrectedTarget != "kitchen" {
+		t.Fatalf("single-app role at owner door → its app, got %+v", res)
+	}
+
+	// 5) A staff role with NO apps (legacy/unknown) fails closed rather than walking into any app.
+	noApps := svc.CreateRole(ctx, biz, RoleInput{Name: "Legacy", Permissions: []string{auth.PermTakeOrders}})
+	if !noApps.IsOk() {
+		t.Fatal("create legacy role")
+	}
+	row := repo.roles[uuid.MustParse(noApps.Value().ID)]
+	row.Apps = nil
+	repo.roles[row.ID] = row
+	if cs := svc.CreateStaff(ctx, biz, StaffInput{Name: "L", Email: "legacy@shop.com", RoleID: noApps.Value().ID}); !cs.IsOk() {
+		t.Fatal("create legacy staff")
+	}
+	if res := authorize("legacy@shop.com", "kitchen"); res.IsOk() {
+		t.Fatalf("a role with no apps must not be let into the kitchen, got %+v", res)
+	}
+}
+
+func TestRoleApps_ValidationDefaultsAndBuiltins(t *testing.T) {
+	repo := newFakeRepo()
+	otp := &fakeOTP{code: "111111"}
+	svc := newHandoffService(repo, otp, newFakeAuthCodes())
+	biz, _ := seedBizWithRole(t, svc, repo)
+	ctx := context.Background()
+
+	// Omitted apps → default from permissions: take-orders ⇒ both, otherwise waiter only.
+	if r := svc.CreateRole(ctx, biz, RoleInput{Name: "A", Permissions: []string{auth.PermTakeOrders}}); !r.IsOk() || len(r.Value().Apps) != 2 {
+		t.Fatalf("take-orders role should default to both apps, got %+v", r)
+	}
+	if r := svc.CreateRole(ctx, biz, RoleInput{Name: "B", Permissions: []string{auth.PermViewReports}}); !r.IsOk() || len(r.Value().Apps) != 1 || r.Value().Apps[0] != AppWaiter {
+		t.Fatalf("no-take-orders role should default to waiter only, got %+v", r)
+	}
+	// Explicit empty / unknown → validation error.
+	for _, bad := range [][]string{{}, {"owner"}, {"kitchen", "admin"}} {
+		r := svc.CreateRole(ctx, biz, RoleInput{Name: "C", Permissions: []string{auth.PermTakeOrders}, Apps: bad})
+		if r.IsOk() || r.Failure().Code.Identity != CodeValidation.Identity {
+			t.Fatalf("apps %v must be a validation error, got %+v", bad, r)
+		}
+	}
+	// Normalised: case/whitespace/dupes.
+	if r := svc.CreateRole(ctx, biz, RoleInput{Name: "D", Permissions: []string{auth.PermTakeOrders}, Apps: []string{" Waiter ", "waiter", "KITCHEN"}}); !r.IsOk() ||
+		len(r.Value().Apps) != 2 || r.Value().Apps[0] != AppKitchen || r.Value().Apps[1] != AppWaiter {
+		t.Fatalf("apps should normalise to [kitchen waiter], got %+v", r)
+	}
+	// Update: omitted apps keeps them; supplied apps replace them.
+	created := svc.CreateRole(ctx, biz, RoleInput{Name: "E", Permissions: []string{auth.PermTakeOrders}, Apps: []string{AppKitchen}})
+	id := uuid.MustParse(created.Value().ID)
+	if u := svc.UpdateRole(ctx, biz, id, RoleInput{Name: "E2", Permissions: []string{auth.PermTakeOrders}}); !u.IsOk() || len(u.Value().Apps) != 1 || u.Value().Apps[0] != AppKitchen {
+		t.Fatalf("update without apps must keep them, got %+v", u)
+	}
+	if u := svc.UpdateRole(ctx, biz, id, RoleInput{Name: "E2", Permissions: []string{auth.PermTakeOrders}, Apps: []string{AppWaiter}}); !u.IsOk() || u.Value().Apps[0] != AppWaiter {
+		t.Fatalf("update with apps must replace them, got %+v", u)
+	}
+	if u := svc.UpdateRole(ctx, biz, id, RoleInput{Name: "E2", Permissions: []string{auth.PermTakeOrders}, Apps: []string{}}); u.IsOk() {
+		t.Fatal("update with empty apps must be rejected")
+	}
+
+	// The seeded presets carry their apps.
+	want := map[string][]string{"Manager": {AppKitchen, AppWaiter}, "Cashier": {AppWaiter}, "Kitchen": {AppKitchen}, "Waiter": {AppWaiter}}
+	for _, b := range builtinRoles() {
+		w := want[b.name]
+		if len(b.apps) != len(w) {
+			t.Fatalf("builtin %s apps = %v, want %v", b.name, b.apps, w)
+		}
+		for i := range w {
+			if b.apps[i] != w[i] {
+				t.Fatalf("builtin %s apps = %v, want %v", b.name, b.apps, w)
+			}
+		}
 	}
 }

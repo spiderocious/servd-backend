@@ -52,6 +52,18 @@ type Repository interface {
 
 	ListInvoices(ctx context.Context, businessID uuid.UUID, limit int32) ([]db.Invoice, error)
 	GetInvoice(ctx context.Context, businessID, id uuid.UUID) (db.Invoice, bool, error)
+	// InvoiceBillTo resolves the business name + billing contact for an invoice's bill-to block.
+	InvoiceBillTo(ctx context.Context, businessID, id uuid.UUID) (businessName string, billingEmail *string, err error)
+	// SetInvoicePdfRef caches the rendered PDF's object-storage ref so a re-download re-presigns the
+	// same object instead of re-rendering.
+	SetInvoicePdfRef(ctx context.Context, businessID, id uuid.UUID, ref string) error
+}
+
+// StorageResolver resolves the active object store at call time (global selection; a runtime admin
+// switch takes effect without a restart). Used to render→store→presign the invoice PDF. Mirrors the
+// exportjob seam so the same registry impl backs both.
+type StorageResolver interface {
+	Storage(ctx context.Context) (providers.BlobStorage, error)
 }
 
 // TxRepository is the subset usable inside Tx; it exposes the live pgx.Tx so the ledger posts on the
@@ -115,4 +127,5 @@ type controllerService interface {
 	Resume(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[BillingView]
 	ListInvoices(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[[]InvoiceView]
 	GetInvoice(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[InvoiceView]
+	InvoicePDF(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[InvoicePdfView]
 }

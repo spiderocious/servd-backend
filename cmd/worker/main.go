@@ -30,6 +30,7 @@ import (
 	"servd/backend/internal/platform/postgres"
 	"servd/backend/internal/platform/queue"
 	"servd/backend/internal/platform/redis"
+	"servd/backend/internal/platform/scheduledemails"
 	"servd/backend/internal/platform/sse"
 	"servd/backend/internal/server"
 )
@@ -121,6 +122,11 @@ func run() error {
 	// (debiting available in the same tx), then verify-before-retry the ones still processing.
 	payoutSvc := payout.NewService(payout.NewRepo(pg.Pool()), registry, wallet.NewReader(pg.Pool()), payout.StaticBanks{}, log)
 	go runPayouts(ctx, payoutSvc, log)
+
+	// Scheduled transactional emails (sprint 019 F4): trial-ending (04), trial-last-day (08), setup
+	// nudge (07). Ticks hourly; the sent-log dedupe keys make repeat ticks within a day idempotent.
+	schedEmails := scheduledemails.New(pg.Pool(), server.TxConfig(cfg.Mail), log)
+	go runScheduledEmails(ctx, schedEmails, log)
 
 	// Settlement sweep (sprint 015 §8): clear matured card funds from each business `pending` wallet to
 	// its `available` wallet, so "In settlement" money becomes withdrawable after its clearing window
@@ -228,6 +234,31 @@ func runSubscriptionRenewals(ctx context.Context, svc subscription.Service, log 
 			}
 			if n > 0 {
 				log.Info("subscriptions renewed", "count", n)
+			}
+		}
+	}
+}
+
+// runScheduledEmails ticks hourly, firing the time-based transactional emails (trial-ending, trial
+// last day, setup nudge). The sent-log dedupe keys make an hourly tick idempotent — the email for a
+// given business + day sends at most once. An error in one query is logged inside Tick; the loop goes on.
+func runScheduledEmails(ctx context.Context, r *scheduledemails.Runner, log *slog.Logger) {
+	t := time.NewTicker(1 * time.Hour)
+	defer t.Stop()
+	// Run once shortly after boot so a fresh deploy doesn't wait an hour for the first pass.
+	first := time.NewTimer(2 * time.Minute)
+	defer first.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-first.C:
+			if n, _ := r.Tick(ctx); n > 0 {
+				log.Info("scheduled emails enqueued", "count", n)
+			}
+		case <-t.C:
+			if n, _ := r.Tick(ctx); n > 0 {
+				log.Info("scheduled emails enqueued", "count", n)
 			}
 		}
 	}

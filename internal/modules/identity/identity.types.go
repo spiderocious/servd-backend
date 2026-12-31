@@ -142,6 +142,10 @@ type RoleInput struct {
 	Name        string   `json:"name"`
 	Permissions []string `json:"permissions"`
 	BranchOnly  bool     `json:"branchOnly"`
+	// Apps is which staff apps (kitchen | waiter) this role may sign in to (sprint 020 A-02). nil/omitted ⇒
+	// a default derived from the permissions (take-orders → both, else waiter); an explicit empty list is a
+	// validation error — a staff role must be able to open at least one app.
+	Apps []string `json:"apps"`
 	// Description is the optional "Description (optional)" field on the New/Edit-role screen (#10).
 	// Blank ⇒ cleared. Only meaningful for custom roles; built-ins ignore it.
 	Description *string `json:"description"`
@@ -266,6 +270,8 @@ type RoleView struct {
 	Permissions []string `json:"permissions"`
 	BranchOnly  bool     `json:"branchOnly"`
 	Description *string  `json:"description"` // #10
+	// Apps is the staff apps this role may sign in to: a subset of ["kitchen","waiter"]; [] for the owner.
+	Apps []string `json:"apps"`
 }
 
 type OTPChallengeView struct {
@@ -354,5 +360,6 @@ func toRoleView(r db.Role) RoleView {
 		Permissions: r.Permissions,
 		BranchOnly:  r.BranchOnly,
 		Description: r.Description,
+		Apps:        appsOrEmpty(r.Apps),
 	}
 }

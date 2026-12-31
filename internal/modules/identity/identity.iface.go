@@ -39,7 +39,7 @@ type Repository interface {
 	CreateBusiness(ctx context.Context, name, slug string, typ *string, tz, currency string) (BusinessRow, error)
 	CreateBranch(ctx context.Context, businessID uuid.UUID, name string, state, lga *string, isDefault bool) (BranchRow, error)
 	GetDefaultBranch(ctx context.Context, businessID uuid.UUID) (BranchRow, bool, error)
-	CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool, description *string) (RoleRow, error)
+	CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool, description *string, apps []string) (RoleRow, error)
 	CreateUser(ctx context.Context, p NewUser) (UserRow, error)
 	UpsertCredentials(ctx context.Context, userID uuid.UUID, passwordHash, pinHash *string) error
 
@@ -77,7 +77,7 @@ type Repository interface {
 	ListRoles(ctx context.Context, businessID uuid.UUID) ([]RoleRow, error)
 	CountCustomRoles(ctx context.Context, businessID uuid.UUID) (int64, error)
 	GetRole(ctx context.Context, businessID, roleID uuid.UUID) (RoleRow, bool, error)
-	UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, name string, perms []string, branchOnly bool, description *string) (RoleRow, error)
+	UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, name string, perms []string, branchOnly bool, description *string, apps []string) (RoleRow, error)
 
 	ResolveTableToken(ctx context.Context, token string) (TableTokenRow, bool, error)
 }

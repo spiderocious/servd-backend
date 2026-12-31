@@ -328,6 +328,7 @@ type Order struct {
 	UpdatedAt          time.Time
 	GuestName          *string
 	GuestPhone         *string
+	GuestEmail         *string
 }
 
 type OrderLine struct {
@@ -570,6 +571,7 @@ type Role struct {
 	BranchOnly  bool
 	CreatedAt   time.Time
 	Description *string
+	Apps        []string
 }
 
 type Session struct {
@@ -780,6 +782,19 @@ type TicketLineState struct {
 	OrderLineID uuid.UUID
 	Done        bool
 	DoneAt      *time.Time
+}
+
+type TransactionalEmailLog struct {
+	ID                int64
+	EmailKind         string
+	RecipientHash     string
+	DedupeKey         string
+	BusinessID        pgtype.UUID
+	Status            string
+	ProviderMessageID *string
+	Error             *string
+	CreatedAt         time.Time
+	SentAt            *time.Time
 }
 
 type User struct {

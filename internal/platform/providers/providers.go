@@ -27,6 +27,7 @@ const (
 	KeyVision  = "provider.vision" // Deprecated (RFC-002): folded into KeyAI; kept one release, not switchable.
 	KeyAI      = "provider.ai"
 	KeyStorage = "provider.storage"
+	KeyGeoIP   = "provider.geoip" // sign-in location (noop default | mock | ipapi), sprint 019 F4
 )
 
 // Registry resolves the active impl for each capability from the config store. Impls are
@@ -41,6 +42,15 @@ type Registry struct {
 	vision  map[string]MenuVision
 	ai      map[string]AIProvider
 	storage map[string]BlobStorage
+	geo     map[string]GeoResolver
+}
+
+// GeoResolver turns a client IP into a short human location ("Lagos, NG") or "" when unknown. It is
+// the registry's view of a geo provider (platform/geoip's resolvers satisfy it). Resolving must never
+// block or fail a login — "" is the "unknown" signal; an error is only a genuine provider fault.
+type GeoResolver interface {
+	Lookup(ctx context.Context, ip string) (string, error)
+	Name() string
 }
 
 // NewRegistry builds an empty registry bound to the config store.
@@ -53,6 +63,7 @@ func NewRegistry(cfg *configstore.Store) *Registry {
 		vision:  map[string]MenuVision{},
 		ai:      map[string]AIProvider{},
 		storage: map[string]BlobStorage{},
+		geo:     map[string]GeoResolver{},
 	}
 }
 
@@ -66,6 +77,7 @@ func (r *Registry) RegisterPayment(name string, p PaymentProvider) {
 func (r *Registry) RegisterVision(name string, v MenuVision)   { r.set(func() { r.vision[name] = v }) }
 func (r *Registry) RegisterAI(name string, a AIProvider)       { r.set(func() { r.ai[name] = a }) }
 func (r *Registry) RegisterStorage(name string, s BlobStorage) { r.set(func() { r.storage[name] = s }) }
+func (r *Registry) RegisterGeo(name string, g GeoResolver)     { r.set(func() { r.geo[name] = g }) }
 
 func (r *Registry) set(fn func()) {
 	r.mu.Lock()
@@ -97,6 +109,28 @@ func (r *Registry) Email(ctx context.Context) (Emailer, error) {
 	}
 	return nil, fmt.Errorf("providers: no Email impl registered for %q", name)
 }
+
+// GeoIP returns the active geo resolver (global selection, default "noop"). Unlike the other
+// capabilities it NEVER errors: location is enrichment, not a dependency sign-in relies on, so an
+// absent/unregistered selection falls back to a no-op resolver (location stays "").
+func (r *Registry) GeoIP(ctx context.Context) GeoResolver {
+	name := r.cfg.GetString(ctx, KeyGeoIP, "noop", nil, nil)
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if impl, ok := r.geo[name]; ok {
+		return impl
+	}
+	if impl, ok := r.geo["noop"]; ok {
+		return impl
+	}
+	return noopGeo{}
+}
+
+// noopGeo is the last-resort resolver if even "noop" was never registered — resolves nothing.
+type noopGeo struct{}
+
+func (noopGeo) Name() string                                   { return "noop" }
+func (noopGeo) Lookup(context.Context, string) (string, error) { return "", nil }
 
 // Payment returns the active PaymentProvider (global selection).
 func (r *Registry) Payment(ctx context.Context) (PaymentProvider, error) {

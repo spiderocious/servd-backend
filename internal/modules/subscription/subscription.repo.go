@@ -157,6 +157,19 @@ func (r *pgRepo) UpdateBillingEmail(ctx context.Context, businessID uuid.UUID, e
 func (r *pgRepo) ListInvoices(ctx context.Context, businessID uuid.UUID, limit int32) ([]db.Invoice, error) {
 	return r.q.ListInvoicesForBusiness(ctx, db.ListInvoicesForBusinessParams{BusinessID: businessID, Lim: limit})
 }
+func (r *pgRepo) InvoiceBillTo(ctx context.Context, businessID, id uuid.UUID) (string, *string, error) {
+	row, err := r.q.GetInvoiceBusinessName(ctx, db.GetInvoiceBusinessNameParams{ID: id, BusinessID: businessID})
+	if err != nil {
+		return "", nil, err
+	}
+	return row.BusinessName, row.BillingEmail, nil
+}
+
+func (r *pgRepo) SetInvoicePdfRef(ctx context.Context, businessID, id uuid.UUID, ref string) error {
+	_, err := r.q.SetInvoicePdfRef(ctx, db.SetInvoicePdfRefParams{PdfRef: &ref, ID: id, BusinessID: businessID})
+	return err
+}
+
 func (r *pgRepo) GetInvoice(ctx context.Context, businessID, id uuid.UUID) (db.Invoice, bool, error) {
 	i, err := r.q.GetInvoice(ctx, db.GetInvoiceParams{ID: id, BusinessID: businessID})
 	if noRows(err) {

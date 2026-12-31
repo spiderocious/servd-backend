@@ -90,6 +90,14 @@ func (m *Module) SetOnboardingHook(h func(ctx context.Context, businessID uuid.U
 	}
 }
 
+// SetSignInEvent wires the best-effort new-sign-in outbox emitter (drives the 06 security email). Set
+// at the composition root to a standalone pool enqueue. nil is ignored.
+func (m *Module) SetSignInEvent(fn func(ctx context.Context, businessID uuid.UUID, kind string, payload any)) {
+	if s, ok := m.Service.(*service); ok && fn != nil {
+		s.signInEvent = fn
+	}
+}
+
 // Init runs one-time, non-destructive setup: assert every message key this module registers is
 // present. Schema is owned by migrations, so there is nothing to create here.
 func (m *Module) Init(ctx context.Context) error {

@@ -21,6 +21,9 @@ type Deps struct {
 	Principal    PrincipalFunc
 	Auth         gin.HandlerFunc
 	RequireOwner gin.HandlerFunc
+	// Storage resolves the active object store for rendering/serving invoice PDFs (global registry
+	// selection). nil ⇒ invoice downloads return a clean "temporarily unavailable".
+	Storage StorageResolver
 }
 
 type Module struct {
@@ -33,6 +36,9 @@ type Module struct {
 
 func New(d Deps) *Module {
 	svc := NewService(NewRepo(d.Pool), d.Provider, d.Log)
+	if d.Storage != nil {
+		svc.WithStorage(d.Storage)
+	}
 	return &Module{
 		controller:   newController(svc, d.RU, d.Principal),
 		Service:      svc,
@@ -64,5 +70,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		bill.POST("/resume", m.controller.resume)
 		bill.GET("/invoices", m.controller.listInvoices)
 		bill.GET("/invoices/:id", m.controller.getInvoice)
+		bill.GET("/invoices/:id/pdf", m.controller.invoicePDF) // note-01 #11: real downloadable invoice PDF
+
 	}
 }

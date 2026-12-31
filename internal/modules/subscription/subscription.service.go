@@ -13,6 +13,7 @@ import (
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/logging"
 	"servd/backend/internal/platform/money"
+	"servd/backend/internal/platform/pdf"
 	"servd/backend/internal/platform/providers"
 
 	"github.com/google/uuid"
@@ -21,6 +22,7 @@ import (
 type service struct {
 	repo     Repository
 	provider Provider
+	storage  StorageResolver // worker/api-time object store for invoice PDFs; nil ⇒ downloads unavailable
 	log      *slog.Logger
 	now      func() time.Time // injectable clock for deterministic renewal tests
 }
@@ -31,6 +33,11 @@ func NewService(repo Repository, provider Provider, log *slog.Logger) *service {
 
 // WithClock swaps the clock (tests only).
 func (s *service) WithClock(now func() time.Time) *service { s.now = now; return s }
+
+// WithStorage wires the object store used to render/cache/serve invoice PDFs (composition root). The
+// resolver reads the globally-selected BlobStorage impl at call time, so a runtime admin switch takes
+// effect without a restart.
+func (s *service) WithStorage(r StorageResolver) *service { s.storage = r; return s }
 
 // refOrProviderRef picks the provider's own ref for a follow-up VerifyCharge when it returned one,
 // else our reference (providers that key on our reference, e.g. Paystack, verify by it).
@@ -354,6 +361,189 @@ func (s *service) GetInvoice(ctx context.Context, businessID, id uuid.UUID) http
 		return fail[InvoiceView](CodeInvoiceNotFound)
 	}
 	return httpx.Ok(toInvoiceView(inv), CodeInvoiceDetail)
+}
+
+// vatRateBips is the Nigerian VAT rate in basis points (7.5%). Subscription prices are quoted
+// VAT-inclusive, so the invoice splits the stored total into subtotal + VAT for display. When
+// multi-currency/other tax regimes land this becomes a config lookup; it's isolated here.
+const vatRateBips = 750
+
+// splitVATInclusive divides a VAT-inclusive total (minor units) into its subtotal and VAT parts.
+// total = subtotal + vat, vat = round(total * rate / (10000 + rate)). Integer math, no floats.
+func splitVATInclusive(totalMinor int64) (subtotal, vat int64) {
+	vat = (totalMinor*vatRateBips + (10000+vatRateBips)/2) / (10000 + vatRateBips)
+	return totalMinor - vat, vat
+}
+
+// InvoicePDF renders (or re-serves) the invoice as a branded PDF: it loads the invoice, builds the
+// document, stores it in object storage under a deterministic ref, caches that ref on the invoice so
+// a repeat download re-presigns the same object, and returns a short-lived download URL. Owner-scoped
+// (tenant mismatch ⇒ not-found, never a cross-tenant leak).
+func (s *service) InvoicePDF(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[InvoicePdfView] {
+	if s.storage == nil {
+		return fail[InvoicePdfView](CodeStorageUnavailable)
+	}
+	inv, found, err := s.repo.GetInvoice(ctx, businessID, id)
+	if err != nil {
+		return persist[InvoicePdfView]("get invoice", err)
+	}
+	if !found {
+		return fail[InvoicePdfView](CodeInvoiceNotFound)
+	}
+	store, err := s.storage.Storage(ctx)
+	if err != nil {
+		s.log.Warn("invoice pdf: resolve storage", "err", err.Error())
+		return fail[InvoicePdfView](CodeStorageUnavailable)
+	}
+
+	// Deterministic, tenant-scoped ref. The object is immutable once an invoice is paid, so caching by
+	// ref is safe; an "open" invoice re-renders on each download (its state can still change).
+	ref := "invoices/" + businessID.String() + "/" + inv.ID.String() + ".pdf"
+	filename := "servd-invoice-" + shortRef(inv.ID) + ".pdf"
+
+	needsRender := inv.PdfRef == nil || *inv.PdfRef == "" || inv.Status != "paid"
+	if needsRender {
+		businessName, billingEmail, berr := s.repo.InvoiceBillTo(ctx, businessID, id)
+		if berr != nil {
+			return persist[InvoicePdfView]("invoice bill-to", berr)
+		}
+		doc, derr := pdf.BuildInvoice(s.buildInvoiceData(inv, businessName, billingEmail))
+		if derr != nil {
+			return persist[InvoicePdfView]("render invoice pdf", derr)
+		}
+		if err := store.PutObject(ctx, ref, "application/pdf", doc); err != nil {
+			s.log.Warn("invoice pdf: store", "err", err.Error())
+			return fail[InvoicePdfView](CodeStorageUnavailable)
+		}
+		if err := s.repo.SetInvoicePdfRef(ctx, businessID, id, ref); err != nil {
+			// Non-fatal: the object is stored and downloadable; we just failed to cache the ref.
+			s.log.Warn("invoice pdf: cache ref", "err", err.Error())
+		}
+	}
+
+	url, err := store.PresignDownload(ctx, ref, 15*time.Minute)
+	if err != nil {
+		s.log.Warn("invoice pdf: presign", "err", err.Error())
+		return fail[InvoicePdfView](CodeStorageUnavailable)
+	}
+	return httpx.Ok(InvoicePdfView{DownloadURL: url, Filename: filename, ContentType: "application/pdf"}, CodeInvoicePdfReady)
+}
+
+// buildInvoiceData maps a db.Invoice (+ bill-to) onto the pdf package's typed InvoiceData, formatting
+// every value to final display text and splitting the VAT-inclusive total.
+func (s *service) buildInvoiceData(inv db.Invoice, businessName string, billingEmail *string) pdf.InvoiceData {
+	cur := money.Currency(inv.Currency)
+	subtotal, vat := splitVATInclusive(inv.AmountMinor)
+
+	planName := "Subscription"
+	if inv.PlanName != nil && *inv.PlanName != "" {
+		planName = *inv.PlanName
+	}
+	if inv.Cycle != nil && *inv.Cycle != "" {
+		planName += " — " + cycleLabel(*inv.Cycle)
+	}
+
+	data := pdf.InvoiceData{
+		Number:       "SRV-" + shortRef(inv.ID),
+		Status:       inv.Status,
+		IssuedAt:     inv.CreatedAt,
+		BusinessName: businessName,
+		PlanName:     planName,
+		PeriodLabel:  humanRange(inv.PeriodStart, inv.PeriodEnd),
+		Subtotal:     fmtMoney(money.New(subtotal, cur)),
+		VatLabel:     "VAT (7.5%)",
+		VatAmount:    fmtMoney(money.New(vat, cur)),
+		Total:        fmtMoney(money.New(inv.AmountMinor, cur)),
+	}
+	if billingEmail != nil {
+		data.BillingEmail = *billingEmail
+	}
+	if inv.Status == "paid" {
+		paid := inv.CreatedAt
+		data.PaidAt = &paid
+		data.NextRenewal = inv.PeriodEnd.Format("2 January 2006")
+	}
+	return data
+}
+
+// shortRef renders the first segment of a UUID as an uppercase invoice suffix (stable, readable).
+func shortRef(id uuid.UUID) string {
+	s := strings.ToUpper(id.String())
+	if i := strings.IndexByte(s, '-'); i > 0 {
+		return s[:i]
+	}
+	return s
+}
+
+// cycleLabel turns a billing cycle code into a display word.
+func cycleLabel(cycle string) string {
+	switch cycle {
+	case "monthly":
+		return "Monthly"
+	case "quarterly":
+		return "Quarterly"
+	case "annual", "yearly":
+		return "Annual"
+	default:
+		return strings.Title(cycle) //nolint:staticcheck // display-only, ASCII cycle codes
+	}
+}
+
+// humanRange formats a billing period as "2 Jan – 1 Feb 2027".
+func humanRange(from, to time.Time) string {
+	from, to = from.UTC(), to.UTC()
+	if from.Year() == to.Year() {
+		return from.Format("2 Jan") + " – " + to.Format("2 Jan 2006")
+	}
+	return from.Format("2 Jan 2006") + " – " + to.Format("2 Jan 2006")
+}
+
+// fmtMoney renders Money for the PDF as "NGN 25,000" (the maroto core font has no ₦ glyph, so the
+// printed invoice uses the ISO code prefix — unambiguous and always renders). Minor units show only
+// when non-zero (Nigerian subscription prices are whole naira today).
+func fmtMoney(m money.Money) string {
+	minor := m.Amount()
+	neg := minor < 0
+	if neg {
+		minor = -minor
+	}
+	major := minor / 100
+	kobo := minor % 100
+	s := groupThousands(major)
+	if kobo != 0 {
+		s += "." + twoDigits(kobo)
+	}
+	sym := string(m.Currency()) + " "
+	if neg {
+		return "-" + sym + s
+	}
+	return sym + s
+}
+
+func groupThousands(n int64) string {
+	in := strconv.FormatInt(n, 10)
+	if len(in) <= 3 {
+		return in
+	}
+	var out []byte
+	pre := len(in) % 3
+	if pre > 0 {
+		out = append(out, in[:pre]...)
+	}
+	for i := pre; i < len(in); i += 3 {
+		if len(out) > 0 {
+			out = append(out, ',')
+		}
+		out = append(out, in[i:i+3]...)
+	}
+	return string(out)
+}
+
+func twoDigits(n int64) string {
+	if n < 10 {
+		return "0" + strconv.FormatInt(n, 10)
+	}
+	return strconv.FormatInt(n, 10)
 }
 
 // ============================ feature gate (Service seam) ============================

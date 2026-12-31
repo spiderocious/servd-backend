@@ -1,0 +1,16 @@
+Welcome to Servd, {{.Name}}
+Your account is ready
+
+Hello {{.Name}},
+
+Your Servd account for {{.RestaurantName}} is set up. Next, verify your email and start your free trial to unlock everything, including AI Snap menu.
+
+Go to dashboard: {{.DashboardURL}}
+
+Didn't create this account? You can safely ignore this email.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because someone created a Servd account with this address.

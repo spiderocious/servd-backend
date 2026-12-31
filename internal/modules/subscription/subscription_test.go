@@ -212,6 +212,12 @@ func (f *fakeRepo) GetInvoice(ctx context.Context, businessID, id uuid.UUID) (db
 	}
 	return db.Invoice{}, false, nil
 }
+func (f *fakeRepo) InvoiceBillTo(ctx context.Context, businessID, id uuid.UUID) (string, *string, error) {
+	return "Test Restaurant", nil, nil
+}
+func (f *fakeRepo) SetInvoicePdfRef(ctx context.Context, businessID, id uuid.UUID, ref string) error {
+	return nil
+}
 
 // fakeTx records enqueues; its Tx() returns nil (no renewal path runs in these tests).
 type fakeTx struct{ f *fakeRepo }

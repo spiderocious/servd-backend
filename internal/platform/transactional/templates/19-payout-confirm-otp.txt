@@ -1,0 +1,16 @@
+Confirm your payout account
+Code expires in 10 minutes
+
+Hello {{.Name}},
+
+Enter this code in Servd to confirm a new payout bank account for {{.RestaurantName}}. Payments will go to the new account once confirmed.
+
+    {{.Code}}
+
+If you didn't try to add a payout account, ignore this email and review your account security — someone may have your sign-in.
+
+Served with care, the Servd team
+--
+Servd · Order and pay from the table
+getservd.io · Help centre: {{.SiteURL}}/help · Privacy: {{.SiteURL}}/privacy
+You're receiving this because a new payout account was requested on your Servd account.

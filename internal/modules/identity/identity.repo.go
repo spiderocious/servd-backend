@@ -97,9 +97,9 @@ func (r *pgRepo) GetDefaultBranch(ctx context.Context, businessID uuid.UUID) (Br
 
 // --- roles ---
 
-func (r *pgRepo) CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool, description *string) (RoleRow, error) {
+func (r *pgRepo) CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool, description *string, apps []string) (RoleRow, error) {
 	return r.q.CreateRole(ctx, db.CreateRoleParams{
-		BusinessID: businessID, Name: name, Kind: kind, Permissions: perms, BranchOnly: branchOnly, Description: description,
+		BusinessID: businessID, Name: name, Kind: kind, Permissions: perms, BranchOnly: branchOnly, Description: description, Apps: appsOrEmpty(apps),
 	})
 }
 
@@ -119,9 +119,9 @@ func (r *pgRepo) GetRole(ctx context.Context, businessID, roleID uuid.UUID) (Rol
 	return row, err == nil, err
 }
 
-func (r *pgRepo) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, name string, perms []string, branchOnly bool, description *string) (RoleRow, error) {
+func (r *pgRepo) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, name string, perms []string, branchOnly bool, description *string, apps []string) (RoleRow, error) {
 	return r.q.UpdateRole(ctx, db.UpdateRoleParams{
-		ID: roleID, BusinessID: businessID, Name: name, Permissions: perms, BranchOnly: branchOnly, Description: description,
+		ID: roleID, BusinessID: businessID, Name: name, Permissions: perms, BranchOnly: branchOnly, Description: description, Apps: appsOrEmpty(apps),
 	})
 }
 

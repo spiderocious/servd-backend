@@ -262,6 +262,32 @@ func (q *Queries) GetInvoice(ctx context.Context, arg GetInvoiceParams) (Invoice
 	return i, err
 }
 
+const getInvoiceBusinessName = `-- name: GetInvoiceBusinessName :one
+SELECT b.name AS business_name, s.billing_email
+FROM invoices i
+JOIN businesses b ON b.id = i.business_id
+JOIN subscriptions s ON s.id = i.subscription_id
+WHERE i.id = $1 AND i.business_id = $2
+`
+
+type GetInvoiceBusinessNameParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+type GetInvoiceBusinessNameRow struct {
+	BusinessName string
+	BillingEmail *string
+}
+
+// The business display name + billing contact for the invoice header (bill-to block).
+func (q *Queries) GetInvoiceBusinessName(ctx context.Context, arg GetInvoiceBusinessNameParams) (GetInvoiceBusinessNameRow, error) {
+	row := q.db.QueryRow(ctx, getInvoiceBusinessName, arg.ID, arg.BusinessID)
+	var i GetInvoiceBusinessNameRow
+	err := row.Scan(&i.BusinessName, &i.BillingEmail)
+	return i, err
+}
+
 const getPlan = `-- name: GetPlan :one
 SELECT id, code, name, currency, prices, limits, features, sort_order, active, created_at FROM plans WHERE id = $1
 `
@@ -856,6 +882,43 @@ func (q *Queries) ScheduleSubscriptionCancel(ctx context.Context, arg ScheduleSu
 		&i.CardCustomerRef,
 		&i.RemainderMinor,
 		&i.PendingChargeRef,
+	)
+	return i, err
+}
+
+const setInvoicePdfRef = `-- name: SetInvoicePdfRef :one
+UPDATE invoices SET pdf_ref = $1
+WHERE id = $2 AND business_id = $3
+RETURNING id, subscription_id, business_id, amount_minor, currency, period_start, period_end, status, payment_id, pdf_ref, created_at, plan_code, plan_name, cycle, charge_kind
+`
+
+type SetInvoicePdfRefParams struct {
+	PdfRef     *string
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+// Cache the object-storage ref of the rendered invoice PDF so a re-download re-presigns the SAME
+// object rather than re-rendering (invoice-PDF download endpoint, note-01 #11).
+func (q *Queries) SetInvoicePdfRef(ctx context.Context, arg SetInvoicePdfRefParams) (Invoice, error) {
+	row := q.db.QueryRow(ctx, setInvoicePdfRef, arg.PdfRef, arg.ID, arg.BusinessID)
+	var i Invoice
+	err := row.Scan(
+		&i.ID,
+		&i.SubscriptionID,
+		&i.BusinessID,
+		&i.AmountMinor,
+		&i.Currency,
+		&i.PeriodStart,
+		&i.PeriodEnd,
+		&i.Status,
+		&i.PaymentID,
+		&i.PdfRef,
+		&i.CreatedAt,
+		&i.PlanCode,
+		&i.PlanName,
+		&i.Cycle,
+		&i.ChargeKind,
 	)
 	return i, err
 }

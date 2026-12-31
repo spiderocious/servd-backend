@@ -264,6 +264,11 @@ func (s *service) placeInScope(ctx context.Context, scope GuestScope, req PlaceO
 		return failFields[OrderView](CodeValidation, map[string]string{"guestPhone": "must be a valid phone number (digits, optional leading +, up to 20 characters)"})
 	}
 
+	guestEmail, emailOK := cleanGuestEmail(req.GuestEmail)
+	if !emailOK {
+		return failFields[OrderView](CodeValidation, map[string]string{"guestEmail": "must be a valid email address"})
+	}
+
 	// Sprint 019 S1: the order's payment mode follows the table's pay_timing ("before" ⇒ prepaid via
 	// the existing hosted_url checkout; "after" ⇒ today's dine-in default). A read failure falls back
 	// to "after" so placement never breaks on this.
@@ -345,6 +350,7 @@ func (s *service) placeInScope(ctx context.Context, scope GuestScope, req PlaceO
 			Note:               req.Note,
 			GuestName:          guestName,
 			GuestPhone:         guestPhone,
+			GuestEmail:         guestEmail,
 		})
 		if err != nil {
 			return err
@@ -1325,6 +1331,26 @@ const maxGuestName = 40
 
 // cleanGuestName trims and collapses whitespace in the optional guest name. A nil or blank name is
 // fine (nil, true); a name over maxGuestName runes or with control characters is rejected.
+// cleanGuestEmail trims the optional guest email. A nil/blank email is fine (nil, true); a non-empty
+// value must look like an email (contain "@" and a dot after it) and be <= 254 chars, else rejected.
+func cleanGuestEmail(in *string) (*string, bool) {
+	if in == nil {
+		return nil, true
+	}
+	email := strings.TrimSpace(*in)
+	if email == "" {
+		return nil, true
+	}
+	if len(email) > 254 {
+		return nil, false
+	}
+	at := strings.IndexByte(email, '@')
+	if at <= 0 || at == len(email)-1 || !strings.Contains(email[at:], ".") {
+		return nil, false
+	}
+	return &email, true
+}
+
 func cleanGuestName(in *string) (*string, bool) {
 	if in == nil {
 		return nil, true

@@ -197,3 +197,17 @@ func (ct *controller) getInvoice(c *gin.Context) {
 	}
 	httpx.Result(ct.ru, c, ct.svc.GetInvoice(c.Request.Context(), biz, id))
 }
+
+// invoicePDF renders/serves the invoice as a branded PDF and returns a short-lived presigned download
+// URL (the client opens downloadUrl). Owner-scoped; a tenant mismatch is a not-found.
+func (ct *controller) invoicePDF(c *gin.Context) {
+	biz, ok := ct.biz(c)
+	if !ok {
+		return
+	}
+	id, ok := ct.idParam(c, "id")
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.InvoicePDF(c.Request.Context(), biz, id))
+}

@@ -13,4 +13,8 @@ const (
 	EventRoleUpdated = "identity.role.updated"
 	// EventDeviceLocked — a POS device was locked (too many PIN failures or manual lock).
 	EventDeviceLocked = "identity.device.locked"
+	// EventNewSignIn — an owner signed in. Drives the "new sign-in" security email (06). Best-effort,
+	// emitted outside the login tx; the email dedupes per (business + device) so the same device does
+	// not re-alert on every login.
+	EventNewSignIn = "identity.new_sign_in"
 )

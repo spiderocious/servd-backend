@@ -59,6 +59,9 @@ type PlaceOrderReq struct {
 	// F3). Optional; normalised/validated in placeInScope. It is the grouping key for the Customers
 	// section — orders with the same normalised phone roll up into one customer.
 	GuestPhone *string `json:"guestPhone"`
+	// GuestEmail is the email a guest may optionally give at checkout to receive the receipt (email 17,
+	// sprint 019 F4). Optional; trimmed/validated in placeInScope. NULL ⇒ no receipt email is sent.
+	GuestEmail *string `json:"guestEmail"`
 }
 
 // StaffPlaceOrderReq is the body a waiter sends to place an order on behalf of a table ("add to

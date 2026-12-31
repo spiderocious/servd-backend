@@ -59,7 +59,7 @@ func event(t *testing.T, p Payload, age time.Duration) outbox.Event {
 
 func setup(codes fakeCodes) (*Dispatcher, fakeResolver) {
 	r := fakeResolver{otp: &fakeOtp{}, mail: &fakeMail{}}
-	return NewDispatcher(codes, r, slog.Default()), r
+	return NewDispatcher(codes, r, "https://getservd.io/email", "https://getservd.io", "https://accounts.getservd.io", slog.Default()), r
 }
 
 func TestDispatch_SendsLiveCode(t *testing.T) {
@@ -91,8 +91,13 @@ func TestDispatch_PayoutAccountUsesEmailerWithOwnWording(t *testing.T) {
 		t.Fatalf("payout-account code must go by email only: mail=%d otp=%d", len(r.mail.sent), len(r.otp.sent))
 	}
 	m := r.mail.sent[0]
-	if !strings.Contains(m.Subject, "payout") || !strings.Contains(m.Text, "246810") || strings.Contains(strings.ToLower(m.Text), "sign-in") {
-		t.Fatalf("unexpected email: %+v", m)
+	// Designed payout-confirm template (sprint 019 F4 · email 19): code in both bodies, payout wording,
+	// a security warning. Distinct from the admin sign-in email by its subject + body.
+	if !strings.Contains(m.Subject, "payout") || !strings.Contains(m.Text, "246810") || !strings.Contains(m.HTML, "246810") {
+		t.Fatalf("unexpected email subject/code: %+v", m)
+	}
+	if !strings.Contains(strings.ToLower(m.Text), "payout") {
+		t.Fatalf("payout-confirm email should mention payout: %q", m.Text)
 	}
 }
 

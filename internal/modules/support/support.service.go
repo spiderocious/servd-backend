@@ -11,6 +11,7 @@ import (
 
 	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/httpx"
+	"servd/backend/internal/platform/transactional"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -36,9 +37,11 @@ type Repository interface {
 	UserContact(ctx context.Context, userID uuid.UUID) (name, email string, err error)
 }
 
-// Mailer sends a plain-text email (best-effort, never blocks a request on the provider).
+// Mailer sends email best-effort (never blocks a request on the provider). Send is plain-text (team
+// inbox); SendDesigned renders a designed transactional template (customer-facing ack/reply).
 type Mailer interface {
 	Send(ctx context.Context, to []string, subject, text string)
+	SendDesigned(ctx context.Context, to []string, kind string, data any)
 }
 
 // Notifier tells a business's open apps something changed (the unread badge) — an outbox event → SSE.
@@ -206,8 +209,11 @@ func (s *service) Create(ctx context.Context, from Sender, in CreateInput) httpx
 		}
 		s.mail.Send(ctx, s.team, fmt.Sprintf("[Support %s] %s — %s", row.Ref, topicLabels[row.Topic], name), team)
 		if to := s.senderEmail(ctx, from, contact); to != "" {
-			s.mail.Send(ctx, []string{to}, fmt.Sprintf("We got your message — %s", row.Ref),
-				fmt.Sprintf("Hi %s,\n\nThanks for reaching out. We’ve received your message and will reply here soon.\n\nYour reference: %s\n\nYou wrote:\n%s\n\n— Servd support\n", name, row.Ref, msg))
+			s.mail.SendDesigned(ctx, []string{to}, "20-support-ack", transactional.SupportAckData{
+				Common:    transactional.Common{Name: firstName(name)},
+				Reference: row.Ref,
+				Message:   msg,
+			})
 		}
 	}
 	v := View{Ref: row.Ref, Name: row.Name}
@@ -524,12 +530,13 @@ func (s *service) AdminReply(ctx context.Context, who Admin, id uuid.UUID, in Re
 			owner.UserID = uuid.UUID(t2.UserID.Bytes)
 		}
 		if to := s.senderEmail(ctx, owner, t2.Contact); to != "" {
-			link := ""
-			if s.appURL != "" {
-				link = "\n\nOpen the conversation: " + s.appURL + "/owner/more\n"
-			}
-			s.mail.Send(ctx, []string{to}, fmt.Sprintf("Servd support replied — %s", t2.Ref),
-				fmt.Sprintf("Hi %s,\n\n%s\n\n— %s, Servd support\nReference: %s%s", t2.Name, body, who.Name, t2.Ref, link))
+			s.mail.SendDesigned(ctx, []string{to}, "21-support-reply", transactional.SupportReplyData{
+				Common:          transactional.Common{Name: firstName(t2.Name)},
+				Reference:       t2.Ref,
+				AgentName:       who.Name,
+				Body:            body,
+				ConversationURL: s.appURL + "/owner/more",
+			})
 		}
 	}
 	if s.notify != nil && t2.BusinessID.Valid {
@@ -597,4 +604,13 @@ func (s *service) AdminNote(ctx context.Context, who Admin, id uuid.UUID, in Not
 		return httpx.Err[AdminDetailView](httpx.NewFailure(CodePersist).WithDiagnostic("detail: " + err.Error()))
 	}
 	return httpx.Ok(d, CodeNoteAdded)
+}
+
+// firstName returns the leading word of a full name (for the email greeting). "" stays "".
+func firstName(name string) string {
+	name = strings.TrimSpace(name)
+	if i := strings.IndexByte(name, ' '); i > 0 {
+		return name[:i]
+	}
+	return name
 }

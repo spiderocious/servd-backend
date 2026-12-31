@@ -22,6 +22,7 @@ import (
 	"servd/backend/internal/platform/logging"
 	"servd/backend/internal/platform/outbox"
 	"servd/backend/internal/platform/providers"
+	"servd/backend/internal/platform/transactional"
 )
 
 // Kind is the outbox event kind for an OTP delivery request.
@@ -75,15 +76,20 @@ const codeTTL = 10 * time.Minute
 // error so the outbox backs off and retries; permanent ones (bad payload, code gone/expired) are
 // logged and dropped (nil) so they don't loop.
 type Dispatcher struct {
-	codes     CodeReader
-	providers Resolver
-	log       *slog.Logger
-	now       func() time.Time
+	codes       CodeReader
+	providers   Resolver
+	assetBase   string
+	siteURL     string
+	accountsURL string
+	log         *slog.Logger
+	now         func() time.Time
 }
 
-// NewDispatcher builds the OTP delivery dispatcher.
-func NewDispatcher(codes CodeReader, pr Resolver, log *slog.Logger) *Dispatcher {
-	return &Dispatcher{codes: codes, providers: pr, log: log, now: time.Now}
+// NewDispatcher builds the OTP delivery dispatcher. assetBase/siteURL feed the designed OTP email
+// templates (sprint 019 F4 · email 01 for admin sign-in, 19 for payout-account confirmation);
+// accountsURL is the login front door the 01 "verify with one click" link targets (domains.md).
+func NewDispatcher(codes CodeReader, pr Resolver, assetBase, siteURL, accountsURL string, log *slog.Logger) *Dispatcher {
+	return &Dispatcher{codes: codes, providers: pr, assetBase: assetBase, siteURL: siteURL, accountsURL: accountsURL, log: log, now: time.Now}
 }
 
 // Dispatch implements outbox.Dispatcher for Kind.
@@ -121,23 +127,25 @@ func (d *Dispatcher) send(ctx context.Context, p Payload, code string) error {
 		if err != nil {
 			return fmt.Errorf("otp delivery: resolve email provider: %w", err)
 		}
-		return em.SendEmail(ctx, providers.Email{
-			To:      []string{p.To},
-			Subject: "Your Servd admin sign-in code",
-			Text:    "Your Servd admin console sign-in code is " + code + ". It expires in 10 minutes.",
-		})
+		r, err := transactional.VerifyOTP(code, p.To, d.assetBase, d.siteURL, d.accountsURL)
+		if err != nil {
+			return fmt.Errorf("otp delivery: render admin verify: %w", err)
+		}
+		return em.SendEmail(ctx, providers.Email{To: []string{p.To}, Subject: "Your Servd admin sign-in code", HTML: r.HTML, Text: r.Text})
 	case PurposePayoutAccount:
 		em, err := d.providers.Email(ctx)
 		if err != nil {
 			return fmt.Errorf("otp delivery: resolve email provider: %w", err)
 		}
-		return em.SendEmail(ctx, providers.Email{
-			To:      []string{p.To},
-			Subject: "Confirm your new Servd payout account",
-			Text: "Your code to confirm a new payout bank account on Servd is " + code +
-				". It expires in 10 minutes. If you didn't try to add a payout account, ignore this email " +
-				"and consider reviewing your account security.",
+		r, err := transactional.Render("19-payout-confirm-otp", transactional.PayoutConfirmOTPData{
+			Common:         transactional.Common{AssetBase: d.assetBase, SiteURL: d.siteURL},
+			RestaurantName: "your restaurant",
+			Code:           code,
 		})
+		if err != nil {
+			return fmt.Errorf("otp delivery: render payout-confirm: %w", err)
+		}
+		return em.SendEmail(ctx, providers.Email{To: []string{p.To}, Subject: r.Subject, HTML: r.HTML, Text: r.Text})
 	default:
 		sender, err := d.providers.OTP(ctx)
 		if err != nil {

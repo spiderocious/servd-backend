@@ -41,6 +41,17 @@ type service struct {
 	pins *pinref.Store
 	// now is the clock (tests inject one); the schedule is evaluated in Lagos time.
 	now func() time.Time
+	// accountChanged emits a best-effort outbox event when the default payout account changes (drives
+	// the 16 "payout account changed" security email). Carries the previous → new account. nil ⇒ off.
+	accountChanged func(ctx context.Context, businessID uuid.UUID, payload any)
+}
+
+// SetAccountChangedEvent wires the best-effort payout-account-changed outbox emitter (16 email). nil
+// is ignored. Set at the composition root to a standalone pool enqueue.
+func (s *service) SetAccountChangedEvent(fn func(ctx context.Context, businessID uuid.UUID, payload any)) {
+	if fn != nil {
+		s.accountChanged = fn
+	}
 }
 
 // WithPinStore wires the PIN reference store.

@@ -9,6 +9,7 @@ import (
 	"servd/backend/internal/platform/messages"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 	"servd/backend/internal/platform/pinref"
@@ -93,6 +94,12 @@ func New(d Deps) *Module {
 // PinGuard returns the route guard demanding a valid PIN reference for `purpose` (a no-op when the business has no
 // PIN). Exported so other modules (wallet auto-payout settings) protect their routes with the same infrastructure.
 func (m *Module) PinGuard(purpose string) gin.HandlerFunc { return m.pinGuard.Require(purpose) }
+
+// SetAccountChangedEvent wires the best-effort payout-account-changed outbox emitter (16 email). Set
+// at the composition root to a standalone pool enqueue. nil is ignored.
+func (m *Module) SetAccountChangedEvent(fn func(ctx context.Context, businessID uuid.UUID, payload any)) {
+	m.svc.SetAccountChangedEvent(fn)
+}
 
 func (m *Module) Init(ctx context.Context) error {
 	return messages.MustHave(append(requiredMessageKeys(), pinref.RequiredMessageKeys()...)...)

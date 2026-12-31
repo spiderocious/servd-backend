@@ -108,8 +108,8 @@ func (f *fakeRepo) DeleteStaff(ctx context.Context, businessID, userID uuid.UUID
 	}
 	return 1, nil
 }
-func (f *fakeRepo) CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool, description *string) (RoleRow, error) {
-	r := RoleRow{ID: uuid.New(), BusinessID: businessID, Name: name, Kind: kind, Permissions: perms, BranchOnly: branchOnly, Description: description}
+func (f *fakeRepo) CreateRole(ctx context.Context, businessID uuid.UUID, name, kind string, perms []string, branchOnly bool, description *string, apps []string) (RoleRow, error) {
+	r := RoleRow{ID: uuid.New(), BusinessID: businessID, Name: name, Kind: kind, Permissions: perms, BranchOnly: branchOnly, Description: description, Apps: apps}
 	f.roles[r.ID] = r
 	if kind == "custom" {
 		f.customN++
@@ -342,8 +342,9 @@ func (f *fakeRepo) GetRole(ctx context.Context, businessID, roleID uuid.UUID) (R
 	}
 	return r, true, nil
 }
-func (f *fakeRepo) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, name string, perms []string, branchOnly bool, description *string) (RoleRow, error) {
+func (f *fakeRepo) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, name string, perms []string, branchOnly bool, description *string, apps []string) (RoleRow, error) {
 	r := f.roles[roleID]
+	r.Apps = apps
 	r.Permissions = perms
 	r.BranchOnly = branchOnly
 	r.Description = description
@@ -772,7 +773,7 @@ func TestUpdateRole_OwnerImmutable(t *testing.T) {
 	repo := newFakeRepo()
 	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
 	biz := uuid.New()
-	ownerRole, _ := repo.CreateRole(context.Background(), biz, "Owner", "owner", nil, false, nil)
+	ownerRole, _ := repo.CreateRole(context.Background(), biz, "Owner", "owner", nil, false, nil, nil)
 	res := svc.UpdateRole(context.Background(), biz, ownerRole.ID, RoleInput{Name: "Hacked"})
 	if res.IsOk() || res.Failure().Code.Identity != CodeRoleLimit.Identity {
 		t.Fatalf("owner role must be immutable, got %+v", res)
