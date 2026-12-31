@@ -1,6 +1,8 @@
 package payout
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"log/slog"
 	"time"
@@ -108,7 +110,7 @@ func (m *Module) Init(ctx context.Context) error {
 // Register mounts the payout routes (RFC §10 owner payouts + §6h bank reference).
 func (m *Module) Register(r *gin.RouterGroup) {
 	// public bank list for the payout-account form.
-	r.GET("/ref/banks", m.controller.banks)
+	r.GET("/ref/banks", cosmos.Public(), m.controller.banks)
 
 	// staff payout REQUEST (a manager asks; the owner approves with their PIN). Mounted only when the
 	// permission gate is wired.
@@ -118,7 +120,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		if m.requireActive != nil {
 			staff.Use(m.requireActive)
 		}
-		staff.POST("/payout-requests", m.controller.requestAsManager)
+		staff.POST("/payout-requests", cosmos.Require(catalogue.PermFinancePayoutsRequestStaff), m.controller.requestAsManager)
 	}
 
 	// owner billing/payouts namespace — auth + owner audience. Accounts + balance live under their
@@ -131,29 +133,29 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	}
 	{
 		// the payouts collection
-		owner.GET("/payouts", m.controller.listPayouts)
-		owner.POST("/payouts", m.PinGuard(pinref.PurposeRequest), m.controller.request)
-		owner.GET("/payouts/:id", m.controller.getPayout)
-		owner.POST("/payouts/:id/approve", m.PinGuard(pinref.PurposeApprove), m.controller.approve)
-		owner.POST("/payouts/:id/reject", m.controller.reject)
+		owner.GET("/payouts", cosmos.Require(catalogue.PermFinancePayoutsList), m.controller.listPayouts)
+		owner.POST("/payouts", cosmos.Require(catalogue.PermFinancePayoutsRequest), m.PinGuard(pinref.PurposeRequest), m.controller.request)
+		owner.GET("/payouts/:id", cosmos.Require(catalogue.PermFinancePayoutsList), m.controller.getPayout)
+		owner.POST("/payouts/:id/approve", cosmos.Require(catalogue.PermFinancePayoutsApprove), m.PinGuard(pinref.PurposeApprove), m.controller.approve)
+		owner.POST("/payouts/:id/reject", cosmos.Require(catalogue.PermFinancePayoutsReject), m.controller.reject)
 
 		// available balance (RFC §6d.iv)
-		owner.GET("/payout-balance", m.controller.balance)
+		owner.GET("/payout-balance", cosmos.Require(catalogue.PermFinanceBalanceView), m.controller.balance)
 
 		// payout PIN (C-08): status + set/change (the PIN itself is never returned)
-		owner.GET("/payout-pin", m.controller.pinStatus)
-		owner.PUT("/payout-pin", m.PinGuard(pinref.PurposePinChange), m.controller.setPin)
-		owner.POST("/payout-pin/verify", m.controller.verifyPin)
+		owner.GET("/payout-pin", cosmos.Require(catalogue.PermFinancePayoutPinStatus), m.controller.pinStatus)
+		owner.PUT("/payout-pin", cosmos.Require(catalogue.PermFinancePayoutPinSet), m.PinGuard(pinref.PurposePinChange), m.controller.setPin)
+		owner.POST("/payout-pin/verify", cosmos.Require(catalogue.PermFinancePayoutPinVerify), m.controller.verifyPin)
 
 		// payout accounts
-		owner.GET("/payout-accounts", m.controller.listAccounts)
+		owner.GET("/payout-accounts", cosmos.Require(catalogue.PermFinanceAccountsList), m.controller.listAccounts)
 		// adding an account is two steps: POST (re-validate + email a code) then /confirm (verify → save).
-		owner.POST("/payout-accounts", m.controller.addAccount)
-		owner.POST("/payout-accounts/confirm", m.controller.confirmAccount)
-		owner.POST("/payout-accounts/resend", m.controller.resendAccountOTP)
-		owner.PATCH("/payout-accounts/:id/default", m.PinGuard(pinref.PurposeDefaultAccount), m.controller.setDefaultAccount)
+		owner.POST("/payout-accounts", cosmos.Require(catalogue.PermFinanceAccountsAdd), m.controller.addAccount)
+		owner.POST("/payout-accounts/confirm", cosmos.Require(catalogue.PermFinanceAccountsAdd), m.controller.confirmAccount)
+		owner.POST("/payout-accounts/resend", cosmos.Require(catalogue.PermFinanceAccountsAdd), m.controller.resendAccountOTP)
+		owner.PATCH("/payout-accounts/:id/default", cosmos.Require(catalogue.PermFinanceAccountsSetDefault), m.PinGuard(pinref.PurposeDefaultAccount), m.controller.setDefaultAccount)
 		// name-enquiry lives under its own prefix so 'resolve' doesn't collide with the :id wildcard.
-		owner.POST("/resolve-account", m.controller.resolve)
+		owner.POST("/resolve-account", cosmos.Require(catalogue.PermFinanceAccountsAdd), m.controller.resolve)
 	}
 }
 

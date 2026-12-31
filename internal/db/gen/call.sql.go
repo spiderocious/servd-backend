@@ -364,26 +364,30 @@ func (q *Queries) LastGuestCallForTable(ctx context.Context, tableID pgtype.UUID
 
 const listCallsForBranch = `-- name: ListCallsForBranch :many
 SELECT id, business_id, branch_id, table_id, area_id, status, reason_id, note, source, estimate_seconds, linked_order_id, accepted_by, created_at, accepted_at, done_at, cancelled_at FROM calls
-WHERE branch_id = $1
-  AND ($2::text IS NULL OR status = $2)
+WHERE business_id = $1
+  AND branch_id = $2
+  AND ($3::text IS NULL OR status = $3)
   -- A-04: a waiter who passed a call never sees it come back to them (it stays in the pool for others).
-  AND ($3::uuid IS NULL OR NOT (
+  AND ($4::uuid IS NULL OR NOT (
         status = 'waiting'
-        AND EXISTS (SELECT 1 FROM call_passes cp WHERE cp.call_id = calls.id AND cp.staff_id = $3::uuid)))
-ORDER BY created_at DESC LIMIT $4
+        AND EXISTS (SELECT 1 FROM call_passes cp WHERE cp.call_id = calls.id AND cp.staff_id = $4::uuid)))
+ORDER BY created_at DESC LIMIT $5
 `
 
 type ListCallsForBranchParams struct {
-	BranchID uuid.UUID
-	Status   *string
-	Viewer   pgtype.UUID
-	Lim      int32
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+	Status     *string
+	Viewer     pgtype.UUID
+	Lim        int32
 }
 
-// Waiter/owner board: waiting + accepted + recently done, newest activity first. The service filters
+// Waiter/owner board: waiting + accepted + recently done, newest activity first. Tenant-scoped on
+// business_id AND branch_id (F-024: a foreign branch UUID must return nothing). The service filters
 // by area for a waiter and by the "mine" lens using accepted_by.
 func (q *Queries) ListCallsForBranch(ctx context.Context, arg ListCallsForBranchParams) ([]Call, error) {
 	rows, err := q.db.Query(ctx, listCallsForBranch,
+		arg.BusinessID,
 		arg.BranchID,
 		arg.Status,
 		arg.Viewer,
@@ -455,11 +459,17 @@ func (q *Queries) ListPasses(ctx context.Context, callID uuid.UUID) ([]CallPass,
 }
 
 const listWaitingCallsForBranch = `-- name: ListWaitingCallsForBranch :many
-SELECT id, business_id, branch_id, table_id, area_id, status, reason_id, note, source, estimate_seconds, linked_order_id, accepted_by, created_at, accepted_at, done_at, cancelled_at FROM calls WHERE branch_id = $1 AND status = 'waiting' ORDER BY created_at
+SELECT id, business_id, branch_id, table_id, area_id, status, reason_id, note, source, estimate_seconds, linked_order_id, accepted_by, created_at, accepted_at, done_at, cancelled_at FROM calls WHERE business_id = $1 AND branch_id = $2 AND status = 'waiting' ORDER BY created_at
 `
 
-func (q *Queries) ListWaitingCallsForBranch(ctx context.Context, branchID uuid.UUID) ([]Call, error) {
-	rows, err := q.db.Query(ctx, listWaitingCallsForBranch, branchID)
+type ListWaitingCallsForBranchParams struct {
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+}
+
+// Tenant-scoped on business_id + branch_id (F-024).
+func (q *Queries) ListWaitingCallsForBranch(ctx context.Context, arg ListWaitingCallsForBranchParams) ([]Call, error) {
+	rows, err := q.db.Query(ctx, listWaitingCallsForBranch, arg.BusinessID, arg.BranchID)
 	if err != nil {
 		return nil, err
 	}

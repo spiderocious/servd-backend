@@ -3,6 +3,7 @@ package identity
 import (
 	"strings"
 
+	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
 
@@ -223,6 +224,22 @@ func (ct *controller) me(c *gin.Context) {
 
 // --- PIN ---
 
+// pinTarget decides whose PIN a request may act on (F-002). The body's userId used to be trusted, so any
+// logged-in staff member could set the owner's PIN or burn a colleague's attempts. A request now acts on
+// the CALLER by default; acting on someone else is allowed only when allowOthers is set (PIN reset) and the
+// caller is the owner or holds manage-staff.
+func pinTarget(p Principal, bodyUserID string, allowOthers bool) (string, bool) {
+	own := p.UserID.String()
+	target := strings.TrimSpace(bodyUserID)
+	if target == "" || target == own {
+		return own, true
+	}
+	if allowOthers && (p.Audience == auth.AudOwner || p.HasPerm(auth.PermManageStaff)) {
+		return target, true
+	}
+	return "", false
+}
+
 func (ct *controller) setPIN(c *gin.Context) {
 	p, ok := CurrentPrincipal(c)
 	if !ok {
@@ -233,6 +250,12 @@ func (ct *controller) setPIN(c *gin.Context) {
 	if !ct.bindJSON(c, &in) {
 		return
 	}
+	target, allowed := pinTarget(p, in.UserID, true)
+	if !allowed {
+		ct.ru.FailCode(c, codes.Forbidden)
+		return
+	}
+	in.UserID = target
 	httpx.Result(ct.ru, c, ct.svc.SetPIN(c.Request.Context(), p.BusinessID, in))
 }
 
@@ -246,6 +269,13 @@ func (ct *controller) verifyPIN(c *gin.Context) {
 	if !ct.bindJSON(c, &in) {
 		return
 	}
+	// Verification is always for the caller (re-lock / step-up); nobody probes a colleague's PIN.
+	target, allowed := pinTarget(p, in.UserID, false)
+	if !allowed {
+		ct.ru.FailCode(c, codes.Forbidden)
+		return
+	}
+	in.UserID = target
 	httpx.Result(ct.ru, c, ct.svc.VerifyPIN(c.Request.Context(), p.BusinessID, in))
 }
 
@@ -275,6 +305,7 @@ func (ct *controller) createRole(c *gin.Context) {
 	if !ct.bindJSON(c, &in) {
 		return
 	}
+	in.Actor = &Actor{UserID: p.UserID, Set: p.Set}
 	httpx.Result(ct.ru, c, ct.svc.CreateRole(c.Request.Context(), p.BusinessID, in))
 }
 
@@ -315,6 +346,7 @@ func (ct *controller) updateStaff(c *gin.Context) {
 	if !ct.bindJSON(c, &in) {
 		return
 	}
+	in.Actor = &Actor{UserID: p.UserID, Set: p.Set}
 	httpx.Result(ct.ru, c, ct.svc.UpdateStaff(c.Request.Context(), p.BusinessID, userID, in))
 }
 
@@ -348,5 +380,21 @@ func (ct *controller) updateRole(c *gin.Context) {
 	if !ct.bindJSON(c, &in) {
 		return
 	}
+	in.Actor = &Actor{UserID: p.UserID, Set: p.Set}
 	httpx.Result(ct.ru, c, ct.svc.UpdateRole(c.Request.Context(), p.BusinessID, roleID, in))
+}
+
+// resetRole restores a built-in role to the current template (POST /owner/roles/:roleId/reset, D22-14).
+func (ct *controller) resetRole(c *gin.Context) {
+	p, ok := CurrentPrincipal(c)
+	if !ok {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return
+	}
+	roleID, err := uuid.Parse(c.Param("roleId"))
+	if err != nil {
+		ct.ru.FailCode(c, codes.ReqValidation)
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ResetRole(c.Request.Context(), p.BusinessID, roleID, &Actor{UserID: p.UserID, Set: p.Set}))
 }

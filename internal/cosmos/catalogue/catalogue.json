@@ -1,0 +1,6638 @@
+[
+ {
+  "key": "account.2fa.backup-codes",
+  "label": "Regenerate backup codes",
+  "kind": "self",
+  "domain": "account",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 1,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "account.2fa.disable",
+  "label": "Turn off two-step verification",
+  "kind": "self",
+  "domain": "account",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 2,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "account.2fa.enrol",
+  "label": "Turn on two-step verification",
+  "kind": "self",
+  "domain": "account",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 3,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "account.2fa.view",
+  "label": "See my two-step status",
+  "kind": "self",
+  "domain": "account",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 4,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "account.password.change",
+  "label": "Change my password",
+  "kind": "self",
+  "domain": "account",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 5,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "account.pin.set-own",
+  "label": "Set my own PIN",
+  "kind": "self",
+  "domain": "account",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 6,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "account.pin.verify-own",
+  "label": "Use my own PIN",
+  "kind": "self",
+  "domain": "account",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 7,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "account.sessions.list",
+  "label": "See my signed-in devices",
+  "kind": "self",
+  "domain": "account",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 8,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "account.sessions.revoke",
+  "label": "Sign out one device",
+  "kind": "self",
+  "domain": "account",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 9,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "account.sessions.revoke-others",
+  "label": "Sign out all other devices",
+  "kind": "self",
+  "domain": "account",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 10,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.audit.list",
+  "label": "See the platform audit log",
+  "kind": "view",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "hide",
+  "codeNo": 11,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.auth.login",
+  "label": "Sign in to Admin (OTP)",
+  "kind": "gate",
+  "domain": "admin",
+  "apps": [
+   "accounts",
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 12,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.businesses.list",
+  "label": "List / search / filter businesses",
+  "kind": "view",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "hide",
+  "codeNo": 13,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.businesses.reactivate",
+  "label": "Reactivate a business",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 14,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.businesses.suspend",
+  "label": "Suspend a business",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 15,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.businesses.view",
+  "label": "Open a business (profile, plan, subscription)",
+  "kind": "view",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "hide",
+  "codeNo": 16,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.codes.list",
+  "label": "Search the code catalogue",
+  "kind": "view",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "hide",
+  "codeNo": 17,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.codes.trace",
+  "label": "Trace one code",
+  "kind": "view",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "hide",
+  "codeNo": 18,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.config.edit",
+  "label": "Edit platform flags",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 19,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.config.view",
+  "label": "See platform flags / runtime config",
+  "kind": "view",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "hide",
+  "codeNo": 20,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.filters",
+  "label": "Admin list filters / search (businesses, codes, audit, support)",
+  "kind": "query",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "hide",
+  "codeNo": 21,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.me.view",
+  "label": "See my operator profile",
+  "kind": "self",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 22,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.money.freeze",
+  "label": "Freeze a wallet",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 23,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.money.overview",
+  "label": "See platform wallets / money overview",
+  "kind": "view",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "hide",
+  "codeNo": 24,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.money.payout-retry",
+  "label": "Retry a payout",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 25,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.money.refund",
+  "label": "Issue a refund (platform)",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 26,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.money.top-up",
+  "label": "Top up / adjust a wallet",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 27,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.operators.invite",
+  "label": "Invite an operator",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 28,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.operators.list",
+  "label": "See operators",
+  "kind": "view",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "hide",
+  "codeNo": 29,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.operators.update",
+  "label": "Change an operator's role / deactivate",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 30,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.ops.dashboard",
+  "label": "See the ops dashboard",
+  "kind": "view",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "hide",
+  "codeNo": 31,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.partner-config.edit",
+  "label": "Edit referral-partner config",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 32,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.partner-config.view",
+  "label": "See referral-partner config",
+  "kind": "view",
+  "domain": "admin",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 33,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.providers.switch",
+  "label": "Switch the active provider",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 34,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.providers.view",
+  "label": "See payment/OTP/email providers",
+  "kind": "view",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "hide",
+  "codeNo": 35,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.support.list",
+  "label": "See the support inbox",
+  "kind": "view",
+  "domain": "admin",
+  "apps": [
+   "admin",
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 36,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.support.note",
+  "label": "Add an internal note",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 37,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.support.reply",
+  "label": "Reply to a ticket",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 38,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.support.update",
+  "label": "Assign / change status of a ticket",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin",
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 39,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "aisnap.drafts.add-page",
+  "label": "Add / remove / reorder photo pages",
+  "kind": "act",
+  "domain": "aisnap",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 40,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "ai_snap"
+ },
+ {
+  "key": "aisnap.drafts.discard",
+  "label": "Discard a draft (\"Save and finish later\" keeps it)",
+  "kind": "act",
+  "domain": "aisnap",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 41,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "ai_snap"
+ },
+ {
+  "key": "aisnap.drafts.submit",
+  "label": "Submit photos to be read",
+  "kind": "act",
+  "domain": "aisnap",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 42,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "ai_snap"
+ },
+ {
+  "key": "aisnap.jobs.list",
+  "label": "See AI Snap jobs",
+  "kind": "view",
+  "domain": "aisnap",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 43,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "ai_snap"
+ },
+ {
+  "key": "aisnap.jobs.publish",
+  "label": "Publish AI-read dishes to a menu",
+  "kind": "act",
+  "domain": "aisnap",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 44,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "ai_snap"
+ },
+ {
+  "key": "aisnap.jobs.retry",
+  "label": "Retry a failed read",
+  "kind": "act",
+  "domain": "aisnap",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 45,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "ai_snap"
+ },
+ {
+  "key": "aisnap.phone.create-session",
+  "label": "Hand off to my phone (QR)",
+  "kind": "act",
+  "domain": "aisnap",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 46,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "ai_snap"
+ },
+ {
+  "key": "aisnap.phone.use-link",
+  "label": "Snap photos from the phone link",
+  "kind": "act",
+  "domain": "aisnap",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 47,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "aisnap.use",
+  "label": "Use AI Snap",
+  "kind": "feature",
+  "domain": "aisnap",
+  "apps": [
+   "owner"
+  ],
+  "effect": "upsell",
+  "codeNo": 48,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "ai_snap"
+ },
+ {
+  "key": "app.admin.open",
+  "label": "Open the Admin console",
+  "kind": "gate",
+  "domain": "app",
+  "apps": [
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 49,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "app.kitchen.open",
+  "label": "Open the Kitchen app",
+  "kind": "gate",
+  "domain": "app",
+  "apps": [],
+  "effect": "gate",
+  "codeNo": 50,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "app.owner.open",
+  "label": "Open the Owner app",
+  "kind": "gate",
+  "domain": "app",
+  "apps": [],
+  "effect": "gate",
+  "codeNo": 51,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "app.partner.open",
+  "label": "Open the Partner dashboard",
+  "kind": "gate",
+  "domain": "app",
+  "apps": [
+   "partner"
+  ],
+  "effect": "gate",
+  "codeNo": 52,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "app.waiter.open",
+  "label": "Open the Waiter app",
+  "kind": "gate",
+  "domain": "app",
+  "apps": [],
+  "effect": "gate",
+  "codeNo": 53,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "audit.export",
+  "label": "Export the audit log (PDF)",
+  "kind": "export",
+  "domain": "audit",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 54,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "csv_export"
+ },
+ {
+  "key": "audit.list",
+  "label": "See the audit log",
+  "kind": "view",
+  "domain": "audit",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 55,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "auth.access.switch",
+  "label": "Switch restaurant / app",
+  "kind": "act",
+  "domain": "auth",
+  "apps": [
+   "kitchen",
+   "owner",
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 56,
+  "server": false,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "auth.accesses.list",
+  "label": "See all my accesses (restaurant × role)",
+  "kind": "self",
+  "domain": "auth",
+  "apps": [
+   "accounts",
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 57,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "auth.login",
+  "label": "Log in",
+  "kind": "gate",
+  "domain": "auth",
+  "apps": [
+   "accounts",
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 58,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": false,
+  "protected": false
+ },
+ {
+  "key": "auth.login.request-code",
+  "label": "Ask for a sign-in code (public, deprecated route)",
+  "kind": "gate",
+  "domain": "auth",
+  "apps": [],
+  "effect": "gate",
+  "codeNo": 59,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": false,
+  "protected": false
+ },
+ {
+  "key": "auth.logout",
+  "label": "Log out",
+  "kind": "self",
+  "domain": "auth",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 60,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": false,
+  "protected": false
+ },
+ {
+  "key": "auth.session.refresh",
+  "label": "Keep my session alive (refresh)",
+  "kind": "self",
+  "domain": "auth",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 61,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": false,
+  "protected": false
+ },
+ {
+  "key": "auth.session.view-me",
+  "label": "See who I am (profile + permissions)",
+  "kind": "self",
+  "domain": "auth",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 62,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": false,
+  "protected": false
+ },
+ {
+  "key": "auth.signup.create-identity",
+  "label": "Signup › create identity (auth)",
+  "kind": "act",
+  "domain": "auth",
+  "apps": [
+   "accounts"
+  ],
+  "effect": "lock",
+  "codeNo": 63,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "auth.signup.create-owner-account",
+  "label": "Sign up as an owner",
+  "kind": "act",
+  "domain": "auth",
+  "apps": [
+   "accounts"
+  ],
+  "effect": "lock",
+  "codeNo": 64,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": false,
+  "protected": false
+ },
+ {
+  "key": "billing.card.add",
+  "label": "Add / replace the card",
+  "kind": "act",
+  "domain": "billing",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 65,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "billing.contact.edit",
+  "label": "Edit the billing contact email",
+  "kind": "act",
+  "domain": "billing",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 66,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "billing.invoices.list",
+  "label": "See invoices",
+  "kind": "view",
+  "domain": "billing",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 67,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "billing.invoices.pdf",
+  "label": "Download an invoice PDF",
+  "kind": "export",
+  "domain": "billing",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 68,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "csv_export"
+ },
+ {
+  "key": "billing.plan.change",
+  "label": "Change plan",
+  "kind": "act",
+  "domain": "billing",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 69,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "billing.plans.list",
+  "label": "See the plan catalogue",
+  "kind": "view",
+  "domain": "billing",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 70,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "billing.subscription.cancel",
+  "label": "Cancel subscription",
+  "kind": "act",
+  "domain": "billing",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 71,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "billing.subscription.pause",
+  "label": "Pause billing",
+  "kind": "act",
+  "domain": "billing",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 72,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "billing.subscription.resume",
+  "label": "Resume billing",
+  "kind": "act",
+  "domain": "billing",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 73,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "billing.view",
+  "label": "See plan, billing cycle, next bill",
+  "kind": "view",
+  "domain": "billing",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 74,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "call.accept",
+  "label": "Accept a call",
+  "kind": "act",
+  "domain": "call",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 75,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "call.cancel",
+  "label": "Cancel a call",
+  "kind": "act",
+  "domain": "call",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 76,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "call.done",
+  "label": "Mark a call done",
+  "kind": "act",
+  "domain": "call",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 77,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "call.help",
+  "label": "Call for help (staff to staff)",
+  "kind": "act",
+  "domain": "call",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 78,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "call.list",
+  "label": "See waiter calls (Mine / Waiting / Done)",
+  "kind": "view",
+  "domain": "call",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "hide",
+  "codeNo": 79,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "call.pass",
+  "label": "Pass a call to someone else",
+  "kind": "act",
+  "domain": "call",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 80,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "call.reasons.list",
+  "label": "See call reasons",
+  "kind": "view",
+  "domain": "call",
+  "apps": [
+   "guest"
+  ],
+  "effect": "hide",
+  "codeNo": 81,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "call.view",
+  "label": "Open a call",
+  "kind": "view",
+  "domain": "call",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 82,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "customer.delete",
+  "label": "Delete a customer's details",
+  "kind": "act",
+  "domain": "customer",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 83,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "customer.export.csv",
+  "label": "Download the customer list as CSV",
+  "kind": "export",
+  "domain": "customer",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 84,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "csv_export"
+ },
+ {
+  "key": "customer.list",
+  "label": "See customers (search, filter)",
+  "kind": "view",
+  "domain": "customer",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 85,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "customer.notes.view",
+  "label": "See customer notes",
+  "kind": "view",
+  "domain": "customer",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 86,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "customer.orders.view",
+  "label": "See a customer's order history",
+  "kind": "view",
+  "domain": "customer",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 87,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "customer.usual.view",
+  "label": "See what a customer usually orders",
+  "kind": "view",
+  "domain": "customer",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 88,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "customer.view",
+  "label": "Open a customer (details, visits, spend)",
+  "kind": "view",
+  "domain": "customer",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 89,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "customers.filter",
+  "label": "Filter / search customers",
+  "kind": "query",
+  "domain": "customers",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 90,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "customers.tabs",
+  "label": "Customer detail tabs (Details / Order history / Usually orders / Notes)",
+  "kind": "view",
+  "domain": "customers",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 91,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "dashboard.promo.dismiss",
+  "label": "Dismiss the promo banner",
+  "kind": "self",
+  "domain": "dashboard",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 92,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "dashboard.range.pick",
+  "label": "Dashboard date range (Today / 7 / 30 / 90 days / this month)",
+  "kind": "query",
+  "domain": "dashboard",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 93,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "dashboard.sales-report.download",
+  "label": "Download sales report from Home",
+  "kind": "export",
+  "domain": "dashboard",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 94,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "csv_export"
+ },
+ {
+  "key": "dashboard.setup-card.act",
+  "label": "Setup card actions (Add logo / Create menu / Add tables / Add staff)",
+  "kind": "act",
+  "domain": "dashboard",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 95,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "dashboard.view",
+  "label": "See Home (sales, orders, prep time, best/lowest item)",
+  "kind": "view",
+  "domain": "dashboard",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 96,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ent.feature.ai-snap",
+  "label": "Plan includes AI Snap",
+  "kind": "feature",
+  "domain": "ent",
+  "apps": [
+   "owner"
+  ],
+  "effect": "upsell",
+  "codeNo": 97,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ent.feature.csv-export",
+  "label": "Plan includes CSV / full report export",
+  "kind": "feature",
+  "domain": "ent",
+  "apps": [
+   "owner"
+  ],
+  "effect": "upsell",
+  "codeNo": 98,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ent.feature.priority-support",
+  "label": "Plan includes priority support",
+  "kind": "feature",
+  "domain": "ent",
+  "apps": [
+   "owner"
+  ],
+  "effect": "upsell",
+  "codeNo": 99,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ent.feature.refund-approvals",
+  "label": "Plan includes refund approvals",
+  "kind": "feature",
+  "domain": "ent",
+  "apps": [
+   "owner"
+  ],
+  "effect": "upsell",
+  "codeNo": 100,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ent.feature.splits",
+  "label": "Plan includes bill splits",
+  "kind": "feature",
+  "domain": "ent",
+  "apps": [
+   "guest",
+   "owner",
+   "waiter"
+  ],
+  "effect": "upsell",
+  "codeNo": 101,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "splits"
+ },
+ {
+  "key": "ent.quota.aisnap-pages",
+  "label": "AI Snap photo pages per read (cap 10)",
+  "kind": "quota",
+  "domain": "ent",
+  "apps": [
+   "owner"
+  ],
+  "effect": "meter",
+  "codeNo": 102,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ent.quota.custom-roles",
+  "label": "Custom roles (Starter 0 · Pro 2 · Business ∞)",
+  "kind": "quota",
+  "domain": "ent",
+  "apps": [
+   "owner"
+  ],
+  "effect": "meter",
+  "codeNo": 103,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ent.quota.kitchens",
+  "label": "Kitchen accounts (Starter 1 · Pro 2 · Business ∞)",
+  "kind": "quota",
+  "domain": "ent",
+  "apps": [
+   "owner"
+  ],
+  "effect": "meter",
+  "codeNo": 104,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ent.quota.waiters",
+  "label": "Waiter accounts (Starter 2 · Pro 4 · Business ∞)",
+  "kind": "quota",
+  "domain": "ent",
+  "apps": [
+   "owner"
+  ],
+  "effect": "meter",
+  "codeNo": 105,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ent.upsell.compare-plans",
+  "label": "\"Compare plans\" prompt on the Roles tab when custom roles are not in the plan",
+  "kind": "feature",
+  "domain": "ent",
+  "apps": [
+   "owner"
+  ],
+  "effect": "upsell",
+  "codeNo": 106,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.accounts.add",
+  "label": "Add a payout account (resolve → OTP confirm)",
+  "kind": "act",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 107,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.accounts.list",
+  "label": "See payout accounts",
+  "kind": "view",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 108,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.accounts.set-default",
+  "label": "Make an account the default",
+  "kind": "act",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 109,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.auto-payout.edit",
+  "label": "Edit automatic payouts (schedule, minimum, alerts)",
+  "kind": "act",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 110,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.auto-payout.view",
+  "label": "See automatic payout settings",
+  "kind": "view",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 111,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.balance.view",
+  "label": "See balances (available / in settlement)",
+  "kind": "view",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 112,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.banks.list",
+  "label": "List banks",
+  "kind": "view",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 113,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.payout-pin.set",
+  "label": "Set / change the payout PIN",
+  "kind": "act",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 114,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.payout-pin.status",
+  "label": "See whether a payout PIN is set",
+  "kind": "view",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 115,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.payout-pin.verify",
+  "label": "Verify the payout PIN (before a guarded action)",
+  "kind": "act",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 116,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.payouts.approve",
+  "label": "Approve a payout",
+  "kind": "act",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 117,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.payouts.export.csv",
+  "label": "Download payout history as CSV",
+  "kind": "export",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 118,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "csv_export"
+ },
+ {
+  "key": "finance.payouts.list",
+  "label": "See payout history",
+  "kind": "view",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 119,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.payouts.reject",
+  "label": "Reject a payout",
+  "kind": "act",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 120,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.payouts.request",
+  "label": "Request a payout (owner)",
+  "kind": "act",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 121,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.payouts.request-staff",
+  "label": "Request a payout as a manager",
+  "kind": "act",
+  "domain": "finance",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 122,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.sales.export.csv",
+  "label": "Download sales history as CSV",
+  "kind": "export",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 123,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "csv_export"
+ },
+ {
+  "key": "finance.sales.filter",
+  "label": "Filter / search sales history",
+  "kind": "query",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 124,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.sales.list",
+  "label": "See sales history (search, status, amount, date, table, item filters)",
+  "kind": "view",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 125,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.sales.view-amounts",
+  "label": "See money amounts in sales (gross, VAT, net)",
+  "kind": "field",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "redact",
+  "codeNo": 126,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.tab.accounts",
+  "label": "Finance tab: Payout accounts",
+  "kind": "gate",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 127,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.tab.overview",
+  "label": "Finance tab: Overview (sales history)",
+  "kind": "gate",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 128,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "finance.tab.payouts",
+  "label": "Finance tab: Payouts",
+  "kind": "gate",
+  "domain": "finance",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 129,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.appearance.change",
+  "label": "Change appearance",
+  "kind": "self",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "lock",
+  "codeNo": 130,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.call.create",
+  "label": "Call a waiter",
+  "kind": "act",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "lock",
+  "codeNo": 131,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.call.track",
+  "label": "Track / cancel my waiter call",
+  "kind": "act",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "lock",
+  "codeNo": 132,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.cart.manage",
+  "label": "Add dishes / sizes / add-ons to my basket",
+  "kind": "act",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "lock",
+  "codeNo": 133,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.details.give",
+  "label": "Give phone / email (consent)",
+  "kind": "act",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "lock",
+  "codeNo": 134,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.entry.enter-code",
+  "label": "Enter a table code / scan a QR",
+  "kind": "act",
+  "domain": "guest",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 135,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.entry.scan-qr",
+  "label": "Scan a QR code with the camera",
+  "kind": "act",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "lock",
+  "codeNo": 136,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.menu.search",
+  "label": "Search products on the guest menu",
+  "kind": "query",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "hide",
+  "codeNo": 137,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.menu.view",
+  "label": "See the menu for my table",
+  "kind": "view",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "hide",
+  "codeNo": 138,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.name.give",
+  "label": "Give my name",
+  "kind": "act",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "lock",
+  "codeNo": 139,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.order.place",
+  "label": "Place an order",
+  "kind": "act",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "lock",
+  "codeNo": 140,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.order.quote",
+  "label": "Price my basket (taxes + total)",
+  "kind": "act",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "lock",
+  "codeNo": 141,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.order.track",
+  "label": "Track my order",
+  "kind": "view",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "hide",
+  "codeNo": 142,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.pay.start",
+  "label": "Pay for my order",
+  "kind": "act",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "lock",
+  "codeNo": 143,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.pay.verify",
+  "label": "Confirm my payment",
+  "kind": "act",
+  "domain": "guest",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 144,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.preview.view",
+  "label": "See a menu preview (owner share link)",
+  "kind": "view",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "hide",
+  "codeNo": 145,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "guest.tip.add",
+  "label": "Add a tip",
+  "kind": "act",
+  "domain": "guest",
+  "apps": [
+   "guest"
+  ],
+  "effect": "lock",
+  "codeNo": 146,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "kitchen.account.menu",
+  "label": "Account / location menu, log out",
+  "kind": "self",
+  "domain": "kitchen",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "lock",
+  "codeNo": 147,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "kitchen.call-waiter",
+  "label": "Call a waiter from the kitchen",
+  "kind": "act",
+  "domain": "kitchen",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 148,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "kitchen.dashboard.view",
+  "label": "See the kitchen dashboard (orders/hour, prep time, late, cancelled)",
+  "kind": "view",
+  "domain": "kitchen",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "hide",
+  "codeNo": 149,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "kitchen.menu.search",
+  "label": "Search dishes and add-ons / All vs Available filter",
+  "kind": "query",
+  "domain": "kitchen",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "hide",
+  "codeNo": 150,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "legal.links.open",
+  "label": "Open Terms \u0026 Privacy Policy",
+  "kind": "self",
+  "domain": "legal",
+  "apps": [
+   "accounts",
+   "owner",
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 151,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "list.paginate",
+  "label": "Page through any list (first / previous / next / last)",
+  "kind": "query",
+  "domain": "list",
+  "apps": [
+   "admin",
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 152,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.add.entry",
+  "label": "Add dishes: choose manual or AI Snap",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 153,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.add.publish",
+  "label": "Publish dishes from the manual wizard",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 154,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.add.save-draft",
+  "label": "Save a manually-built menu as a draft",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 155,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.addons.create",
+  "label": "Add an add-on set",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 156,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.addons.list",
+  "label": "See add-ons (side sets)",
+  "kind": "view",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 157,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.availability.set",
+  "label": "Mark a dish / size / add-on sold out (or back)",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "lock",
+  "codeNo": 158,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.availability.view",
+  "label": "See kitchen item availability",
+  "kind": "view",
+  "domain": "menu",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "hide",
+  "codeNo": 159,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.categories.create",
+  "label": "Add a category",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 160,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.categories.list",
+  "label": "See categories",
+  "kind": "view",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 161,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.categories.update",
+  "label": "Rename, hide or reorder a category",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 162,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.download",
+  "label": "Download the menu",
+  "kind": "export",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 163,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.filter",
+  "label": "Filter the menu view",
+  "kind": "query",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 164,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.groups.create",
+  "label": "Create a menu",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 165,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.groups.delete",
+  "label": "Delete a menu",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 166,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.groups.list",
+  "label": "See menus (menu groups)",
+  "kind": "view",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 167,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.groups.publish",
+  "label": "Publish or unpublish a menu",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 168,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.groups.rename",
+  "label": "Rename a menu",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 169,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.groups.schedule",
+  "label": "Set when a menu shows (days/time)",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 170,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.items.create",
+  "label": "Add a dish (manual or duplicate)",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 171,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.items.delete",
+  "label": "Delete a dish",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 172,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.items.list",
+  "label": "See dishes",
+  "kind": "view",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 173,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.items.price.edit",
+  "label": "Change a dish price",
+  "kind": "field",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "redact",
+  "codeNo": 174,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.items.update",
+  "label": "Edit a dish (name, description, category, prep time, availability)",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 175,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.preview.create-link",
+  "label": "Preview a menu as a guest",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 176,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.search",
+  "label": "Search menus and dishes",
+  "kind": "query",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 177,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.uploads.presign",
+  "label": "Upload an image (dish photo, logo)",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 178,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.variations.create",
+  "label": "Add a variation set",
+  "kind": "act",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 179,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "menu.variations.list",
+  "label": "See sizes/variations",
+  "kind": "view",
+  "domain": "menu",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 180,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.accounts.login",
+  "label": "Accounts · Login screen",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "accounts"
+  ],
+  "effect": "gate",
+  "codeNo": 181,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.accounts.signup",
+  "label": "Accounts · Sign up screen",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "accounts"
+  ],
+  "effect": "gate",
+  "codeNo": 182,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.admin.audit",
+  "label": "Admin · Audit log",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 183,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.admin.businesses",
+  "label": "Admin · Businesses",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 184,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.admin.codes",
+  "label": "Admin · Codes",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 185,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.admin.config",
+  "label": "Admin · Platform config",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 186,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.admin.dashboard",
+  "label": "Admin · Dashboard",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 187,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.admin.money",
+  "label": "Admin · Money ops",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 188,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.admin.operators",
+  "label": "Admin · Operators",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 189,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.admin.providers",
+  "label": "Admin · Providers",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 190,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.admin.support",
+  "label": "Admin · Support inbox",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 191,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.kitchen.dashboard",
+  "label": "Kitchen dashboard",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "gate",
+  "codeNo": 192,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.kitchen.display",
+  "label": "Kitchen display (New / Preparing / Ready)",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "gate",
+  "codeNo": 193,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.kitchen.menu",
+  "label": "Kitchen menu (sold-out control)",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "gate",
+  "codeNo": 194,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.kitchen.orders",
+  "label": "Kitchen orders list",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "gate",
+  "codeNo": 195,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.owner.customers",
+  "label": "Customers",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 196,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.owner.finance",
+  "label": "Finance (Overview / Payouts / Payout accounts)",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 197,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.owner.help",
+  "label": "Help \u0026 support",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 198,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.owner.home",
+  "label": "Home (dashboard)",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 199,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.owner.menus",
+  "label": "Menus",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 200,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.owner.more",
+  "label": "More (mobile)",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 201,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.owner.orders",
+  "label": "Orders (live board)",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 202,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.owner.reports",
+  "label": "Reports (Summary, Sales report, By order, By payment method, Waiter calls)",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 203,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.owner.settings",
+  "label": "Settings",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 204,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.owner.switcher",
+  "label": "Restaurant switcher (View business details, Manage staff)",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 205,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.owner.tables",
+  "label": "Tables \u0026 QR",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 206,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.partner.payouts",
+  "label": "Partner · Payouts",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "partner"
+  ],
+  "effect": "gate",
+  "codeNo": 207,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.partner.referrals",
+  "label": "Partner · Referrals",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "partner"
+  ],
+  "effect": "gate",
+  "codeNo": 208,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.partner.settings",
+  "label": "Partner · Settings (Profile / Security / Payouts)",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "partner"
+  ],
+  "effect": "gate",
+  "codeNo": 209,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.sidebar.toggle",
+  "label": "Collapse the sidebar",
+  "kind": "self",
+  "domain": "nav",
+  "apps": [
+   "admin",
+   "owner",
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 210,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.waiter.calls",
+  "label": "Calls tab",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "gate",
+  "codeNo": 211,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.waiter.me",
+  "label": "Me tab (shift, status, appearance, help, log out)",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "gate",
+  "codeNo": 212,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.waiter.orders",
+  "label": "Orders tab",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "gate",
+  "codeNo": 213,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "nav.waiter.tables",
+  "label": "Tables tab",
+  "kind": "gate",
+  "domain": "nav",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "gate",
+  "codeNo": 214,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "onboarding.business.create",
+  "label": "Create a restaurant (add a restaurant / branch with copy-over)",
+  "kind": "act",
+  "domain": "onboarding",
+  "apps": [
+   "accounts"
+  ],
+  "effect": "lock",
+  "codeNo": 215,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "onboarding.complete",
+  "label": "Finish onboarding and enter the app",
+  "kind": "gate",
+  "domain": "onboarding",
+  "apps": [
+   "accounts"
+  ],
+  "effect": "gate",
+  "codeNo": 216,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "onboarding.payout.setup",
+  "label": "Onboarding: payout account (skippable)",
+  "kind": "act",
+  "domain": "onboarding",
+  "apps": [
+   "accounts"
+  ],
+  "effect": "lock",
+  "codeNo": 217,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "onboarding.plan.checkout",
+  "label": "Onboarding: choose plan + card (mandatory)",
+  "kind": "act",
+  "domain": "onboarding",
+  "apps": [
+   "accounts"
+  ],
+  "effect": "lock",
+  "codeNo": 218,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "onboarding.profile.save",
+  "label": "Onboarding: profile and location",
+  "kind": "act",
+  "domain": "onboarding",
+  "apps": [
+   "accounts"
+  ],
+  "effect": "lock",
+  "codeNo": 219,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "onboarding.progress.view",
+  "label": "Progress › view (onboarding)",
+  "kind": "view",
+  "domain": "onboarding",
+  "apps": [
+   "accounts"
+  ],
+  "effect": "hide",
+  "codeNo": 220,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "onboarding.step.save",
+  "label": "Step › save (onboarding)",
+  "kind": "view",
+  "domain": "onboarding",
+  "apps": [
+   "accounts"
+  ],
+  "effect": "hide",
+  "codeNo": 221,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "order.archive.list",
+  "label": "See order history / sales archive",
+  "kind": "view",
+  "domain": "order",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 222,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "order.board.view",
+  "label": "See the live order board",
+  "kind": "view",
+  "domain": "order",
+  "apps": [
+   "kitchen",
+   "owner",
+   "waiter"
+  ],
+  "effect": "hide",
+  "codeNo": 223,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "order.bump-prep",
+  "label": "Bump / extend prep time",
+  "kind": "act",
+  "domain": "order",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 224,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "order.cancel",
+  "label": "Cancel an order",
+  "kind": "act",
+  "domain": "order",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 225,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "order.edit",
+  "label": "Edit a placed order",
+  "kind": "act",
+  "domain": "order",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 226,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "order.filter",
+  "label": "Filter orders by status / day",
+  "kind": "query",
+  "domain": "order",
+  "apps": [
+   "owner",
+   "waiter"
+  ],
+  "effect": "hide",
+  "codeNo": 227,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "order.place-staff",
+  "label": "Place an order for a table (staff)",
+  "kind": "act",
+  "domain": "order",
+  "apps": [
+   "kitchen",
+   "owner",
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 228,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "order.serve",
+  "label": "Mark an order served",
+  "kind": "act",
+  "domain": "order",
+  "apps": [
+   "owner",
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 229,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "order.view",
+  "label": "Open one order",
+  "kind": "view",
+  "domain": "order",
+  "apps": [
+   "owner",
+   "waiter"
+  ],
+  "effect": "hide",
+  "codeNo": 230,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "orders.card.new-order",
+  "label": "\"New order\" / \"Ready to serve\" status chips",
+  "kind": "view",
+  "domain": "orders",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 231,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "orders.collect-cash",
+  "label": "Collect cash from an order card",
+  "kind": "act",
+  "domain": "orders",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 232,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "orders.day.pick",
+  "label": "Look at a past day (\"Back to live\")",
+  "kind": "query",
+  "domain": "orders",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 233,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "orders.stage.tabs",
+  "label": "Switch order stage (Incoming / Preparing / Ready / Served)",
+  "kind": "query",
+  "domain": "orders",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 234,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.account.delete",
+  "label": "Delete the restaurant",
+  "kind": "act",
+  "domain": "org",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 235,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": true
+ },
+ {
+  "key": "org.areas.create",
+  "label": "Create an area",
+  "kind": "act",
+  "domain": "org",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 236,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.areas.list",
+  "label": "List areas (sections of the floor)",
+  "kind": "view",
+  "domain": "org",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 237,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.branches.create",
+  "label": "Add a branch",
+  "kind": "act",
+  "domain": "org",
+  "apps": [
+   "kitchen",
+   "owner",
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 238,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.branches.list",
+  "label": "List branches",
+  "kind": "view",
+  "domain": "org",
+  "apps": [
+   "kitchen",
+   "owner",
+   "waiter"
+  ],
+  "effect": "hide",
+  "codeNo": 239,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.branches.update",
+  "label": "Edit a branch",
+  "kind": "act",
+  "domain": "org",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 240,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.call-reasons.manage",
+  "label": "Add, edit and remove waiter-call reasons",
+  "kind": "act",
+  "domain": "org",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 241,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.devices.create",
+  "label": "Register a device",
+  "kind": "act",
+  "domain": "org",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 242,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.devices.list",
+  "label": "List devices",
+  "kind": "view",
+  "domain": "org",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 243,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.devices.lock",
+  "label": "Lock or unlock a device",
+  "kind": "act",
+  "domain": "org",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 244,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.legal.edit",
+  "label": "Edit registration and tax details (CAC, TIN)",
+  "kind": "field",
+  "domain": "org",
+  "apps": [
+   "kitchen",
+   "owner"
+  ],
+  "effect": "redact",
+  "codeNo": 245,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.legal.view",
+  "label": "See registration and tax details (CAC, TIN)",
+  "kind": "field",
+  "domain": "org",
+  "apps": [
+   "kitchen",
+   "owner"
+  ],
+  "effect": "redact",
+  "codeNo": 246,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.logo.change",
+  "label": "Change the restaurant logo",
+  "kind": "field",
+  "domain": "org",
+  "apps": [
+   "kitchen",
+   "owner"
+  ],
+  "effect": "redact",
+  "codeNo": 247,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.onboarding.dismiss",
+  "label": "Dismiss the setup card",
+  "kind": "act",
+  "domain": "org",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 248,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.onboarding.view",
+  "label": "See the setup checklist",
+  "kind": "view",
+  "domain": "org",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 249,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.profile.edit",
+  "label": "Edit restaurant details",
+  "kind": "act",
+  "domain": "org",
+  "apps": [
+   "kitchen",
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 250,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.profile.view",
+  "label": "See restaurant profile",
+  "kind": "view",
+  "domain": "org",
+  "apps": [
+   "kitchen",
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 251,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.settings.guest-menu.edit",
+  "label": "Edit guest-menu options (tips, show sold out, prep times)",
+  "kind": "act",
+  "domain": "org",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 252,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.settings.kitchen.edit",
+  "label": "Edit kitchen preferences (prep target, flag late)",
+  "kind": "act",
+  "domain": "org",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 253,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.settings.notifications.edit",
+  "label": "Edit notification and alert-sound preferences",
+  "kind": "act",
+  "domain": "org",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 254,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.settings.orders.edit",
+  "label": "Edit order preferences (auto-accept, repeat alert, print ticket, flag late, prep target)",
+  "kind": "act",
+  "domain": "org",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 255,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.settings.payment-timing.edit",
+  "label": "Collect payment before vs after service (per table)",
+  "kind": "act",
+  "domain": "org",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 256,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "org.settings.view",
+  "label": "See restaurant preferences",
+  "kind": "view",
+  "domain": "org",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 257,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.2fa.manage",
+  "label": "Turn two-step on / off",
+  "kind": "self",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 258,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.account.close",
+  "label": "Close my partner account",
+  "kind": "self",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 259,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.accounts.manage",
+  "label": "List / add / default payout accounts",
+  "kind": "act",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 260,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.auto-payout.manage",
+  "label": "See / set automatic payouts",
+  "kind": "act",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 261,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.dashboard.view",
+  "label": "See referrals + earnings",
+  "kind": "view",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "hide",
+  "codeNo": 262,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.devices.manage",
+  "label": "List / sign out devices",
+  "kind": "self",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 263,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.login",
+  "label": "Log in as a partner (OTP)",
+  "kind": "gate",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "gate",
+  "codeNo": 264,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.login-alerts.set",
+  "label": "Set login alerts",
+  "kind": "self",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 265,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.logo.set",
+  "label": "Change my photo / logo",
+  "kind": "self",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 266,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.me.view",
+  "label": "See my partner profile",
+  "kind": "self",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 267,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.payouts.request",
+  "label": "Request a payout",
+  "kind": "act",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 268,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.payouts.view",
+  "label": "See balance and payout history",
+  "kind": "view",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "hide",
+  "codeNo": 269,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.pin.manage",
+  "label": "See / set payout PIN",
+  "kind": "act",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 270,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.profile.edit",
+  "label": "Edit partner details",
+  "kind": "self",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 271,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.search",
+  "label": "Partner search (restaurants, payouts)",
+  "kind": "query",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "hide",
+  "codeNo": 272,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.security.view",
+  "label": "See security settings",
+  "kind": "self",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 273,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "partner.signup",
+  "label": "Sign up as a partner",
+  "kind": "act",
+  "domain": "partner",
+  "apps": [
+   "partner"
+  ],
+  "effect": "lock",
+  "codeNo": 274,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "payment.bill.print",
+  "label": "Print or share a bill",
+  "kind": "act",
+  "domain": "payment",
+  "apps": [
+   "owner",
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 275,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "payment.cash.record",
+  "label": "Record a cash payment",
+  "kind": "act",
+  "domain": "payment",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 276,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "payment.charge.initiate",
+  "label": "Start a card / transfer charge for an order",
+  "kind": "act",
+  "domain": "payment",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 277,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "payment.refund",
+  "label": "Refund a paid order (full or part)",
+  "kind": "act",
+  "domain": "payment",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 278,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "payment.refund.approve",
+  "label": "Approve a refund request (never your own)",
+  "kind": "act",
+  "domain": "payment",
+  "apps": [
+   "owner",
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 279,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "refund_approvals"
+ },
+ {
+  "key": "payment.verify",
+  "label": "Re-check a payment with the provider",
+  "kind": "act",
+  "domain": "payment",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 280,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "payment.view",
+  "label": "See a payment",
+  "kind": "view",
+  "domain": "payment",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 281,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "plat.flag.ai-snap-enabled",
+  "label": "AI Snap globally enabled (platform kill switch)",
+  "kind": "standing",
+  "domain": "plat",
+  "apps": [
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 282,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "plat.flag.fee-bps",
+  "label": "Platform fee (basis points)",
+  "kind": "field",
+  "domain": "plat",
+  "apps": [
+   "admin"
+  ],
+  "effect": "redact",
+  "codeNo": 283,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "plat.flag.maintenance-banner",
+  "label": "Maintenance banner text",
+  "kind": "standing",
+  "domain": "plat",
+  "apps": [
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 284,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "plat.flag.signups-open",
+  "label": "Accept new sign-ups",
+  "kind": "standing",
+  "domain": "plat",
+  "apps": [
+   "admin"
+  ],
+  "effect": "gate",
+  "codeNo": 285,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "public.config.read",
+  "label": "Read public config (rates, flags, reference data)",
+  "kind": "view",
+  "domain": "public",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 286,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "public.demo.request",
+  "label": "Request a demo / see demo availability",
+  "kind": "act",
+  "domain": "public",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 287,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "realtime.billing",
+  "label": "Receive live billing and invoice events",
+  "kind": "view",
+  "domain": "realtime",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 288,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "realtime.calls",
+  "label": "Receive live waiter-call events",
+  "kind": "view",
+  "domain": "realtime",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 289,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "realtime.orders",
+  "label": "Receive live order and kitchen-ticket events",
+  "kind": "view",
+  "domain": "realtime",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 290,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "realtime.payments",
+  "label": "Receive live payment and refund events",
+  "kind": "view",
+  "domain": "realtime",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 291,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "realtime.payouts",
+  "label": "Receive live payout events",
+  "kind": "view",
+  "domain": "realtime",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 292,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "realtime.team",
+  "label": "Receive live staff, role and settings events",
+  "kind": "view",
+  "domain": "realtime",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 293,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "report.export.csv",
+  "label": "Export a report as CSV",
+  "kind": "export",
+  "domain": "report",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 294,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "csv_export"
+ },
+ {
+  "key": "report.export.pdf",
+  "label": "Export a report as PDF",
+  "kind": "export",
+  "domain": "report",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 295,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "csv_export"
+ },
+ {
+  "key": "report.exports.manage",
+  "label": "List / open / cancel export jobs",
+  "kind": "act",
+  "domain": "report",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 296,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false,
+  "requires": "csv_export"
+ },
+ {
+  "key": "report.orders.view",
+  "label": "See sales by order",
+  "kind": "view",
+  "domain": "report",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 297,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "report.payments.view",
+  "label": "See sales by payment method",
+  "kind": "view",
+  "domain": "report",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 298,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "report.prep-time.view",
+  "label": "See prep-time report",
+  "kind": "view",
+  "domain": "report",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 299,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "report.range.pick",
+  "label": "Pick a date range",
+  "kind": "query",
+  "domain": "report",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 300,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "report.sales.view",
+  "label": "See the sales report (by item / category)",
+  "kind": "view",
+  "domain": "report",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 301,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "report.summary.view",
+  "label": "See the report summary",
+  "kind": "view",
+  "domain": "report",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 302,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "report.waiter-calls.view",
+  "label": "See waiter-call reports",
+  "kind": "view",
+  "domain": "report",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 303,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "search.global.use",
+  "label": "Use global search (orders, menus, tables)",
+  "kind": "query",
+  "domain": "search",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 304,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "self.appearance.change",
+  "label": "Change my appearance (light/dark/system)",
+  "kind": "self",
+  "domain": "self",
+  "apps": [
+   "admin",
+   "guest",
+   "kitchen",
+   "owner",
+   "partner",
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 305,
+  "server": false,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "self.help.open",
+  "label": "Open Help \u0026 support",
+  "kind": "self",
+  "domain": "self",
+  "apps": [
+   "kitchen",
+   "owner",
+   "partner",
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 306,
+  "server": false,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "self.notifications.sound",
+  "label": "Mute / unmute alert sounds",
+  "kind": "self",
+  "domain": "self",
+  "apps": [
+   "owner",
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 307,
+  "server": false,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "session.assign",
+  "label": "Assign a table to a waiter",
+  "kind": "act",
+  "domain": "session",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 308,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "session.close",
+  "label": "Clear / close a table",
+  "kind": "act",
+  "domain": "session",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 309,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "session.mark-seated",
+  "label": "Mark guests seated",
+  "kind": "act",
+  "domain": "session",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 310,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "session.open",
+  "label": "Seat a walk-in / open a table session",
+  "kind": "act",
+  "domain": "session",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 311,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "session.view",
+  "label": "View a table session",
+  "kind": "view",
+  "domain": "session",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 312,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "settings.audit.filter",
+  "label": "Audit filters (action, person, date range, search)",
+  "kind": "query",
+  "domain": "settings",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 313,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "settings.billing.cycle",
+  "label": "Choose billing cycle (monthly / quarterly / annual)",
+  "kind": "act",
+  "domain": "settings",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 314,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "settings.payouts.managers-request",
+  "label": "Let managers request payouts / who approves",
+  "kind": "act",
+  "domain": "settings",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 315,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "settings.roles.start-from",
+  "label": "Start a new role from an existing one",
+  "kind": "act",
+  "domain": "settings",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 316,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "settings.staff.search",
+  "label": "Staff table paging / status filter",
+  "kind": "query",
+  "domain": "settings",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 317,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "settings.tab.audit",
+  "label": "Settings tab: Audit log",
+  "kind": "gate",
+  "domain": "settings",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 318,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "settings.tab.billing",
+  "label": "Settings tab: Billing",
+  "kind": "gate",
+  "domain": "settings",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 319,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "settings.tab.payouts",
+  "label": "Settings tab: Payouts",
+  "kind": "gate",
+  "domain": "settings",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 320,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "settings.tab.preferences",
+  "label": "Settings tab: Preferences",
+  "kind": "gate",
+  "domain": "settings",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 321,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "settings.tab.profile",
+  "label": "Settings tab: Profile",
+  "kind": "gate",
+  "domain": "settings",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 322,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "settings.tab.roles",
+  "label": "Settings tab: Roles \u0026 Permissions",
+  "kind": "gate",
+  "domain": "settings",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 323,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "settings.tab.security",
+  "label": "Settings tab: Security",
+  "kind": "gate",
+  "domain": "settings",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 324,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "settings.tab.staff",
+  "label": "Settings tab: Staff",
+  "kind": "gate",
+  "domain": "settings",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 325,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "settings.tab.taxes",
+  "label": "Settings tab: Taxes",
+  "kind": "gate",
+  "domain": "settings",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 326,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "shift.break",
+  "label": "Take a break",
+  "kind": "self",
+  "domain": "shift",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 327,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "shift.end",
+  "label": "End my shift",
+  "kind": "self",
+  "domain": "shift",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 328,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "shift.me.view",
+  "label": "See my shift",
+  "kind": "self",
+  "domain": "shift",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 329,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "shift.resume",
+  "label": "Come back from a break",
+  "kind": "self",
+  "domain": "shift",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 330,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "shift.roster.view",
+  "label": "See who is on shift",
+  "kind": "view",
+  "domain": "shift",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "hide",
+  "codeNo": 331,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "shift.start",
+  "label": "Start my shift",
+  "kind": "self",
+  "domain": "shift",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 332,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "standing.business.draft",
+  "label": "Restaurant not live yet (onboarding / no checkout)",
+  "kind": "gate",
+  "domain": "standing",
+  "apps": [
+   "guest",
+   "kitchen",
+   "owner",
+   "waiter"
+  ],
+  "effect": "gate",
+  "codeNo": 333,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "standing.business.past-due",
+  "label": "Subscription past due / trial ended",
+  "kind": "gate",
+  "domain": "standing",
+  "apps": [
+   "owner"
+  ],
+  "effect": "gate",
+  "codeNo": 334,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "standing.business.suspended",
+  "label": "Business is suspended",
+  "kind": "gate",
+  "domain": "standing",
+  "apps": [
+   "guest",
+   "kitchen",
+   "owner",
+   "waiter"
+  ],
+  "effect": "gate",
+  "codeNo": 335,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "standing.item.sold-out",
+  "label": "A dish shows \"Sold out\" to guests",
+  "kind": "view",
+  "domain": "standing",
+  "apps": [
+   "guest"
+  ],
+  "effect": "hide",
+  "codeNo": 336,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "standing.menu.not-scheduled",
+  "label": "Menu outside its scheduled days/time",
+  "kind": "view",
+  "domain": "standing",
+  "apps": [
+   "guest"
+  ],
+  "effect": "hide",
+  "codeNo": 337,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "standing.person.login-revoked",
+  "label": "This person's sign-in is revoked (with message)",
+  "kind": "gate",
+  "domain": "standing",
+  "apps": [
+   "kitchen",
+   "owner",
+   "waiter"
+  ],
+  "effect": "gate",
+  "codeNo": 338,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "standing.person.removed",
+  "label": "Person removed from the restaurant",
+  "kind": "gate",
+  "domain": "standing",
+  "apps": [
+   "kitchen",
+   "owner",
+   "waiter"
+  ],
+  "effect": "gate",
+  "codeNo": 339,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "standing.shift.off-shift",
+  "label": "Waiter off shift / on break (cannot take calls)",
+  "kind": "act",
+  "domain": "standing",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 340,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "standing.table.ordering-off",
+  "label": "Table paused / not accepting orders",
+  "kind": "gate",
+  "domain": "standing",
+  "apps": [
+   "guest"
+  ],
+  "effect": "gate",
+  "codeNo": 341,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "station.create",
+  "label": "Add a station",
+  "kind": "act",
+  "domain": "station",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "lock",
+  "codeNo": 342,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "station.delete",
+  "label": "Delete a station",
+  "kind": "act",
+  "domain": "station",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "lock",
+  "codeNo": 343,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "station.list",
+  "label": "See stations",
+  "kind": "view",
+  "domain": "station",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "hide",
+  "codeNo": 344,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "station.update",
+  "label": "Rename a station",
+  "kind": "act",
+  "domain": "station",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "lock",
+  "codeNo": 345,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "support.request.create",
+  "label": "Send a support request",
+  "kind": "act",
+  "domain": "support",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 346,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "support.tickets.list",
+  "label": "See my support conversations",
+  "kind": "self",
+  "domain": "support",
+  "apps": [
+   "admin",
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 347,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "support.tickets.reply",
+  "label": "Reply in my conversation",
+  "kind": "self",
+  "domain": "support",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 348,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "support.tickets.resolve",
+  "label": "Mark my conversation resolved / reopen",
+  "kind": "self",
+  "domain": "support",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 349,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "support.tickets.view",
+  "label": "Open my conversation",
+  "kind": "self",
+  "domain": "support",
+  "apps": [
+   "admin",
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 350,
+  "server": true,
+  "grantable": true,
+  "baseline": true,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "system.webhook.receive",
+  "label": "Receive a provider webhook",
+  "kind": "act",
+  "domain": "system",
+  "apps": [
+   "guest"
+  ],
+  "effect": "lock",
+  "codeNo": 351,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.bulk.delete",
+  "label": "Bulk: delete selected tables",
+  "kind": "act",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 352,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.bulk.menu-groups",
+  "label": "Bulk: change menus on selected tables",
+  "kind": "view",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 353,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.bulk.move-area",
+  "label": "Bulk: move selected tables to an area",
+  "kind": "act",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 354,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.bulk.pause",
+  "label": "Bulk: pause ordering on selected tables",
+  "kind": "act",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 355,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.bulk.resume",
+  "label": "Bulk: resume ordering on selected tables",
+  "kind": "act",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 356,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.create",
+  "label": "Create a table + QR",
+  "kind": "act",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 357,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.delete",
+  "label": "Delete a table",
+  "kind": "act",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 358,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.filter",
+  "label": "Filter tables by status / area; search; rows per page",
+  "kind": "query",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 359,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.floor.view",
+  "label": "See the floor (tables + sessions + calls)",
+  "kind": "view",
+  "domain": "table",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "hide",
+  "codeNo": 360,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.link.copy",
+  "label": "Copy a table link",
+  "kind": "self",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 361,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.list",
+  "label": "See tables (search, status/area filter, paging)",
+  "kind": "view",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 362,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.list-branch",
+  "label": "List tables for the register / kitchen",
+  "kind": "view",
+  "domain": "table",
+  "apps": [
+   "kitchen",
+   "waiter"
+  ],
+  "effect": "hide",
+  "codeNo": 363,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.menu-groups.set",
+  "label": "Choose which menus a table shows",
+  "kind": "act",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 364,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.new.wizard",
+  "label": "New-table wizard (details → ordering)",
+  "kind": "act",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 365,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.pause",
+  "label": "Pause ordering at a table",
+  "kind": "act",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 366,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.preview-as-guest",
+  "label": "Preview a table as a guest",
+  "kind": "view",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 367,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.qr.download",
+  "label": "Download / print QR (PNG, SVG, ZIP of all)",
+  "kind": "export",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 368,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.qr.view",
+  "label": "View a table's QR code",
+  "kind": "view",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 369,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.resume",
+  "label": "Resume ordering at a table",
+  "kind": "act",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 370,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.scans.view",
+  "label": "See scans today",
+  "kind": "view",
+  "domain": "table",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 371,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.select",
+  "label": "Select tables (page / all N)",
+  "kind": "query",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 372,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.slug.check",
+  "label": "Check a table link is free",
+  "kind": "query",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 373,
+  "server": true,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.update",
+  "label": "Edit a table (name, seats, area, accept orders, ask for guest details, link)",
+  "kind": "act",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 374,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "table.view",
+  "label": "Open a table's details",
+  "kind": "view",
+  "domain": "table",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 375,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "tax.create",
+  "label": "Add a tax or charge",
+  "kind": "act",
+  "domain": "tax",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 376,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "tax.delete",
+  "label": "Delete a tax or charge",
+  "kind": "act",
+  "domain": "tax",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 377,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "tax.list",
+  "label": "See taxes and charges",
+  "kind": "view",
+  "domain": "tax",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 378,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "tax.preview",
+  "label": "Preview how a tax applies",
+  "kind": "query",
+  "domain": "tax",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 379,
+  "server": true,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "tax.settings.edit",
+  "label": "Tax display options (print numbers, round, prices include tax)",
+  "kind": "act",
+  "domain": "tax",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 380,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "tax.update",
+  "label": "Edit a tax or charge",
+  "kind": "act",
+  "domain": "tax",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 381,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "team.access.grant",
+  "label": "Give a person extra permissions",
+  "kind": "act",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 382,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": true
+ },
+ {
+  "key": "team.access.revoke",
+  "label": "Take permissions away from a person",
+  "kind": "act",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 383,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": true
+ },
+ {
+  "key": "team.access.set-note",
+  "label": "Write the note shown to a disabled person",
+  "kind": "act",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 384,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": true
+ },
+ {
+  "key": "team.invite.link-existing",
+  "label": "Invite an existing identity into this restaurant (silent link + email)",
+  "kind": "act",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 385,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "team.permissions.view",
+  "label": "See the permission catalogue",
+  "kind": "view",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 386,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "team.roles.create",
+  "label": "Create a custom role",
+  "kind": "act",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 387,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": true
+ },
+ {
+  "key": "team.roles.list",
+  "label": "See roles",
+  "kind": "view",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 388,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": true
+ },
+ {
+  "key": "team.roles.update",
+  "label": "Edit a custom role (permissions, apps, branch scope)",
+  "kind": "act",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 389,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": true
+ },
+ {
+  "key": "team.schedule.create",
+  "label": "Schedule a shift",
+  "kind": "act",
+  "domain": "team",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 390,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "team.schedule.delete",
+  "label": "Delete a scheduled shift",
+  "kind": "act",
+  "domain": "team",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 391,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "team.schedule.list",
+  "label": "See the shift schedule",
+  "kind": "view",
+  "domain": "team",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 392,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "team.schedule.update",
+  "label": "Edit a scheduled shift",
+  "kind": "act",
+  "domain": "team",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 393,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "team.staff.assign-role",
+  "label": "Change a staff member's role",
+  "kind": "act",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 394,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "team.staff.invite",
+  "label": "Invite a staff member",
+  "kind": "act",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 395,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "team.staff.list",
+  "label": "See staff",
+  "kind": "view",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 396,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "team.staff.permission-override",
+  "label": "Per-person permission toggles + \"Reset to role\" on the invite screen",
+  "kind": "act",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 397,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "team.staff.remove",
+  "label": "Remove a staff member",
+  "kind": "act",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 398,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "team.staff.reset-pin",
+  "label": "Reset another person's PIN",
+  "kind": "act",
+  "domain": "team",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 399,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "team.staff.set-access",
+  "label": "Disable or enable a staff member's sign-in",
+  "kind": "act",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 400,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "team.staff.set-branches",
+  "label": "Change a staff member's branches",
+  "kind": "act",
+  "domain": "team",
+  "apps": [
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 401,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ticket.line-done",
+  "label": "Tick a dish line done",
+  "kind": "act",
+  "domain": "ticket",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "lock",
+  "codeNo": 402,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ticket.list",
+  "label": "See kitchen tickets (New / Preparing / Ready)",
+  "kind": "view",
+  "domain": "ticket",
+  "apps": [
+   "kitchen",
+   "owner"
+  ],
+  "effect": "hide",
+  "codeNo": 403,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ticket.ready",
+  "label": "Mark a ticket ready",
+  "kind": "act",
+  "domain": "ticket",
+  "apps": [
+   "kitchen",
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 404,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ticket.route-station",
+  "label": "Route a ticket to a station",
+  "kind": "act",
+  "domain": "ticket",
+  "apps": [
+   "kitchen"
+  ],
+  "effect": "lock",
+  "codeNo": 405,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ticket.start",
+  "label": "Start preparing a ticket",
+  "kind": "act",
+  "domain": "ticket",
+  "apps": [
+   "kitchen",
+   "owner"
+  ],
+  "effect": "lock",
+  "codeNo": 406,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "ticket.view",
+  "label": "Open a ticket",
+  "kind": "view",
+  "domain": "ticket",
+  "apps": [],
+  "effect": "hide",
+  "codeNo": 407,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "upload.aisnap",
+  "label": "Upload menu photos for AI Snap",
+  "kind": "act",
+  "domain": "upload",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 408,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "upload.avatar",
+  "label": "Upload a profile photo",
+  "kind": "self",
+  "domain": "upload",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 409,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "upload.logo",
+  "label": "Upload the restaurant logo",
+  "kind": "act",
+  "domain": "upload",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 410,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "upload.menu-photo",
+  "label": "Upload a dish photo",
+  "kind": "act",
+  "domain": "upload",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 411,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "upload.support",
+  "label": "Attach an image to a support request",
+  "kind": "act",
+  "domain": "upload",
+  "apps": [],
+  "effect": "lock",
+  "codeNo": 412,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "waiter.branch.pick",
+  "label": "Choose branch",
+  "kind": "self",
+  "domain": "waiter",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 413,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "waiter.calls.filter",
+  "label": "Filter calls (Mine / Waiting / Done)",
+  "kind": "query",
+  "domain": "waiter",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "hide",
+  "codeNo": 414,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "waiter.notifications.toggle",
+  "label": "Turn notifications on / off",
+  "kind": "self",
+  "domain": "waiter",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 415,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "waiter.orders.filter",
+  "label": "Filter orders (In kitchen / Ready to serve / Served)",
+  "kind": "query",
+  "domain": "waiter",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "hide",
+  "codeNo": 416,
+  "server": false,
+  "grantable": false,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "waiter.seat-walk-in",
+  "label": "Seat a walk-in (note guests, ask a manager to open the table)",
+  "kind": "act",
+  "domain": "waiter",
+  "apps": [
+   "waiter"
+  ],
+  "effect": "lock",
+  "codeNo": 417,
+  "server": false,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ }
+]

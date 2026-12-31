@@ -18,9 +18,25 @@ import (
 type fakeRepo struct {
 	shifts map[uuid.UUID]db.Shift
 	unique bool // next write should report a unique violation
+	// tenant ownership (F-010): id → owning business. An id that is not registered is treated as the
+	// caller's own, so older tests that use random ids keep working; tenant tests register owners.
+	userBiz   map[uuid.UUID]uuid.UUID
+	branchBiz map[uuid.UUID]uuid.UUID
 }
 
-func newFake() *fakeRepo { return &fakeRepo{shifts: map[uuid.UUID]db.Shift{}} }
+func newFake() *fakeRepo {
+	return &fakeRepo{shifts: map[uuid.UUID]db.Shift{}, userBiz: map[uuid.UUID]uuid.UUID{}, branchBiz: map[uuid.UUID]uuid.UUID{}}
+}
+
+func (f *fakeRepo) UserInBusiness(ctx context.Context, biz, user uuid.UUID) (bool, error) {
+	owner, known := f.userBiz[user]
+	return !known || owner == biz, nil
+}
+
+func (f *fakeRepo) BranchInBusiness(ctx context.Context, biz, branch uuid.UUID) (bool, error) {
+	owner, known := f.branchBiz[branch]
+	return !known || owner == biz, nil
+}
 
 var errUnique = &fakeUniqueErr{}
 
@@ -65,10 +81,10 @@ func (f *fakeRepo) DeleteScheduled(ctx context.Context, biz, id uuid.UUID) error
 	delete(f.shifts, id)
 	return nil
 }
-func (f *fakeRepo) ListScheduled(ctx context.Context, branch uuid.UUID, from, to *time.Time) ([]db.Shift, error) {
+func (f *fakeRepo) ListScheduled(ctx context.Context, biz, branch uuid.UUID, from, to *time.Time) ([]db.Shift, error) {
 	out := []db.Shift{}
 	for _, s := range f.shifts {
-		if s.BranchID == branch && s.ScheduledStart != nil {
+		if s.BusinessID == biz && s.BranchID == branch && s.ScheduledStart != nil {
 			out = append(out, s)
 		}
 	}
@@ -327,4 +343,56 @@ func TestDeleteSchedule_OnlyScheduled(t *testing.T) {
 	id := started.Value().ID
 	sid, _ := uuid.Parse(id)
 	assertFail(t, svc.DeleteSchedule(context.Background(), biz, sid), CodeNotScheduled)
+}
+
+// ---- Tenant isolation (sprint 022 stage 0, F-009 / F-010) ----
+
+func TestSchedule_ForeignUserIsRefused(t *testing.T) {
+	repo := newFake()
+	svc := NewService(repo, nil)
+	me, other := uuid.New(), uuid.New()
+	foreignUser, branch := uuid.New(), uuid.New()
+	repo.userBiz[foreignUser] = other // belongs to another restaurant
+	repo.branchBiz[branch] = me
+	res := svc.Schedule(context.Background(), me, ScheduleReq{UserID: foreignUser.String(), BranchID: branch.String()})
+	assertFail(t, res, codes.Forbidden)
+	if len(repo.shifts) != 0 {
+		t.Fatalf("a shift for another tenant's user must not be written")
+	}
+}
+
+func TestSchedule_ForeignBranchIsRefused(t *testing.T) {
+	repo := newFake()
+	svc := NewService(repo, nil)
+	me, other := uuid.New(), uuid.New()
+	user, foreignBranch := uuid.New(), uuid.New()
+	repo.userBiz[user] = me
+	repo.branchBiz[foreignBranch] = other
+	res := svc.Schedule(context.Background(), me, ScheduleReq{UserID: user.String(), BranchID: foreignBranch.String()})
+	assertFail(t, res, codes.Forbidden)
+	if len(repo.shifts) != 0 {
+		t.Fatalf("a shift on another tenant's branch must not be written")
+	}
+}
+
+func TestListSchedule_OtherTenantSeesNothing(t *testing.T) {
+	repo := newFake()
+	svc := NewService(repo, nil)
+	owner, intruder := uuid.New(), uuid.New()
+	user, branch := uuid.New(), uuid.New()
+	repo.userBiz[user], repo.branchBiz[branch] = owner, owner
+	start := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	end := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	if r := svc.Schedule(context.Background(), owner, ScheduleReq{UserID: user.String(), BranchID: branch.String(), ScheduledStart: &start, ScheduledEnd: &end}); !r.IsOk() {
+		t.Fatalf("setup schedule failed: %+v", r)
+	}
+	// the owner sees it
+	if got := svc.ListSchedule(context.Background(), owner, branch, "", ""); !got.IsOk() || len(got.Value()) != 1 {
+		t.Fatalf("owner should see 1 scheduled shift, got %+v", got)
+	}
+	// another business asking with the same branch id sees nothing
+	got := svc.ListSchedule(context.Background(), intruder, branch, "", "")
+	if !got.IsOk() || len(got.Value()) != 0 {
+		t.Fatalf("another tenant must see no shifts for this branch, got %+v", got)
+	}
 }

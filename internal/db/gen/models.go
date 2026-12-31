@@ -286,6 +286,20 @@ type Line struct {
 	CreatedAt   time.Time
 }
 
+type MembershipGrant struct {
+	UserID     uuid.UUID
+	Permission string
+	Effect     string
+	GrantedBy  pgtype.UUID
+	Note       *string
+	CreatedAt  time.Time
+}
+
+type MembershipRole struct {
+	UserID uuid.UUID
+	RoleID uuid.UUID
+}
+
 type MenuGroup struct {
 	ID         uuid.UUID
 	BusinessID uuid.UUID
@@ -583,15 +597,17 @@ type RestaurantType struct {
 }
 
 type Role struct {
-	ID          uuid.UUID
-	BusinessID  uuid.UUID
-	Name        string
-	Kind        string
-	Permissions []string
-	BranchOnly  bool
-	CreatedAt   time.Time
-	Description *string
-	Apps        []string
+	ID              uuid.UUID
+	BusinessID      uuid.UUID
+	Name            string
+	Kind            string
+	Permissions     []string
+	BranchOnly      bool
+	CreatedAt       time.Time
+	Description     *string
+	Apps            []string
+	TemplateKey     *string
+	TemplateVersion *int32
 }
 
 type Session struct {
@@ -830,6 +846,7 @@ type User struct {
 	UpdatedAt    time.Time
 	LastSeenAt   *time.Time
 	IdentityID   uuid.UUID
+	StatusNote   *string
 }
 
 type UserBranch struct {

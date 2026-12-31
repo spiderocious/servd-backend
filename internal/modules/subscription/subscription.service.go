@@ -635,6 +635,13 @@ func (s *service) EnsureTrialing(ctx context.Context, businessID uuid.UUID) erro
 	return err
 }
 
+// HasPlatformPlan reports whether the business has a platform-plan subscription row (any status): the
+// onboarding gate's server-side proof that checkout really happened (F-037).
+func (s *service) HasPlatformPlan(ctx context.Context, businessID uuid.UUID) (bool, error) {
+	_, found, err := s.repo.GetForBusinessPurpose(ctx, businessID, PurposePlatformPlan)
+	return found, err
+}
+
 // StartOnboardingTrial is the sprint 021 F7 onboarding checkout: create the platform-plan subscription on
 // the CHOSEN plan with the 1-month card-up-front trial (trial_ends_at = now + 1 month, no charge now),
 // open a provider card-setup checkout (ChargeNow = 0), and return the hosted add-card URL. The sub stays
@@ -690,6 +697,41 @@ func (s *service) StartOnboardingTrial(ctx context.Context, businessID uuid.UUID
 		}
 	}
 	return setup.HostedURL, nil
+}
+
+// ownerStartRequest builds the Start request for the owner-facing route from SERVER-SIDE truth: the total is
+// the plan's price for the cycle and the first charge is the full price. Nothing money-shaped comes from
+// the client (F-029: the route used to accept totalAmount/chargeNow from the request body, so a business
+// could buy the top plan for a token amount).
+func ownerStartRequest(plan db.Plan, cycle, email, reference string) StartSubscriptionReq {
+	price := priceForCycle(plan, cycle)
+	return StartSubscriptionReq{
+		Purpose: PurposePlatformPlan, PlanCode: plan.Code, Cycle: cycle,
+		ChargeNow: price, TotalAmount: price, Email: email, Reference: reference,
+	}
+}
+
+// StartForOwner is the owner-facing "start my plan" entry: it accepts a plan + cycle only, and prices the
+// subscription from the plans table. Only the platform plan can be started this way; other purposes are
+// started by server-side modules through Start, never by a client-supplied amount.
+func (s *service) StartForOwner(ctx context.Context, businessID uuid.UUID, req OwnerStartReq) httpx.ServiceResult[StartSubscriptionResult] {
+	if p := strings.TrimSpace(req.Purpose); p != "" && p != PurposePlatformPlan {
+		return failFields[StartSubscriptionResult](CodeValidation, map[string]string{"purpose": "not allowed"})
+	}
+	if !validCycle(req.Cycle) {
+		return failFields[StartSubscriptionResult](CodeValidation, map[string]string{"cycle": "invalid"})
+	}
+	plan, found, err := s.repo.GetPlanByCode(ctx, strings.TrimSpace(req.PlanCode))
+	if err != nil {
+		return persist[StartSubscriptionResult]("load plan", err)
+	}
+	if !found {
+		return failFields[StartSubscriptionResult](CodeValidation, map[string]string{"planCode": "unknown plan"})
+	}
+	if priceForCycle(plan, req.Cycle).Amount() <= 0 {
+		return failFields[StartSubscriptionResult](CodeValidation, map[string]string{"cycle": "not priced for this plan"})
+	}
+	return s.Start(ctx, businessID, ownerStartRequest(plan, req.Cycle, req.Email, req.Reference))
 }
 
 // Start begins a subscription for ANY purpose (sprint 016). It creates the row in pending_setup, opens a

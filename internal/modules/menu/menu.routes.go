@@ -1,6 +1,8 @@
 package menu
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"context"
 
 	"servd/backend/internal/platform/httpx"
@@ -79,52 +81,52 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	if m.guestLimiter != nil {
 		guest.Use(m.guestLimiter)
 	}
-	guest.GET("/:tableToken", m.controller.guestMenu)
+	guest.GET("/:tableToken", cosmos.Public(), m.controller.guestMenu)
 
 	// owner preview: the PUBLIC read (the signed token is the credential; read-only) …
 	preview := r.Group("/menu-preview")
 	if m.guestLimiter != nil {
 		preview.Use(m.guestLimiter)
 	}
-	preview.GET("/:token", m.controller.guestPreview)
+	preview.GET("/:token", cosmos.Public(), m.controller.guestPreview)
 	// … and the AUTHED mint (owner + edit-menus), on its own path so it can't collide with /:id routes.
 	previewLinks := r.Group("/owner/menu-preview-links")
 	previewLinks.Use(m.auth, m.requireEdit)
-	previewLinks.POST("", m.controller.createPreviewLink)
+	previewLinks.POST("", cosmos.Require(catalogue.PermMenuPreviewCreateLink), m.controller.createPreviewLink)
 
 	// owner authoring — auth + edit-menus
 	owner := r.Group("/owner/menu-groups")
 	owner.Use(m.auth, m.requireEdit)
 	{
-		owner.GET("", m.controller.listGroups)
-		owner.POST("", m.controller.createGroup)
-		owner.PATCH("/:id", m.controller.updateGroup)
-		owner.DELETE("/:id", m.controller.deleteGroup)
-		owner.POST("/:id/categories", m.controller.createCategory)
-		owner.GET("/:id/categories", m.controller.listCategories)
-		owner.PATCH("/:id/categories/:categoryId", m.controller.updateCategory) // #23 rename/hide/reorder
-		owner.GET("/:id/items", m.controller.listItems)
-		owner.POST("/:id/items", m.controller.createItem)
+		owner.GET("", cosmos.Require(catalogue.PermMenuGroupsList), m.controller.listGroups)
+		owner.POST("", cosmos.Require(catalogue.PermMenuGroupsCreate), m.controller.createGroup)
+		owner.PATCH("/:id", cosmos.RequireAny(catalogue.PermMenuGroupsPublish, catalogue.PermMenuGroupsRename, catalogue.PermMenuGroupsSchedule), m.controller.updateGroup)
+		owner.DELETE("/:id", cosmos.Require(catalogue.PermMenuGroupsDelete), m.controller.deleteGroup)
+		owner.POST("/:id/categories", cosmos.Require(catalogue.PermMenuCategoriesCreate), m.controller.createCategory)
+		owner.GET("/:id/categories", cosmos.Require(catalogue.PermMenuCategoriesList), m.controller.listCategories)
+		owner.PATCH("/:id/categories/:categoryId", cosmos.Require(catalogue.PermMenuCategoriesUpdate), m.controller.updateCategory) // #23 rename/hide/reorder
+		owner.GET("/:id/items", cosmos.Require(catalogue.PermMenuItemsList), m.controller.listItems)
+		owner.POST("/:id/items", cosmos.Require(catalogue.PermMenuItemsCreate), m.controller.createItem)
 		// variation sets (sizes) + side sets (add-ons), #22 — composed once per group and shared
 		// across items; an item attaches one by id via ItemInput.VariationSetID / SideSetID.
-		owner.POST("/:id/variation-sets", m.controller.createVariationSet)
-		owner.GET("/:id/variation-sets", m.controller.listVariationSets)
-		owner.POST("/:id/side-sets", m.controller.createSideSet)
-		owner.GET("/:id/side-sets", m.controller.listSideSets)
+		owner.POST("/:id/variation-sets", cosmos.Require(catalogue.PermMenuVariationsCreate), m.controller.createVariationSet)
+		owner.GET("/:id/variation-sets", cosmos.Require(catalogue.PermMenuVariationsList), m.controller.listVariationSets)
+		owner.POST("/:id/side-sets", cosmos.Require(catalogue.PermMenuAddonsCreate), m.controller.createSideSet)
+		owner.GET("/:id/side-sets", cosmos.Require(catalogue.PermMenuAddonsList), m.controller.listSideSets)
 	}
 	ownerItems := r.Group("/owner/items")
 	ownerItems.Use(m.auth, m.requireEdit)
 	{
-		ownerItems.PATCH("/:itemId", m.controller.updateItem)
-		ownerItems.DELETE("/:itemId", m.controller.deleteItem)
+		ownerItems.PATCH("/:itemId", cosmos.Require(catalogue.PermMenuItemsUpdate), m.controller.updateItem)
+		ownerItems.DELETE("/:itemId", cosmos.Require(catalogue.PermMenuItemsDelete), m.controller.deleteItem)
 	}
 
 	// kitchen 86-board — auth + sold-out
 	kitchen := r.Group("/kitchen")
 	kitchen.Use(m.auth, m.requireSoldOut)
 	{
-		kitchen.GET("/menu", m.controller.kitchenBoard)
-		kitchen.GET("/items", m.controller.kitchenItems) // GAP 2: full named item list + per-size/add-on state
-		kitchen.POST("/availability", m.controller.setAvailability)
+		kitchen.GET("/menu", cosmos.Require(catalogue.PermMenuAvailabilityView), m.controller.kitchenBoard)
+		kitchen.GET("/items", cosmos.Require(catalogue.PermMenuAvailabilityView), m.controller.kitchenItems) // GAP 2: full named item list + per-size/add-on state
+		kitchen.POST("/availability", cosmos.Require(catalogue.PermMenuAvailabilitySet), m.controller.setAvailability)
 	}
 }

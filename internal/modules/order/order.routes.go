@@ -1,6 +1,8 @@
 package order
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"log/slog"
 
@@ -105,75 +107,75 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	if m.guestLimiter != nil {
 		guest.Use(m.guestLimiter)
 	}
-	guest.POST("/:tableToken", m.controller.place)       // place an order for a table token
-	guest.POST("/:tableToken/quote", m.controller.quote) // price a basket (taxes + total) without placing it
-	guest.GET("/ref/:ref/track", m.controller.track)     // guest tracker by order ref
+	guest.POST("/:tableToken", cosmos.Public(), m.controller.place)       // place an order for a table token
+	guest.POST("/:tableToken/quote", cosmos.Public(), m.controller.quote) // price a basket (taxes + total) without placing it
+	guest.GET("/ref/:ref/track", cosmos.Public(), m.controller.track)     // guest tracker by order ref
 
 	// ---- staff: orders ----
 	staff := r.Group("/staff/orders")
 	staff.Use(m.auth)
 	{
-		staff.GET("/:id", m.requireTakeOrders, m.controller.getOrder)
-		staff.POST("/:id/serve", m.requireMarkServed, m.controller.serve)
-		staff.POST("/:id/void", m.requireCancel, m.controller.void)
-		staff.POST("/:id/bump-prep", m.requireTakeOrders, m.controller.bumpPrep)
+		staff.GET("/:id", cosmos.Require(catalogue.PermOrderView), m.requireTakeOrders, m.controller.getOrder)
+		staff.POST("/:id/serve", cosmos.Require(catalogue.PermOrderServe), m.requireMarkServed, m.controller.serve)
+		staff.POST("/:id/void", cosmos.Require(catalogue.PermOrderCancel), m.requireCancel, m.controller.void)
+		staff.POST("/:id/bump-prep", cosmos.Require(catalogue.PermOrderBumpPrep), m.requireTakeOrders, m.controller.bumpPrep)
 	}
 
 	// ---- staff: per-branch boards ----
 	branch := r.Group("/staff/branches/:branchId")
 	branch.Use(m.auth)
 	{
-		branch.GET("/orders", m.requireTakeOrders, m.controller.listOrders) // register board
+		branch.GET("/orders", cosmos.Require(catalogue.PermOrderBoardView), m.requireTakeOrders, m.controller.listOrders) // register board
 		// "Add to order": a waiter places an order on behalf of a table. take-orders (waiters/managers).
-		branch.POST("/orders", m.requireTakeOrders, m.controller.placeStaffOrder)
-		branch.GET("/tickets", m.requireTakeOrders, m.controller.listTickets) // kitchen display
-		branch.POST("/sessions", m.requireManageTables, m.controller.openSession)
+		branch.POST("/orders", cosmos.Require(catalogue.PermOrderPlaceStaff), m.requireTakeOrders, m.controller.placeStaffOrder)
+		branch.GET("/tickets", cosmos.Require(catalogue.PermTicketList), m.requireTakeOrders, m.controller.listTickets) // kitchen display
+		branch.POST("/sessions", cosmos.Require(catalogue.PermSessionOpen), m.requireManageTables, m.controller.openSession)
 		// GAP 9: the waiter floor plan — occupancy/ownership of the branch's open tables. take-orders
 		// (waiters + managers + kitchen) rather than manage-tables (owner-only), since the floor is
 		// run by staff, not the owner.
-		branch.GET("/floor", m.requireTakeOrders, m.controller.floor)
+		branch.GET("/floor", cosmos.Require(catalogue.PermTableFloorView), m.requireTakeOrders, m.controller.floor)
 		// GAP 7: kitchen stations for the branch — list + create. take-orders gates the kitchen board,
 		// so the same staff that run tickets can see/define stations.
-		branch.GET("/stations", m.requireTakeOrders, m.controller.listStations)
-		branch.POST("/stations", m.requireTakeOrders, m.controller.createStation)
+		branch.GET("/stations", cosmos.Require(catalogue.PermStationList), m.requireTakeOrders, m.controller.listStations)
+		branch.POST("/stations", cosmos.Require(catalogue.PermStationCreate), m.requireTakeOrders, m.controller.createStation)
 	}
 
 	// ---- staff: kitchen tickets ----
 	tickets := r.Group("/staff/tickets")
 	tickets.Use(m.auth, m.requireTakeOrders)
 	{
-		tickets.GET("/:ticketId", m.controller.getTicket)
-		tickets.POST("/:ticketId/start", m.controller.startTicket)
-		tickets.POST("/:ticketId/ready", m.controller.readyTicket)
-		tickets.POST("/:ticketId/lines/:lineId/done", m.controller.lineDone)
-		tickets.POST("/:ticketId/station", m.controller.routeTicket) // GAP 7: route a ticket to a station
+		tickets.GET("/:ticketId", cosmos.Require(catalogue.PermTicketView), m.controller.getTicket)
+		tickets.POST("/:ticketId/start", cosmos.Require(catalogue.PermTicketStart), m.controller.startTicket)
+		tickets.POST("/:ticketId/ready", cosmos.Require(catalogue.PermTicketReady), m.controller.readyTicket)
+		tickets.POST("/:ticketId/lines/:lineId/done", cosmos.Require(catalogue.PermTicketLineDone), m.controller.lineDone)
+		tickets.POST("/:ticketId/station", cosmos.Require(catalogue.PermTicketRouteStation), m.controller.routeTicket) // GAP 7: route a ticket to a station
 	}
 
 	// ---- staff: kitchen stations (GAP 7) — update/delete by id ----
 	stations := r.Group("/staff/stations")
 	stations.Use(m.auth, m.requireTakeOrders)
 	{
-		stations.PATCH("/:stationId", m.controller.updateStation)
-		stations.DELETE("/:stationId", m.controller.deleteStation)
+		stations.PATCH("/:stationId", cosmos.Require(catalogue.PermStationUpdate), m.controller.updateStation)
+		stations.DELETE("/:stationId", cosmos.Require(catalogue.PermStationDelete), m.controller.deleteStation)
 	}
 
 	// ---- staff: table sessions ----
 	sessions := r.Group("/staff/sessions")
 	sessions.Use(m.auth)
 	{
-		sessions.GET("/:sessionId", m.requireManageTables, m.controller.getSession)
-		sessions.POST("/:sessionId/close", m.requireManageTables, m.controller.closeSession)
+		sessions.GET("/:sessionId", cosmos.Require(catalogue.PermSessionView), m.requireManageTables, m.controller.getSession)
+		sessions.POST("/:sessionId/close", cosmos.Require(catalogue.PermSessionClose), m.requireManageTables, m.controller.closeSession)
 		// GAP 9: floor actions a waiter performs — assign/clear the owning waiter, set the guest count.
 		// take-orders (waiters) not manage-tables (owner-only).
-		sessions.POST("/:sessionId/assign", m.requireTakeOrders, m.controller.assignSession)
-		sessions.POST("/:sessionId/seated", m.requireTakeOrders, m.controller.setSeated)
+		sessions.POST("/:sessionId/assign", cosmos.Require(catalogue.PermSessionAssign), m.requireTakeOrders, m.controller.assignSession)
+		sessions.POST("/:sessionId/seated", cosmos.Require(catalogue.PermSessionMarkSeated), m.requireTakeOrders, m.controller.setSeated)
 	}
 
 	// ---- owner: cross-branch sales archive (FLAG-17) ----
 	owner := r.Group("/owner/orders")
 	owner.Use(m.auth, m.requireViewReports)
 	{
-		owner.GET("", m.controller.ownerArchive)
-		owner.GET("/counts", m.controller.ownerArchiveCounts)
+		owner.GET("", cosmos.Require(catalogue.PermOrderArchiveList), m.controller.ownerArchive)
+		owner.GET("/counts", cosmos.Require(catalogue.PermOrderArchiveList), m.controller.ownerArchiveCounts)
 	}
 }

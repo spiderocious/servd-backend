@@ -372,7 +372,7 @@ func TestAuthorize_StaffWrongApp_CorrectedByRoleName(t *testing.T) {
 	}
 
 	// A custom-named staff role that maps to neither app → hard mismatch (FE shows the picker).
-	hostRole := svc.CreateRole(context.Background(), biz, RoleInput{Name: "Host", Permissions: []string{auth.PermTakeOrders}})
+	hostRole := svc.CreateRole(context.Background(), biz, RoleInput{Name: "Host", Permissions: []string{"app.kitchen.open", "app.waiter.open"}})
 	if !hostRole.IsOk() {
 		t.Fatalf("create host role: %s", hostRole.Failure().Code.Identity)
 	}
@@ -617,8 +617,8 @@ func TestRoleApps_ValidationDefaultsAndBuiltins(t *testing.T) {
 	biz, _ := seedBizWithRole(t, svc, repo)
 	ctx := context.Background()
 
-	// Omitted apps → default from permissions: take-orders ⇒ both, otherwise waiter only.
-	if r := svc.CreateRole(ctx, biz, RoleInput{Name: "A", Permissions: []string{auth.PermTakeOrders}}); !r.IsOk() || len(r.Value().Apps) != 2 {
+	// Omitted apps → default from the seat permissions: both app.*.open ⇒ both, otherwise waiter only.
+	if r := svc.CreateRole(ctx, biz, RoleInput{Name: "A", Permissions: []string{"app.kitchen.open", "app.waiter.open"}}); !r.IsOk() || len(r.Value().Apps) != 2 {
 		t.Fatalf("take-orders role should default to both apps, got %+v", r)
 	}
 	if r := svc.CreateRole(ctx, biz, RoleInput{Name: "B", Permissions: []string{auth.PermViewReports}}); !r.IsOk() || len(r.Value().Apps) != 1 || r.Value().Apps[0] != AppWaiter {

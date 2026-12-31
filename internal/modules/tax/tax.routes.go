@@ -1,6 +1,8 @@
 package tax
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"context"
 
 	"servd/backend/internal/platform/httpx"
@@ -51,10 +53,10 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	g := r.Group("/owner/taxes")
 	g.Use(m.auth, m.requireOwner)
 	{
-		g.GET("", m.controller.listRules)
-		g.POST("", m.controller.createRule)
-		g.PATCH("/:id", m.controller.updateRule)
-		g.DELETE("/:id", m.controller.removeRule)
-		g.POST("/preview", m.controller.preview)
+		g.GET("", cosmos.Require(catalogue.PermTaxList), m.controller.listRules)
+		g.POST("", cosmos.Require(catalogue.PermTaxCreate), m.controller.createRule)
+		g.PATCH("/:id", cosmos.Require(catalogue.PermTaxUpdate), m.controller.updateRule)
+		g.DELETE("/:id", cosmos.Require(catalogue.PermTaxDelete), m.controller.removeRule)
+		g.POST("/preview", cosmos.Require(catalogue.PermTaxPreview), m.controller.preview)
 	}
 }

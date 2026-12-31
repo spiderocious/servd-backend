@@ -1,6 +1,8 @@
 package config
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"context"
 
 	"servd/backend/internal/platform/httpx"
@@ -59,20 +61,20 @@ func (m *Module) Init(ctx context.Context) error {
 func (m *Module) Register(r *gin.RouterGroup) {
 	cfg := r.Group("/config")
 	{
-		cfg.GET("/rates", m.controller.rates)
-		cfg.GET("/public", m.controller.public)
-		cfg.GET("/ref", m.controller.refData)
+		cfg.GET("/rates", cosmos.Public(), m.controller.rates)
+		cfg.GET("/public", cosmos.Public(), m.controller.public)
+		cfg.GET("/ref", cosmos.Public(), m.controller.refData)
 	}
 
 	ref := r.Group("/ref")
 	ref.Use(m.optionalAuth)
-	ref.GET("/call-reasons", m.controller.callReasons)
+	ref.GET("/call-reasons", cosmos.Public(), m.controller.callReasons)
 
 	owner := r.Group("/owner/call-reasons")
 	owner.Use(m.auth, m.requireOwner)
 	{
-		owner.POST("", m.controller.createReason)
-		owner.PATCH("/:id", m.controller.updateReason)
-		owner.DELETE("/:id", m.controller.removeReason)
+		owner.POST("", cosmos.Require(catalogue.PermOrgCallReasonsManage), m.controller.createReason)
+		owner.PATCH("/:id", cosmos.Require(catalogue.PermOrgCallReasonsManage), m.controller.updateReason)
+		owner.DELETE("/:id", cosmos.Require(catalogue.PermOrgCallReasonsManage), m.controller.removeReason)
 	}
 }

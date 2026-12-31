@@ -56,7 +56,8 @@ RETURNING *;
 UPDATE payments SET status = sqlc.arg(status) WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
 
 -- name: ListPaymentsForOrder :many
-SELECT * FROM payments WHERE order_id = $1 ORDER BY created_at;
+-- Tenant-scoped (F-021): an order id alone must never reveal another business's payments.
+SELECT * FROM payments WHERE business_id = sqlc.arg(business_id) AND order_id = sqlc.arg(order_id) ORDER BY created_at;
 
 -- name: ListPaymentsForBranchBusiness :many
 SELECT * FROM payments WHERE business_id = sqlc.arg(business_id) ORDER BY created_at DESC LIMIT sqlc.arg(lim);

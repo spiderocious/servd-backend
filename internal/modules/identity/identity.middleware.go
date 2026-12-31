@@ -3,6 +3,10 @@ package identity
 import (
 	"strings"
 
+	"servd/backend/internal/cosmos/access"
+	"servd/backend/internal/cosmos/catalogue"
+	"servd/backend/internal/cosmos/templates"
+
 	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
@@ -18,13 +22,57 @@ type Principal struct {
 	BusinessID  uuid.UUID
 	RoleID      string
 	Perms       []string
+	Set         access.Set // the Cosmos permission set decoded from the token (sprint 022)
 	BranchScope string // "" = all branches
 	Audience    string // owner | staff | admin
 	SessionID   string
 }
 
 // HasPerm reports whether the principal holds a permission.
-func (p Principal) HasPerm(perm string) bool { return auth.HasPerm(p.Perms, perm) }
+// A new-style key (catalogue) is checked against the decoded set; an old-style name (take-orders, ...)
+// is held when ANY of the keys it expanded into is held (transition only: routes are moved to cosmos guards).
+func (p Principal) HasPerm(perm string) bool {
+	if _, ok := catalogue.Get(catalogue.Perm(perm)); ok {
+		return p.Set.Has(catalogue.Perm(perm))
+	}
+	if ks, ok := templates.Legacy(perm); ok {
+		for _, k := range ks {
+			if p.Set.Has(k) {
+				return true
+			}
+		}
+	}
+	return auth.HasPerm(p.Perms, perm)
+}
+
+// Holds reports whether the principal holds a catalogue permission.
+func (p Principal) Holds(k catalogue.Perm) bool { return p.Set.Has(k) }
+
+// principalFromClaims builds the Principal from verified claims: the bitset when present (new tokens),
+// else the legacy permission strings (tokens minted before sprint 022, valid for at most 15 minutes).
+func principalFromClaims(cl *auth.Claims) Principal {
+	p := Principal{
+		UserID: cl.UserID, BusinessID: cl.BusinessID, RoleID: cl.RoleID, Perms: cl.Perms,
+		BranchScope: cl.BranchScope, Audience: cl.Audience, SessionID: cl.SessionID,
+	}
+	if cl.PermBits != "" {
+		if set, err := access.Decode(cl.PermBits); err == nil {
+			p.Set = set
+			for _, k := range set.Perms() {
+				p.Perms = append(p.Perms, string(k))
+			}
+		}
+	} else {
+		for _, old := range cl.Perms { // pre-022 token: expand the old names so the set is complete
+			if ks, ok := templates.Legacy(old); ok {
+				for _, k := range ks {
+					p.Set.Add(k)
+				}
+			}
+		}
+	}
+	return p
+}
 
 const principalKey = "servd.principal"
 const guestKey = "servd.guest"
@@ -58,15 +106,7 @@ func (m *Module) Authenticator() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		c.Set(principalKey, Principal{
-			UserID:      claims.UserID,
-			BusinessID:  claims.BusinessID,
-			RoleID:      claims.RoleID,
-			Perms:       claims.Perms,
-			BranchScope: claims.BranchScope,
-			Audience:    claims.Audience,
-			SessionID:   claims.SessionID,
-		})
+		c.Set(principalKey, principalFromClaims(claims))
 		c.Next()
 	}
 }
@@ -102,15 +142,7 @@ func (m *Module) StreamAuthenticator() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		c.Set(principalKey, Principal{
-			UserID:      claims.UserID,
-			BusinessID:  claims.BusinessID,
-			RoleID:      claims.RoleID,
-			Perms:       claims.Perms,
-			BranchScope: claims.BranchScope,
-			Audience:    claims.Audience,
-			SessionID:   claims.SessionID,
-		})
+		c.Set(principalKey, principalFromClaims(claims))
 		c.Next()
 	}
 }
@@ -137,15 +169,7 @@ func (m *Module) OptionalAuthenticator() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		c.Set(principalKey, Principal{
-			UserID:      claims.UserID,
-			BusinessID:  claims.BusinessID,
-			RoleID:      claims.RoleID,
-			Perms:       claims.Perms,
-			BranchScope: claims.BranchScope,
-			Audience:    claims.Audience,
-			SessionID:   claims.SessionID,
-		})
+		c.Set(principalKey, principalFromClaims(claims))
 		c.Next()
 	}
 }

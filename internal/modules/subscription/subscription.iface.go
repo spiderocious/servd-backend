@@ -114,6 +114,8 @@ type Service interface {
 	// StartOnboardingTrial creates the chosen-plan subscription with the 1-month card-up-front trial and
 	// returns the hosted add-card URL (sprint 021 F7). The cross-module seam for the onboarding wizard.
 	StartOnboardingTrial(ctx context.Context, businessID uuid.UUID, planCode, cycle, email string) (hostedURL string, err error)
+	// HasPlatformPlan reports whether the business has a platform-plan subscription (onboarding gate, F-037).
+	HasPlatformPlan(ctx context.Context, businessID uuid.UUID) (bool, error)
 	// HandleCardSetupWebhook activates a pending_setup subscription on a provider card-setup completion
 	// event (Bachs payment_method.saved). Verified-signature events only.
 	HandleCardSetupWebhook(ctx context.Context, ev providers.WebhookEvent) error
@@ -127,7 +129,7 @@ type controllerService interface {
 	SetBillingContact(ctx context.Context, businessID uuid.UUID, req SetBillingContactReq) httpx.ServiceResult[BillingView] // #12
 	SetCard(ctx context.Context, businessID uuid.UUID, req SetCardReq) httpx.ServiceResult[BillingView]
 	InitiateCardSetup(ctx context.Context, businessID uuid.UUID, email string) httpx.ServiceResult[CardSetupView]
-	Start(ctx context.Context, businessID uuid.UUID, req StartSubscriptionReq) httpx.ServiceResult[StartSubscriptionResult]
+	StartForOwner(ctx context.Context, businessID uuid.UUID, req OwnerStartReq) httpx.ServiceResult[StartSubscriptionResult]
 	Cancel(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[BillingView]
 	Pause(ctx context.Context, businessID uuid.UUID, req PauseReq) httpx.ServiceResult[BillingView]
 	Resume(ctx context.Context, businessID uuid.UUID) httpx.ServiceResult[BillingView]

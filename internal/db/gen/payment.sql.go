@@ -399,11 +399,17 @@ func (q *Queries) ListPaymentsForBranchBusiness(ctx context.Context, arg ListPay
 }
 
 const listPaymentsForOrder = `-- name: ListPaymentsForOrder :many
-SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref FROM payments WHERE order_id = $1 ORDER BY created_at
+SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref FROM payments WHERE business_id = $1 AND order_id = $2 ORDER BY created_at
 `
 
-func (q *Queries) ListPaymentsForOrder(ctx context.Context, orderID pgtype.UUID) ([]Payment, error) {
-	rows, err := q.db.Query(ctx, listPaymentsForOrder, orderID)
+type ListPaymentsForOrderParams struct {
+	BusinessID uuid.UUID
+	OrderID    pgtype.UUID
+}
+
+// Tenant-scoped (F-021): an order id alone must never reveal another business's payments.
+func (q *Queries) ListPaymentsForOrder(ctx context.Context, arg ListPaymentsForOrderParams) ([]Payment, error) {
+	rows, err := q.db.Query(ctx, listPaymentsForOrder, arg.BusinessID, arg.OrderID)
 	if err != nil {
 		return nil, err
 	}

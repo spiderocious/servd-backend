@@ -23,7 +23,11 @@ type Claims struct {
 	UserID      uuid.UUID `json:"uid"`
 	BusinessID  uuid.UUID `json:"biz"`
 	RoleID      string    `json:"rid,omitempty"`
-	Perms       []string  `json:"perms"`
+	Perms       []string  `json:"perms,omitempty"` // legacy: pre-Cosmos tokens; new tokens carry PermBits
+	// PermBits is the permission set as a bitset over the catalogue code numbers (base64url); CatVer is the
+	// catalogue version it was minted under (sprint 022). 417 permissions fit in ~70 characters.
+	PermBits string `json:"pb,omitempty"`
+	CatVer   int    `json:"pv,omitempty"`
 	BranchScope string    `json:"branch,omitempty"` // "" = all branches
 	Audience    string    `json:"aud"`              // "owner" | "staff" | "admin"
 	SessionID   string    `json:"sid"`              // revocation hook

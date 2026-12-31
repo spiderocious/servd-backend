@@ -72,14 +72,15 @@ func (ct *controller) schedule(c *gin.Context) {
 }
 
 func (ct *controller) listSchedule(c *gin.Context) {
-	if _, _, ok := ct.principals(c); !ok {
+	biz, _, ok := ct.principals(c)
+	if !ok {
 		return
 	}
 	branchID, ok := ct.idParam(c, "branchId")
 	if !ok {
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.ListSchedule(c.Request.Context(), branchID, c.Query("from"), c.Query("to")))
+	httpx.Result(ct.ru, c, ct.svc.ListSchedule(c.Request.Context(), biz, branchID, c.Query("from"), c.Query("to")))
 }
 
 func (ct *controller) updateSchedule(c *gin.Context) {

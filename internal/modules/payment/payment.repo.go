@@ -67,8 +67,8 @@ func (r *pgRepo) SetProviderRef(ctx context.Context, id uuid.UUID, providerRef s
 func (r *pgRepo) SetChargeRef(ctx context.Context, id uuid.UUID, chargeRef string) error {
 	return r.q.SetPaymentChargeRef(ctx, db.SetPaymentChargeRefParams{ChargeRef: &chargeRef, ID: id})
 }
-func (r *pgRepo) ListForOrder(ctx context.Context, orderID uuid.UUID) ([]db.Payment, error) {
-	return r.q.ListPaymentsForOrder(ctx, pgtype.UUID{Bytes: orderID, Valid: true})
+func (r *pgRepo) ListForOrder(ctx context.Context, businessID, orderID uuid.UUID) ([]db.Payment, error) {
+	return r.q.ListPaymentsForOrder(ctx, db.ListPaymentsForOrderParams{BusinessID: businessID, OrderID: pgtype.UUID{Bytes: orderID, Valid: true}})
 }
 func (r *pgRepo) ListForBusiness(ctx context.Context, businessID uuid.UUID, limit int32) ([]db.Payment, error) {
 	return r.q.ListPaymentsForBranchBusiness(ctx, db.ListPaymentsForBranchBusinessParams{BusinessID: businessID, Lim: limit})

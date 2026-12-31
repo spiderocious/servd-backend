@@ -1,6 +1,8 @@
 package identity
 
 import (
+	"servd/backend/internal/cosmos/catalogue"
+	"servd/backend/internal/cosmos/access"
 	"time"
 
 	db "servd/backend/internal/db/gen"
@@ -11,30 +13,33 @@ import (
 
 // PermissionItem is a catalogue entry for the owner roles UI: the stable key plus a human label.
 type PermissionItem struct {
-	Key   string `json:"key"`
-	Label string `json:"label"`
+	Key       string   `json:"key"`
+	Label     string   `json:"label"`
+	Kind      string   `json:"kind"`
+	Domain    string   `json:"domain"`
+	Apps      []string `json:"apps"`
+	Effect    string   `json:"effect"`
+	Grantable bool     `json:"grantable"`
+	Baseline  bool     `json:"baseline"`
+	CodeNo    int      `json:"codeNo"`
+	Requires  string   `json:"requires,omitempty"`
 }
 
-// permissionCatalogue is the full 14-permission catalogue with display labels (RFC §3d.v). The
-// keys are the contract (auth.Perm*); labels are presentational.
+// permissionCatalogue is the Cosmos catalogue for the restaurant realm (sprint 022): every permission with
+// its label, group, the apps it appears in, its effect, whether it can be handed out, and its stable
+// number (which is also its SV-PERM-ERR code). The keys are the contract.
 func permissionCatalogue() []PermissionItem {
-	return []PermissionItem{
-		{auth.PermTakeOrders, "Take orders"},
-		{auth.PermTableCalls, "Answer table calls"},
-		{auth.PermMarkServed, "Mark items served"},
-		{auth.PermEditOrders, "Edit orders"},
-		{auth.PermCancelOrders, "Cancel orders"},
-		{auth.PermCollectPayments, "Collect payments"},
-		{auth.PermPrintBills, "Print bills"},
-		{auth.PermIssueRefunds, "Issue refunds"},
-		{auth.PermSoldOut, "Mark items sold out"},
-		{auth.PermEditMenus, "Edit menus"},
-		{auth.PermManageTables, "Manage tables"},
-		{auth.PermViewReports, "View reports"},
-		{auth.PermManageStaff, "Manage staff"},
-		{auth.PermManageBranches, "Manage branches"},
-		{auth.PermRequestPayouts, "Request payouts"},
+	out := make([]PermissionItem, 0, 400)
+	for _, p := range catalogue.All() {
+		if !businessRealm(p) {
+			continue
+		}
+		out = append(out, PermissionItem{
+			Key: string(p.Key), Label: p.Label, Kind: string(p.Kind), Domain: p.Domain, Apps: p.Apps,
+			Effect: string(p.Effect), Grantable: p.Grantable, Baseline: p.Baseline, CodeNo: p.CodeNo, Requires: p.Requires,
+		})
 	}
+	return out
 }
 
 // --- wire requests ---
@@ -149,6 +154,9 @@ type RoleInput struct {
 	// Description is the optional "Description (optional)" field on the New/Edit-role screen (#10).
 	// Blank ⇒ cleared. Only meaningful for custom roles; built-ins ignore it.
 	Description *string `json:"description"`
+	// Actor is who is saving the role (set by the controller from the token): a role can only contain
+	// permissions its author holds (D22-28).
+	Actor *Actor `json:"-"`
 }
 
 type StaffInput struct {
@@ -156,6 +164,7 @@ type StaffInput struct {
 	Email        string `json:"email"`
 	Phone        string `json:"phone"`
 	RoleID       string `json:"roleId"`
+	RoleIDs      []string `json:"roleIds"` // Cosmos: extra roles beyond roleId (D22-1)
 	HomeBranchID string `json:"homeBranchId"`
 	// BranchIDs (#11) is the invite's "Branches" multi-select: the full set of branches this staffer
 	// may see. Empty ⇒ default to the home branch alone. The home branch is always folded in so a
@@ -179,6 +188,22 @@ type StaffUpdateInput struct {
 	// Active toggles the member's access (#7): true ⇒ status "active", false ⇒ "disabled". A disabled
 	// staff member keeps their row/role but can't authenticate. nil ⇒ status unchanged.
 	Active *bool `json:"active"`
+	// Sprint 022 (Cosmos): one membership holds MANY roles (D22-1), plus per-person extras and removals
+	// (D22-3) and the owner's note shown to a disabled person (D22-15). nil = unchanged; a present
+	// (possibly empty) list replaces the stored one.
+	RoleIDs  *[]string `json:"roleIds"`
+	Extras   *[]string `json:"extras"`
+	Removals *[]string `json:"removals"`
+	Note     *string   `json:"note"`
+	// Actor is who is making the change; set by the controller from the token, never from the body.
+	Actor *Actor `json:"-"`
+}
+
+// Actor is the signed-in person performing an access change: their id and what they hold, for the
+// granting rule (D22-28: you can only give what you hold) and the per-field permission checks.
+type Actor struct {
+	UserID uuid.UUID
+	Set    access.Set
 }
 
 // StaffPatch is the resolved, repo-facing form of a staff update: strings parsed to typed ids, nil
@@ -423,6 +448,12 @@ type UserView struct {
 	BranchIDs    []string  `json:"branchIds"` // #11: full branch visibility set; empty = all branches
 	LastSeenAt   *string   `json:"lastSeenAt"` // #8: last sign-in/activity; null for a never-signed-in (invited) staffer
 	CreatedAt    time.Time `json:"createdAt"`
+	// Cosmos (sprint 022): every role this person holds, their one-off extras and removals, and the note
+	// shown if their access is paused.
+	RoleIDs    []string `json:"roleIds"`
+	Extras     []string `json:"extras"`
+	Removals   []string `json:"removals"`
+	StatusNote *string  `json:"statusNote"`
 }
 
 type RoleView struct {
@@ -463,6 +494,7 @@ type (
 	SessionListRow = db.ListSessionsRow // sessions + user_name join for the signed-in-devices list
 	TableTokenRow = db.TableToken
 	IdentityRow           = db.Identity                       // sprint 021: the global person
+	GrantRow              = db.MembershipGrant // one per-person extra ('grant') or removal ('revoke')
 	MembershipRow         = db.ListMembershipsForIdentityRow  // sprint 021: an access row (user + business + role) for the picker
 	OnboardingProgressRow = db.OnboardingProgress             // sprint 021: the resumable wizard state
 )
@@ -500,7 +532,7 @@ func toUserView(u db.User, perms []string, roleName string) UserView {
 		Phone:       u.Phone,
 		Status:      u.Status,
 		RoleName:    roleName,
-		Permissions: perms,
+		Permissions: withLegacyNames(perms),
 		CreatedAt:   u.CreatedAt,
 	}
 	if u.RoleID.Valid {

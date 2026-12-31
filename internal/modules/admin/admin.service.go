@@ -421,6 +421,10 @@ func (s *service) CreateAdmin(ctx context.Context, p Principal, req CreateAdminR
 	if !validRole(req.Role) {
 		return fail[AdminView](CodeBadRole)
 	}
+	// F-031: you can only hand out a role whose permissions you hold yourself.
+	if !holdsAllOf(p.Perms, req.Role) {
+		return fail[AdminView](CodeCannotGrant)
+	}
 	a, err := s.repo.CreateAdmin(ctx, db.CreateAdminUserParams{
 		Email: strings.ToLower(strings.TrimSpace(req.Email)), Name: strings.TrimSpace(req.Name),
 		Role: req.Role, Active: true,
@@ -440,10 +444,42 @@ func (s *service) UpdateAdmin(ctx context.Context, p Principal, id uuid.UUID, re
 	if !found {
 		return fail[AdminView](CodeAdminNotFound)
 	}
+	roleChange := req.Role != nil && *req.Role != a.Role
+	deactivate := req.Active != nil && !*req.Active
+	// F-031: nobody promotes or deactivates themselves.
+	if id == p.AdminID && (roleChange || deactivate) {
+		return fail[AdminView](CodeSelfChange)
+	}
+	// ...nor changes someone more powerful than themselves (that would let a support operator demote or
+	// lock out a super admin).
+	if !holdsAllOf(p.Perms, a.Role) {
+		return fail[AdminView](CodeCannotGrant)
+	}
 	if req.Role != nil {
 		if !validRole(*req.Role) {
 			return fail[AdminView](CodeBadRole)
 		}
+		if !holdsAllOf(p.Perms, *req.Role) {
+			return fail[AdminView](CodeCannotGrant)
+		}
+	}
+	// There must always be an active super admin to recover from a mistake.
+	if a.Role == auth.AdminRoleSuper && a.Active && (roleChange || deactivate) {
+		all, lerr := s.repo.ListAdmins(ctx)
+		if lerr != nil {
+			return failDiag[AdminView](CodePersist, "list admins: "+lerr.Error())
+		}
+		supers := 0
+		for _, o := range all {
+			if o.Role == auth.AdminRoleSuper && o.Active {
+				supers++
+			}
+		}
+		if supers <= 1 {
+			return fail[AdminView](CodeLastSuperAdmin)
+		}
+	}
+	if req.Role != nil {
 		if err := s.repo.SetRole(ctx, id, *req.Role); err != nil {
 			return failDiag[AdminView](CodePersist, "set role: "+err.Error())
 		}
@@ -487,6 +523,17 @@ func (s *service) writeAudit(ctx context.Context, businessID string, actorID uui
 }
 
 func otpID(adminID uuid.UUID) string { return "admin:" + adminID.String() }
+
+// holdsAllOf reports whether a permission set contains every permission of an admin role (the no-escalation
+// rule: you may only grant what you hold).
+func holdsAllOf(have []string, role string) bool {
+	for _, p := range auth.AdminRolePerms(role) {
+		if !auth.HasPerm(have, p) {
+			return false
+		}
+	}
+	return true
+}
 
 func validRole(r string) bool {
 	switch r {

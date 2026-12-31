@@ -1,6 +1,8 @@
 package aisnap
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"context"
 
 	"github.com/google/uuid"
@@ -64,22 +66,22 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	g := r.Group("/owner/aisnap/jobs")
 	g.Use(m.auth, m.requireEdit)
 	{
-		g.POST("", m.controller.create)
-		g.GET("", m.controller.list)
-		g.GET("/:id", m.controller.get)
-		g.POST("/:id/publish", m.controller.publish)
-		g.POST("/:id/retry", m.controller.retry)
+		g.POST("", cosmos.Require(catalogue.PermAisnapUse), m.controller.create)
+		g.GET("", cosmos.Require(catalogue.PermAisnapJobsList), m.controller.list)
+		g.GET("/:id", cosmos.Require(catalogue.PermAisnapJobsList), m.controller.get)
+		g.POST("/:id/publish", cosmos.Require(catalogue.PermAisnapJobsPublish), m.controller.publish)
+		g.POST("/:id/retry", cosmos.Require(catalogue.PermAisnapJobsRetry), m.controller.retry)
 	}
 	// Draft photo sessions (C-05): add pages as they're taken, resume later, submit to read.
 	d := r.Group("/owner/aisnap/drafts")
 	d.Use(m.auth, m.requireEdit)
 	{
-		d.POST("", m.controller.createDraft)
-		d.POST("/:id/pages", m.controller.addPage)
-		d.DELETE("/:id/pages/:index", m.controller.removePage)
-		d.PUT("/:id/order", m.controller.reorderPages)
-		d.POST("/:id/submit", m.controller.submitDraft)
-		d.DELETE("/:id", m.controller.discardDraft)
+		d.POST("", cosmos.Require(catalogue.PermAisnapUse), cosmos.Require(catalogue.PermMenuItemsCreate), m.controller.createDraft)
+		d.POST("/:id/pages", cosmos.Require(catalogue.PermAisnapDraftsAddPage), m.controller.addPage)
+		d.DELETE("/:id/pages/:index", cosmos.Require(catalogue.PermAisnapDraftsAddPage), m.controller.removePage)
+		d.PUT("/:id/order", cosmos.Require(catalogue.PermAisnapDraftsAddPage), m.controller.reorderPages)
+		d.POST("/:id/submit", cosmos.Require(catalogue.PermAisnapDraftsSubmit), m.controller.submitDraft)
+		d.DELETE("/:id", cosmos.Require(catalogue.PermAisnapDraftsDiscard), m.controller.discardDraft)
 	}
 }
 

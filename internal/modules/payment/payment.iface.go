@@ -54,7 +54,7 @@ type Repository interface {
 	// SetChargeRef stores the provider's refund-key charge id ("ch_...") captured on verify (sprint
 	// 016). Separate from provider_ref (which keeps the checkout_id); no COALESCE.
 	SetChargeRef(ctx context.Context, id uuid.UUID, chargeRef string) error
-	ListForOrder(ctx context.Context, orderID uuid.UUID) ([]db.Payment, error)
+	ListForOrder(ctx context.Context, businessID, orderID uuid.UUID) ([]db.Payment, error)
 	ListForBusiness(ctx context.Context, businessID uuid.UUID, limit int32) ([]db.Payment, error)
 	// GetByID resolves a payment by id alone (NOT tenant-scoped) — the reconcile/verify system path.
 	GetByID(ctx context.Context, id uuid.UUID) (db.Payment, bool, error)
@@ -145,7 +145,7 @@ type controllerService interface {
 	RecordCash(ctx context.Context, businessID uuid.UUID, req RecordCashReq) httpx.ServiceResult[PaymentView]
 	Refund(ctx context.Context, businessID uuid.UUID, req RefundReq) httpx.ServiceResult[PaymentView]
 	GetPayment(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[PaymentView]
-	ListForOrder(ctx context.Context, orderID uuid.UUID) httpx.ServiceResult[[]PaymentView]
+	ListForOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[[]PaymentView]
 
 	// VerifyNow is the on-demand "I've paid" / status path: verify the payment against the provider
 	// right now, settle if successful (idempotent), arm the backoff poll if still pending, and return

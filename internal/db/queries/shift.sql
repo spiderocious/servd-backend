@@ -22,9 +22,11 @@ RETURNING *;
 DELETE FROM shifts WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id) AND state = 'scheduled';
 
 -- name: ListScheduledShifts :many
--- Owner schedule view: shifts whose scheduled window overlaps [from,to] in a branch.
+-- Owner schedule view: shifts whose scheduled window overlaps [from,to] in a branch. Tenant-scoped on
+-- business_id AND branch_id (F-009: a foreign branch UUID must return nothing).
 SELECT * FROM shifts
-WHERE branch_id = sqlc.arg(branch_id)
+WHERE business_id = sqlc.arg(business_id)
+  AND branch_id = sqlc.arg(branch_id)
   AND scheduled_start IS NOT NULL
   AND scheduled_start < sqlc.arg(to_ts)
   AND (scheduled_end IS NULL OR scheduled_end > sqlc.arg(from_ts))
@@ -84,3 +86,11 @@ FROM shifts s JOIN users u ON u.id = s.user_id
 WHERE s.business_id = sqlc.arg(business_id) AND s.branch_id = sqlc.arg(branch_id)
   AND s.state IN ('on','break')
 ORDER BY u.name;
+
+-- name: ShiftUserInBusiness :one
+-- Tenant guard for Schedule: the staff member must belong to the caller's business (F-010).
+SELECT EXISTS (SELECT 1 FROM users WHERE id = sqlc.arg(user_id) AND business_id = sqlc.arg(business_id)) AS ok;
+
+-- name: ShiftBranchInBusiness :one
+-- Tenant guard for Schedule: the branch must belong to the caller's business (F-010).
+SELECT EXISTS (SELECT 1 FROM branches WHERE id = sqlc.arg(branch_id) AND business_id = sqlc.arg(business_id)) AS ok;

@@ -13,6 +13,20 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addMembershipRole = `-- name: AddMembershipRole :exec
+INSERT INTO membership_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
+`
+
+type AddMembershipRoleParams struct {
+	UserID uuid.UUID
+	RoleID uuid.UUID
+}
+
+func (q *Queries) AddMembershipRole(ctx context.Context, arg AddMembershipRoleParams) error {
+	_, err := q.db.Exec(ctx, addMembershipRole, arg.UserID, arg.RoleID)
+	return err
+}
+
 const addUserBranch = `-- name: AddUserBranch :exec
 INSERT INTO user_branches (user_id, branch_id) VALUES ($1, $2)
 ON CONFLICT (user_id, branch_id) DO NOTHING
@@ -71,6 +85,15 @@ func (q *Queries) BumpPinFailByIdentity(ctx context.Context, identityID uuid.UUI
 	return i, err
 }
 
+const clearMembershipRoles = `-- name: ClearMembershipRoles :exec
+DELETE FROM membership_roles WHERE user_id = $1
+`
+
+func (q *Queries) ClearMembershipRoles(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearMembershipRoles, userID)
+	return err
+}
+
 const clearUserBranches = `-- name: ClearUserBranches :exec
 DELETE FROM user_branches WHERE user_id = $1
 `
@@ -79,6 +102,39 @@ DELETE FROM user_branches WHERE user_id = $1
 func (q *Queries) ClearUserBranches(ctx context.Context, userID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, clearUserBranches, userID)
 	return err
+}
+
+const countActiveMembersWithRoleSet = `-- name: CountActiveMembersWithRoleSet :many
+SELECT u.id AS user_id, COALESCE(array_agg(mr.role_id) FILTER (WHERE mr.role_id IS NOT NULL), '{}')::uuid[] AS role_ids
+FROM users u LEFT JOIN membership_roles mr ON mr.user_id = u.id
+WHERE u.business_id = $1 AND u.status = 'active'
+GROUP BY u.id
+`
+
+type CountActiveMembersWithRoleSetRow struct {
+	UserID  uuid.UUID
+	RoleIds []uuid.UUID
+}
+
+// Seat counting input: every ACTIVE membership of a business with the roles it holds.
+func (q *Queries) CountActiveMembersWithRoleSet(ctx context.Context, businessID uuid.UUID) ([]CountActiveMembersWithRoleSetRow, error) {
+	rows, err := q.db.Query(ctx, countActiveMembersWithRoleSet, businessID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountActiveMembersWithRoleSetRow{}
+	for rows.Next() {
+		var i CountActiveMembersWithRoleSetRow
+		if err := rows.Scan(&i.UserID, &i.RoleIds); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const countBranchesInBusiness = `-- name: CountBranchesInBusiness :one
@@ -217,7 +273,7 @@ const createRole = `-- name: CreateRole :one
 
 INSERT INTO roles (business_id, name, kind, permissions, branch_only, description, apps)
 VALUES ($1, $2, $3, $4, $5, $6, $7::text[])
-RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description, apps
+RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description, apps, template_key, template_version
 `
 
 type CreateRoleParams struct {
@@ -252,6 +308,8 @@ func (q *Queries) CreateRole(ctx context.Context, arg CreateRoleParams) (Role, e
 		&i.CreatedAt,
 		&i.Description,
 		&i.Apps,
+		&i.TemplateKey,
+		&i.TemplateVersion,
 	)
 	return i, err
 }
@@ -334,7 +392,7 @@ func (q *Queries) CreateTableToken(ctx context.Context, arg CreateTableTokenPara
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (business_id, identity_id, name, email, phone, role_id, home_branch_id)
 VALUES ($1, $7, $2, $3, $4, $5, $6)
-RETURNING id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id
+RETURNING id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id, status_note
 `
 
 type CreateUserParams struct {
@@ -371,6 +429,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.UpdatedAt,
 		&i.LastSeenAt,
 		&i.IdentityID,
+		&i.StatusNote,
 	)
 	return i, err
 }
@@ -381,6 +440,20 @@ UPDATE table_tokens SET active = false WHERE token = $1
 
 func (q *Queries) DeactivateTableToken(ctx context.Context, token string) error {
 	_, err := q.db.Exec(ctx, deactivateTableToken, token)
+	return err
+}
+
+const deleteMembershipGrant = `-- name: DeleteMembershipGrant :exec
+DELETE FROM membership_grants WHERE user_id = $1 AND permission = $2
+`
+
+type DeleteMembershipGrantParams struct {
+	UserID     uuid.UUID
+	Permission string
+}
+
+func (q *Queries) DeleteMembershipGrant(ctx context.Context, arg DeleteMembershipGrantParams) error {
+	_, err := q.db.Exec(ctx, deleteMembershipGrant, arg.UserID, arg.Permission)
 	return err
 }
 
@@ -500,7 +573,7 @@ func (q *Queries) FindIdentityByEmail(ctx context.Context, lower string) (Identi
 }
 
 const findMembership = `-- name: FindMembership :one
-SELECT u.id, u.business_id, u.name, u.email, u.phone, u.status, u.role_id, u.home_branch_id, u.created_at, u.updated_at, u.last_seen_at, u.identity_id FROM users u
+SELECT u.id, u.business_id, u.name, u.email, u.phone, u.status, u.role_id, u.home_branch_id, u.created_at, u.updated_at, u.last_seen_at, u.identity_id, u.status_note FROM users u
 WHERE u.identity_id = $1 AND u.business_id = $2
 ORDER BY u.created_at
 LIMIT 1
@@ -530,12 +603,13 @@ func (q *Queries) FindMembership(ctx context.Context, arg FindMembershipParams) 
 		&i.UpdatedAt,
 		&i.LastSeenAt,
 		&i.IdentityID,
+		&i.StatusNote,
 	)
 	return i, err
 }
 
 const findMembershipWithRole = `-- name: FindMembershipWithRole :one
-SELECT u.id, u.business_id, u.name, u.email, u.phone, u.status, u.role_id, u.home_branch_id, u.created_at, u.updated_at, u.last_seen_at, u.identity_id FROM users u
+SELECT u.id, u.business_id, u.name, u.email, u.phone, u.status, u.role_id, u.home_branch_id, u.created_at, u.updated_at, u.last_seen_at, u.identity_id, u.status_note FROM users u
 WHERE u.identity_id = $1
   AND u.business_id = $2
   AND u.role_id = $3
@@ -564,12 +638,13 @@ func (q *Queries) FindMembershipWithRole(ctx context.Context, arg FindMembership
 		&i.UpdatedAt,
 		&i.LastSeenAt,
 		&i.IdentityID,
+		&i.StatusNote,
 	)
 	return i, err
 }
 
 const findUserByEmailAnyBusiness = `-- name: FindUserByEmailAnyBusiness :one
-SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id FROM users WHERE lower(email) = lower($1) AND email IS NOT NULL LIMIT 1
+SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id, status_note FROM users WHERE lower(email) = lower($1) AND email IS NOT NULL LIMIT 1
 `
 
 func (q *Queries) FindUserByEmailAnyBusiness(ctx context.Context, lower string) (User, error) {
@@ -588,6 +663,7 @@ func (q *Queries) FindUserByEmailAnyBusiness(ctx context.Context, lower string) 
 		&i.UpdatedAt,
 		&i.LastSeenAt,
 		&i.IdentityID,
+		&i.StatusNote,
 	)
 	return i, err
 }
@@ -701,7 +777,7 @@ func (q *Queries) GetOnboardingProgress(ctx context.Context, businessID uuid.UUI
 }
 
 const getRole = `-- name: GetRole :one
-SELECT id, business_id, name, kind, permissions, branch_only, created_at, description, apps FROM roles WHERE id = $1 AND business_id = $2
+SELECT id, business_id, name, kind, permissions, branch_only, created_at, description, apps, template_key, template_version FROM roles WHERE id = $1 AND business_id = $2
 `
 
 type GetRoleParams struct {
@@ -722,6 +798,8 @@ func (q *Queries) GetRole(ctx context.Context, arg GetRoleParams) (Role, error) 
 		&i.CreatedAt,
 		&i.Description,
 		&i.Apps,
+		&i.TemplateKey,
+		&i.TemplateVersion,
 	)
 	return i, err
 }
@@ -750,7 +828,7 @@ func (q *Queries) GetSessionByRefresh(ctx context.Context, refreshHash string) (
 }
 
 const getUser = `-- name: GetUser :one
-SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id FROM users WHERE id = $1 AND business_id = $2
+SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id, status_note FROM users WHERE id = $1 AND business_id = $2
 `
 
 type GetUserParams struct {
@@ -774,12 +852,13 @@ func (q *Queries) GetUser(ctx context.Context, arg GetUserParams) (User, error) 
 		&i.UpdatedAt,
 		&i.LastSeenAt,
 		&i.IdentityID,
+		&i.StatusNote,
 	)
 	return i, err
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id FROM users WHERE business_id = $1 AND lower(email) = lower($2) AND email IS NOT NULL
+SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id, status_note FROM users WHERE business_id = $1 AND lower(email) = lower($2) AND email IS NOT NULL
 `
 
 type GetUserByEmailParams struct {
@@ -803,12 +882,13 @@ func (q *Queries) GetUserByEmail(ctx context.Context, arg GetUserByEmailParams) 
 		&i.UpdatedAt,
 		&i.LastSeenAt,
 		&i.IdentityID,
+		&i.StatusNote,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id FROM users WHERE id = $1
+SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id, status_note FROM users WHERE id = $1
 `
 
 // Fetch a user (membership) by id alone — used to resolve a userID → its identity_id for the
@@ -829,8 +909,22 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.UpdatedAt,
 		&i.LastSeenAt,
 		&i.IdentityID,
+		&i.StatusNote,
 	)
 	return i, err
+}
+
+const identityHasDisabledMembership = `-- name: IdentityHasDisabledMembership :one
+SELECT EXISTS (SELECT 1 FROM users WHERE identity_id = $1 AND status <> 'active') AS has_disabled
+`
+
+// F-001: lets the sign-in path answer "your access was paused" (not "no such user") when the only
+// memberships an identity has are disabled.
+func (q *Queries) IdentityHasDisabledMembership(ctx context.Context, identityID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, identityHasDisabledMembership, identityID)
+	var has_disabled bool
+	err := row.Scan(&has_disabled)
+	return has_disabled, err
 }
 
 const listDevices = `-- name: ListDevices :many
@@ -859,6 +953,63 @@ func (q *Queries) ListDevices(ctx context.Context, branchID uuid.UUID) ([]Device
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMembershipGrants = `-- name: ListMembershipGrants :many
+SELECT user_id, permission, effect, granted_by, note, created_at FROM membership_grants WHERE user_id = $1 ORDER BY permission
+`
+
+func (q *Queries) ListMembershipGrants(ctx context.Context, userID uuid.UUID) ([]MembershipGrant, error) {
+	rows, err := q.db.Query(ctx, listMembershipGrants, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MembershipGrant{}
+	for rows.Next() {
+		var i MembershipGrant
+		if err := rows.Scan(
+			&i.UserID,
+			&i.Permission,
+			&i.Effect,
+			&i.GrantedBy,
+			&i.Note,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMembershipRoleIDs = `-- name: ListMembershipRoleIDs :many
+
+SELECT role_id FROM membership_roles WHERE user_id = $1 ORDER BY role_id
+`
+
+// ===== Cosmos (sprint 022): role sets, per-person extras/removals, status note =====
+func (q *Queries) ListMembershipRoleIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listMembershipRoleIDs, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var role_id uuid.UUID
+		if err := rows.Scan(&role_id); err != nil {
+			return nil, err
+		}
+		items = append(items, role_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -938,7 +1089,7 @@ func (q *Queries) ListMembershipsForIdentity(ctx context.Context, identityID uui
 }
 
 const listRoles = `-- name: ListRoles :many
-SELECT id, business_id, name, kind, permissions, branch_only, created_at, description, apps FROM roles WHERE business_id = $1 ORDER BY kind, name
+SELECT id, business_id, name, kind, permissions, branch_only, created_at, description, apps, template_key, template_version FROM roles WHERE business_id = $1 ORDER BY kind, name
 `
 
 func (q *Queries) ListRoles(ctx context.Context, businessID uuid.UUID) ([]Role, error) {
@@ -960,6 +1111,8 @@ func (q *Queries) ListRoles(ctx context.Context, businessID uuid.UUID) ([]Role, 
 			&i.CreatedAt,
 			&i.Description,
 			&i.Apps,
+			&i.TemplateKey,
+			&i.TemplateVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -1089,7 +1242,7 @@ func (q *Queries) ListUserBranchesForUsers(ctx context.Context, userIds []string
 }
 
 const listUsers = `-- name: ListUsers :many
-SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id FROM users WHERE business_id = $1 ORDER BY created_at DESC
+SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id, status_note FROM users WHERE business_id = $1 ORDER BY created_at DESC
 `
 
 func (q *Queries) ListUsers(ctx context.Context, businessID uuid.UUID) ([]User, error) {
@@ -1114,6 +1267,7 @@ func (q *Queries) ListUsers(ctx context.Context, businessID uuid.UUID) ([]User, 
 			&i.UpdatedAt,
 			&i.LastSeenAt,
 			&i.IdentityID,
+			&i.StatusNote,
 		); err != nil {
 			return nil, err
 		}
@@ -1357,6 +1511,42 @@ func (q *Queries) SetPinHashByIdentity(ctx context.Context, arg SetPinHashByIden
 	return err
 }
 
+const setRoleTemplate = `-- name: SetRoleTemplate :exec
+UPDATE roles SET template_key = $3, template_version = $4 WHERE id = $1 AND business_id = $2
+`
+
+type SetRoleTemplateParams struct {
+	ID              uuid.UUID
+	BusinessID      uuid.UUID
+	TemplateKey     *string
+	TemplateVersion *int32
+}
+
+// Remember which built-in template a seeded role came from, so "Reset to default" can restore it (D22-14).
+func (q *Queries) SetRoleTemplate(ctx context.Context, arg SetRoleTemplateParams) error {
+	_, err := q.db.Exec(ctx, setRoleTemplate,
+		arg.ID,
+		arg.BusinessID,
+		arg.TemplateKey,
+		arg.TemplateVersion,
+	)
+	return err
+}
+
+const setUserStatusNote = `-- name: SetUserStatusNote :exec
+UPDATE users SET status_note = $2, updated_at = now() WHERE id = $1
+`
+
+type SetUserStatusNoteParams struct {
+	ID         uuid.UUID
+	StatusNote *string
+}
+
+func (q *Queries) SetUserStatusNote(ctx context.Context, arg SetUserStatusNoteParams) error {
+	_, err := q.db.Exec(ctx, setUserStatusNote, arg.ID, arg.StatusNote)
+	return err
+}
+
 const stageTotpSecret = `-- name: StageTotpSecret :exec
 INSERT INTO credentials (user_id, totp_secret, backup_codes)
 VALUES ($1, $2, '{}')
@@ -1460,7 +1650,7 @@ SET permissions = $1,
     description = $4,
     apps = $5::text[]
 WHERE id = $6 AND business_id = $7
-RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description, apps
+RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description, apps, template_key, template_version
 `
 
 type UpdateRoleParams struct {
@@ -1497,12 +1687,14 @@ func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, e
 		&i.CreatedAt,
 		&i.Description,
 		&i.Apps,
+		&i.TemplateKey,
+		&i.TemplateVersion,
 	)
 	return i, err
 }
 
 const updateRolePermissions = `-- name: UpdateRolePermissions :one
-UPDATE roles SET permissions = $3 WHERE id = $1 AND business_id = $2 RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description, apps
+UPDATE roles SET permissions = $3 WHERE id = $1 AND business_id = $2 RETURNING id, business_id, name, kind, permissions, branch_only, created_at, description, apps, template_key, template_version
 `
 
 type UpdateRolePermissionsParams struct {
@@ -1524,6 +1716,8 @@ func (q *Queries) UpdateRolePermissions(ctx context.Context, arg UpdateRolePermi
 		&i.CreatedAt,
 		&i.Description,
 		&i.Apps,
+		&i.TemplateKey,
+		&i.TemplateVersion,
 	)
 	return i, err
 }
@@ -1537,7 +1731,7 @@ SET name           = COALESCE(NULLIF($1::text, ''), name),
     status         = COALESCE($5, status),
     updated_at     = now()
 WHERE id = $6 AND business_id = $7
-RETURNING id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id
+RETURNING id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id, status_note
 `
 
 type UpdateStaffParams struct {
@@ -1579,6 +1773,7 @@ func (q *Queries) UpdateStaff(ctx context.Context, arg UpdateStaffParams) (User,
 		&i.UpdatedAt,
 		&i.LastSeenAt,
 		&i.IdentityID,
+		&i.StatusNote,
 	)
 	return i, err
 }
@@ -1667,4 +1862,29 @@ func (q *Queries) UpsertCredentialsByIdentity(ctx context.Context, arg UpsertCre
 		&i.IdentityID,
 	)
 	return i, err
+}
+
+const upsertMembershipGrant = `-- name: UpsertMembershipGrant :exec
+INSERT INTO membership_grants (user_id, permission, effect, granted_by, note)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (user_id, permission) DO UPDATE SET effect = EXCLUDED.effect, granted_by = EXCLUDED.granted_by, note = EXCLUDED.note, created_at = now()
+`
+
+type UpsertMembershipGrantParams struct {
+	UserID     uuid.UUID
+	Permission string
+	Effect     string
+	GrantedBy  pgtype.UUID
+	Note       *string
+}
+
+func (q *Queries) UpsertMembershipGrant(ctx context.Context, arg UpsertMembershipGrantParams) error {
+	_, err := q.db.Exec(ctx, upsertMembershipGrant,
+		arg.UserID,
+		arg.Permission,
+		arg.Effect,
+		arg.GrantedBy,
+		arg.Note,
+	)
+	return err
 }

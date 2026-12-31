@@ -73,67 +73,60 @@ func copyMenu(ctx context.Context, tx pgx.Tx, src, tgt, tgtBranch uuid.UUID) err
 		return nil // already copied (retry) — don't duplicate
 	}
 
-	// Temp tables holding old→new id maps for this tx. ON COMMIT DROP cleans them up.
-	for _, t := range []string{"map_mg", "map_vs", "map_ss", "map_cat"} {
-		if _, err := tx.Exec(ctx, fmt.Sprintf(`CREATE TEMP TABLE %s (old uuid primary key, new uuid not null) ON COMMIT DROP`, t)); err != nil {
+	// Temp map tables (old→new id) + staging tables, created one statement at a time (pgx's parameterised
+	// Exec allows only ONE statement per call).
+	stmts := []string{
+		`CREATE TEMP TABLE map_mg  (old uuid primary key, new uuid not null) ON COMMIT DROP`,
+		`CREATE TEMP TABLE map_vs  (old uuid primary key, new uuid not null) ON COMMIT DROP`,
+		`CREATE TEMP TABLE map_ss  (old uuid primary key, new uuid not null) ON COMMIT DROP`,
+		`CREATE TEMP TABLE map_cat (old uuid primary key, new uuid not null) ON COMMIT DROP`,
+		`CREATE TEMP TABLE stage_mg  (src uuid, new uuid default gen_random_uuid(), name text, color text, z_order int, live bool, schedule jsonb) ON COMMIT DROP`,
+		`CREATE TEMP TABLE stage_vs  (src uuid, new uuid default gen_random_uuid(), mg_new uuid, name text) ON COMMIT DROP`,
+		`CREATE TEMP TABLE stage_ss  (src uuid, new uuid default gen_random_uuid(), mg_new uuid, name text) ON COMMIT DROP`,
+		`CREATE TEMP TABLE stage_cat (src uuid, new uuid default gen_random_uuid(), mg_new uuid, name text, sort_order int, visible bool) ON COMMIT DROP`,
+	}
+	for _, s := range stmts {
+		if _, err := tx.Exec(ctx, s); err != nil {
 			return err
 		}
 	}
 
-	// menu_groups — stage (src_id → new_id) for an EXACT id-map, then insert the copies + fill map_mg.
-	if _, err := tx.Exec(ctx, `
-		CREATE TEMP TABLE stage_mg (src uuid, new uuid default gen_random_uuid(), name text, color text, z_order int, live bool, schedule jsonb) ON COMMIT DROP;
-		INSERT INTO stage_mg (src, name, color, z_order, live, schedule)
-			SELECT id, name, color, z_order, live, schedule FROM menu_groups WHERE business_id=$1;
-		INSERT INTO menu_groups (id, business_id, branch_id, name, color, z_order, live, schedule)
-			SELECT new, $2, $3, name, color, z_order, live, schedule FROM stage_mg;
-		INSERT INTO map_mg (old, new) SELECT src, new FROM stage_mg;`, src, tgt, tgtBranch); err != nil {
-		return err
-	}
+	// menu_groups — stage (src_id → new_id) for an EXACT id-map, then insert copies + fill map_mg.
+	for _, s := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO stage_mg (src, name, color, z_order, live, schedule)
+		   SELECT id, name, color, z_order, live, schedule FROM menu_groups WHERE business_id=$1`, []any{src}},
+		{`INSERT INTO menu_groups (id, business_id, branch_id, name, color, z_order, live, schedule)
+		   SELECT new, $1, $2, name, color, z_order, live, schedule FROM stage_mg`, []any{tgt, tgtBranch}},
+		{`INSERT INTO map_mg (old, new) SELECT src, new FROM stage_mg`, nil},
 
-	// variation_sets (+ variations). Stage (src_id → new_id) so the id-map is EXACT (no fragile pairing).
-	if _, err := tx.Exec(ctx, `
-		CREATE TEMP TABLE stage_vs (src uuid, new uuid default gen_random_uuid(), mg_new uuid, name text) ON COMMIT DROP;
-		INSERT INTO stage_vs (src, mg_new, name)
-			SELECT s.id, m.new, s.name FROM variation_sets s JOIN map_mg m ON m.old=s.menu_group_id WHERE s.business_id=$1;
-		INSERT INTO variation_sets (id, business_id, menu_group_id, name)
-			SELECT new, $2, mg_new, name FROM stage_vs;
-		INSERT INTO map_vs (old, new) SELECT src, new FROM stage_vs;`, src, tgt); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO variations (id, variation_set_id, label, price_minor, sort_order)
-		SELECT gen_random_uuid(), m.new, v.label, v.price_minor, v.sort_order
-		FROM variations v JOIN map_vs m ON m.old=v.variation_set_id`); err != nil {
-		return err
-	}
+		// variation_sets (+ variations)
+		{`INSERT INTO stage_vs (src, mg_new, name)
+		   SELECT s.id, m.new, s.name FROM variation_sets s JOIN map_mg m ON m.old=s.menu_group_id WHERE s.business_id=$1`, []any{src}},
+		{`INSERT INTO variation_sets (id, business_id, menu_group_id, name) SELECT new, $1, mg_new, name FROM stage_vs`, []any{tgt}},
+		{`INSERT INTO map_vs (old, new) SELECT src, new FROM stage_vs`, nil},
+		{`INSERT INTO variations (id, variation_set_id, label, price_minor, sort_order)
+		   SELECT gen_random_uuid(), m.new, v.label, v.price_minor, v.sort_order FROM variations v JOIN map_vs m ON m.old=v.variation_set_id`, nil},
 
-	// side_sets (+ sides). Same exact-map staging.
-	if _, err := tx.Exec(ctx, `
-		CREATE TEMP TABLE stage_ss (src uuid, new uuid default gen_random_uuid(), mg_new uuid, name text) ON COMMIT DROP;
-		INSERT INTO stage_ss (src, mg_new, name)
-			SELECT s.id, m.new, s.name FROM side_sets s JOIN map_mg m ON m.old=s.menu_group_id WHERE s.business_id=$1;
-		INSERT INTO side_sets (id, business_id, menu_group_id, name)
-			SELECT new, $2, mg_new, name FROM stage_ss;
-		INSERT INTO map_ss (old, new) SELECT src, new FROM stage_ss;`, src, tgt); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO sides (id, side_set_id, label, price_minor, sort_order)
-		SELECT gen_random_uuid(), m.new, s.label, s.price_minor, s.sort_order
-		FROM sides s JOIN map_ss m ON m.old=s.side_set_id`); err != nil {
-		return err
-	}
+		// side_sets (+ sides)
+		{`INSERT INTO stage_ss (src, mg_new, name)
+		   SELECT s.id, m.new, s.name FROM side_sets s JOIN map_mg m ON m.old=s.menu_group_id WHERE s.business_id=$1`, []any{src}},
+		{`INSERT INTO side_sets (id, business_id, menu_group_id, name) SELECT new, $1, mg_new, name FROM stage_ss`, []any{tgt}},
+		{`INSERT INTO map_ss (old, new) SELECT src, new FROM stage_ss`, nil},
+		{`INSERT INTO sides (id, side_set_id, label, price_minor, sort_order)
+		   SELECT gen_random_uuid(), m.new, s.label, s.price_minor, s.sort_order FROM sides s JOIN map_ss m ON m.old=s.side_set_id`, nil},
 
-	// categories. Same exact-map staging.
-	if _, err := tx.Exec(ctx, `
-		CREATE TEMP TABLE stage_cat (src uuid, new uuid default gen_random_uuid(), mg_new uuid, name text, sort_order int, visible bool) ON COMMIT DROP;
-		INSERT INTO stage_cat (src, mg_new, name, sort_order, visible)
-			SELECT c.id, m.new, c.name, c.sort_order, c.visible FROM categories c JOIN map_mg m ON m.old=c.menu_group_id WHERE c.business_id=$1;
-		INSERT INTO categories (id, business_id, menu_group_id, name, sort_order, visible)
-			SELECT new, $2, mg_new, name, sort_order, visible FROM stage_cat;
-		INSERT INTO map_cat (old, new) SELECT src, new FROM stage_cat;`, src, tgt); err != nil {
-		return err
+		// categories
+		{`INSERT INTO stage_cat (src, mg_new, name, sort_order, visible)
+		   SELECT c.id, m.new, c.name, c.sort_order, c.visible FROM categories c JOIN map_mg m ON m.old=c.menu_group_id WHERE c.business_id=$1`, []any{src}},
+		{`INSERT INTO categories (id, business_id, menu_group_id, name, sort_order, visible) SELECT new, $1, mg_new, name, sort_order, visible FROM stage_cat`, []any{tgt}},
+		{`INSERT INTO map_cat (old, new) SELECT src, new FROM stage_cat`, nil},
+	} {
+		if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
+			return err
+		}
 	}
 
 	// items — the leaf, re-pointing category/menu_group/variation_set/side_set at the copies.
@@ -162,13 +155,19 @@ func copyTables(ctx context.Context, tx pgx.Tx, src, tgt, tgtBranch uuid.UUID) e
 	if existing > 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `
-		CREATE TEMP TABLE map_area (old uuid primary key, new uuid not null) ON COMMIT DROP;
-		CREATE TEMP TABLE stage_area (src uuid, new uuid default gen_random_uuid(), name text, sort_order int) ON COMMIT DROP;
-		INSERT INTO stage_area (src, name, sort_order) SELECT id, name, sort_order FROM areas WHERE business_id=$1;
-		INSERT INTO areas (id, business_id, branch_id, name, sort_order) SELECT new, $2, $3, name, sort_order FROM stage_area;
-		INSERT INTO map_area (old, new) SELECT src, new FROM stage_area;`, src, tgt, tgtBranch); err != nil {
-		return err
+	for _, s := range []struct {
+		sql  string
+		args []any
+	}{
+		{`CREATE TEMP TABLE map_area (old uuid primary key, new uuid not null) ON COMMIT DROP`, nil},
+		{`CREATE TEMP TABLE stage_area (src uuid, new uuid default gen_random_uuid(), name text, sort_order int) ON COMMIT DROP`, nil},
+		{`INSERT INTO stage_area (src, name, sort_order) SELECT id, name, sort_order FROM areas WHERE business_id=$1`, []any{src}},
+		{`INSERT INTO areas (id, business_id, branch_id, name, sort_order) SELECT new, $1, $2, name, sort_order FROM stage_area`, []any{tgt, tgtBranch}},
+		{`INSERT INTO map_area (old, new) SELECT src, new FROM stage_area`, nil},
+	} {
+		if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
+			return err
+		}
 	}
 	// tables: fresh id, NO slug (QR minted per table on first use); area re-pointed via map_area.
 	if _, err := tx.Exec(ctx, `

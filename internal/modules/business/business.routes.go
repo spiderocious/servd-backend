@@ -1,6 +1,8 @@
 package business
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"context"
 
 	"servd/backend/internal/platform/audit"
@@ -86,43 +88,43 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	g := r.Group("/owner/business")
 	g.Use(m.auth)
 	{
-		g.GET("/profile", m.controller.getProfile)
-		g.PATCH("/profile", m.manage, m.controller.updateProfile)
+		g.GET("/profile", cosmos.RequireAny(catalogue.PermOrgLegalView, catalogue.PermOrgProfileView), m.controller.getProfile)
+		g.PATCH("/profile", cosmos.Require(catalogue.PermOrgProfileEdit), cosmos.Require(catalogue.PermOrgLogoChange), cosmos.Require(catalogue.PermOrgLegalEdit), m.manage, m.controller.updateProfile)
 
-		g.GET("/branches", m.controller.listBranches)
-		g.POST("/branches", m.manage, m.controller.createBranch)
-		g.PATCH("/branches/:branchId", m.manage, m.controller.updateBranch)
+		g.GET("/branches", cosmos.Require(catalogue.PermOrgBranchesList), m.controller.listBranches)
+		g.POST("/branches", cosmos.Require(catalogue.PermOrgBranchesCreate), m.manage, m.controller.createBranch)
+		g.PATCH("/branches/:branchId", cosmos.Require(catalogue.PermOrgBranchesUpdate), m.manage, m.controller.updateBranch)
 
-		g.GET("/branches/:branchId/areas", m.controller.listAreas)
-		g.POST("/areas", m.manage, m.controller.createArea)
+		g.GET("/branches/:branchId/areas", cosmos.Require(catalogue.PermOrgAreasList), m.controller.listAreas)
+		g.POST("/areas", cosmos.Require(catalogue.PermOrgAreasCreate), m.manage, m.controller.createArea)
 
-		g.GET("/branches/:branchId/devices", m.controller.listDevices)
-		g.POST("/devices", m.manage, m.controller.createDevice)
-		g.PATCH("/devices/:deviceId/lock", m.manage, m.controller.setDeviceLocked)
+		g.GET("/branches/:branchId/devices", cosmos.Require(catalogue.PermOrgDevicesList), m.controller.listDevices)
+		g.POST("/devices", cosmos.Require(catalogue.PermOrgDevicesCreate), m.manage, m.controller.createDevice)
+		g.PATCH("/devices/:deviceId/lock", cosmos.Require(catalogue.PermOrgDevicesLock), m.manage, m.controller.setDeviceLocked)
 
-		g.GET("/settings", m.controller.getSettings)
-		g.PUT("/settings", m.manage, m.controller.updateSettings)
+		g.GET("/settings", cosmos.Require(catalogue.PermOrgSettingsView), m.controller.getSettings)
+		g.PUT("/settings", cosmos.RequireAny(catalogue.PermOrgSettingsOrdersEdit, catalogue.PermOrgSettingsGuestMenuEdit, catalogue.PermOrgSettingsNotificationsEdit, catalogue.PermOrgSettingsKitchenEdit), m.manage, m.controller.updateSettings)
 
 		// Danger zone (gap c): soft-delete the whole restaurant account. Owner-only (stricter than
 		// manage-branches); confirm-by-name is enforced in the service. Mounted only when the owner
 		// gate is wired, so this destructive route can never fall back to a weaker gate.
 		if m.owner != nil {
-			g.DELETE("", m.owner, m.controller.deleteAccount)
+			g.DELETE("", cosmos.Require(catalogue.PermOrgAccountDelete), m.owner, m.controller.deleteAccount)
 		}
 	}
 
 	// Owner audit log (#14) — sits at /owner/audit (not under /owner/business), auth + view-reports.
 	// Business-scoped to the caller's own business in the service. Mounted only when wired.
 	if m.audit != nil && m.viewReports != nil {
-		r.GET("/owner/audit", m.auth, m.viewReports, m.controller.listAudit)
+		r.GET("/owner/audit", cosmos.Require(catalogue.PermAuditList), m.auth, m.viewReports, m.controller.listAudit)
 
 		// Audit-log PDF export (note-01 #11) via the shared export engine: POST enqueues a render, GET
 		// polls/lists. Same auth + view-reports gate as the read. Mounted only when the engine is wired.
 		if m.export != nil {
-			r.POST("/owner/audit/export", m.auth, m.viewReports, m.controller.requestAuditExport)
-			r.GET("/owner/audit/exports", m.auth, m.viewReports, m.controller.listAuditExports)
-			r.GET("/owner/audit/exports/:id", m.auth, m.viewReports, m.controller.getAuditExport)
-			r.POST("/owner/audit/exports/:id/cancel", m.auth, m.viewReports, m.controller.cancelAuditExport)
+			r.POST("/owner/audit/export", cosmos.Require(catalogue.PermAuditExport), m.auth, m.viewReports, m.controller.requestAuditExport)
+			r.GET("/owner/audit/exports", cosmos.Require(catalogue.PermAuditExport), m.auth, m.viewReports, m.controller.listAuditExports)
+			r.GET("/owner/audit/exports/:id", cosmos.Require(catalogue.PermAuditExport), m.auth, m.viewReports, m.controller.getAuditExport)
+			r.POST("/owner/audit/exports/:id/cancel", cosmos.Require(catalogue.PermAuditExport), m.auth, m.viewReports, m.controller.cancelAuditExport)
 		}
 	}
 
@@ -131,7 +133,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	ob := r.Group("/owner/onboarding")
 	ob.Use(m.auth)
 	{
-		ob.GET("", m.controller.getOnboarding)
-		ob.POST("/dismiss", m.controller.dismissOnboarding)
+		ob.GET("", cosmos.Require(catalogue.PermOrgOnboardingView), m.controller.getOnboarding)
+		ob.POST("/dismiss", cosmos.Require(catalogue.PermOrgOnboardingDismiss), m.controller.dismissOnboarding)
 	}
 }

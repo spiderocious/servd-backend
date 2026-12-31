@@ -1,6 +1,8 @@
 package wallet
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"context"
 
 	"servd/backend/internal/platform/httpx"
@@ -28,6 +30,9 @@ type Deps struct {
 
 	// owner Finance read
 	OwnerAuth      gin.HandlerFunc
+	// RequireOwner gates the owner Finance routes on the owner audience (F-025). Fail-closed: when nil the
+	// owner routes are NOT mounted, so a missing wire can never expose balances to a staff token.
+	RequireOwner   gin.HandlerFunc
 	OwnerPrincipal OwnerPrincipalFunc
 
 	// PinGuard returns the PIN-reference middleware for a purpose (payout module's pinref guard); nil ⇒ none.
@@ -44,6 +49,7 @@ type Module struct {
 	adminAuth         gin.HandlerFunc
 	requireAdminMoney gin.HandlerFunc
 	ownerAuth         gin.HandlerFunc
+	requireOwner      gin.HandlerFunc
 	pinGuard          func(purpose string) gin.HandlerFunc
 }
 
@@ -56,6 +62,7 @@ func New(d Deps) *Module {
 		adminAuth:         d.AdminAuth,
 		requireAdminMoney: d.RequireAdminMoney,
 		ownerAuth:         d.OwnerAuth,
+		requireOwner:      d.RequireOwner,
 	}
 }
 
@@ -77,17 +84,22 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	}
 
 	// ---- owner Finance: the restaurant's wallets ----
+	// Owner Finance routes: login + owner audience (F-025: the wallet module's principal accessor accepted ANY
+	// logged-in token, so a kitchen token could read balances and change automatic payouts). Fail-closed.
+	if m.requireOwner == nil {
+		return
+	}
 	owner := r.Group("/owner")
-	owner.Use(m.ownerAuth)
+	owner.Use(m.ownerAuth, m.requireOwner)
 	{
-		owner.GET("/wallets", m.controller.ownerWallets)
+		owner.GET("/wallets", cosmos.Require(catalogue.PermFinanceBalanceView), m.controller.ownerWallets)
 		// Automatic payouts (sprint 015 §6/§8a): read + toggle scheme.auto_payout on the available wallet.
-		owner.GET("/auto-payout", m.controller.ownerAutoPayout)
+		owner.GET("/auto-payout", cosmos.Require(catalogue.PermFinanceAutoPayoutView), m.controller.ownerAutoPayout)
 		if m.pinGuard != nil {
 			// Changing where/when/how much money leaves automatically needs a fresh PIN reference.
-			owner.PUT("/auto-payout", m.pinGuard(pinref.PurposeAutoSettings), m.controller.setOwnerAutoPayout)
+			owner.PUT("/auto-payout", cosmos.Require(catalogue.PermFinanceAutoPayoutEdit), m.pinGuard(pinref.PurposeAutoSettings), m.controller.setOwnerAutoPayout)
 		} else {
-			owner.PUT("/auto-payout", m.controller.setOwnerAutoPayout)
+			owner.PUT("/auto-payout", cosmos.Require(catalogue.PermFinanceAutoPayoutEdit), m.controller.setOwnerAutoPayout)
 		}
 	}
 }

@@ -188,7 +188,7 @@ func (s *service) CreateStaffCall(ctx context.Context, businessID, branchID uuid
 
 // ============================ staff board ============================
 
-func (s *service) ListCalls(ctx context.Context, branchID uuid.UUID, viewer uuid.UUID, status string) httpx.ServiceResult[[]CallView] {
+func (s *service) ListCalls(ctx context.Context, businessID, branchID uuid.UUID, viewer uuid.UUID, status string) httpx.ServiceResult[[]CallView] {
 	var st *string
 	if v := strings.TrimSpace(status); v != "" {
 		st = &v
@@ -197,7 +197,7 @@ func (s *service) ListCalls(ctx context.Context, branchID uuid.UUID, viewer uuid
 	if viewer != uuid.Nil {
 		v = &viewer
 	}
-	rows, err := s.repo.ListCallsForBranch(ctx, branchID, st, v, 200)
+	rows, err := s.repo.ListCallsForBranch(ctx, businessID, branchID, st, v, 200)
 	if err != nil {
 		return persist[[]CallView]("list calls", err)
 	}

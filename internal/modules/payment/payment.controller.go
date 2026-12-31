@@ -145,14 +145,15 @@ func (ct *controller) guestVerify(c *gin.Context) {
 }
 
 func (ct *controller) listForOrder(c *gin.Context) {
-	if _, ok := ct.biz(c); !ok {
+	biz, ok := ct.biz(c)
+	if !ok {
 		return
 	}
 	orderID, ok := ct.idParam(c, "id") // param name must match the route's `:id` (shared with order)
 	if !ok {
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.ListForOrder(c.Request.Context(), orderID))
+	httpx.Result(ct.ru, c, ct.svc.ListForOrder(c.Request.Context(), biz, orderID))
 }
 
 // webhook reads the RAW body (signature is over the raw bytes, RFC §6f.ii) and returns 200 fast.

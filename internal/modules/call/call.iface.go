@@ -32,7 +32,7 @@ type Repository interface {
 	GetCall(ctx context.Context, businessID, id uuid.UUID) (db.Call, bool, error)
 	GetCallPublic(ctx context.Context, id uuid.UUID) (db.Call, bool, error)
 	LastGuestCallForTable(ctx context.Context, tableID uuid.UUID) (db.Call, bool, error)
-	ListCallsForBranch(ctx context.Context, branchID uuid.UUID, status *string, viewer *uuid.UUID, limit int32) ([]db.Call, error)
+	ListCallsForBranch(ctx context.Context, businessID, branchID uuid.UUID, status *string, viewer *uuid.UUID, limit int32) ([]db.Call, error)
 
 	AcceptCall(ctx context.Context, businessID, id, acceptedBy uuid.UUID) (db.Call, bool, error)
 	PassCall(ctx context.Context, businessID, id uuid.UUID) (db.Call, bool, error)
@@ -57,7 +57,7 @@ type controllerService interface {
 
 	CreateKitchenCall(ctx context.Context, businessID, branchID uuid.UUID, tableID, areaID, linkedOrderID *uuid.UUID, note *string) httpx.ServiceResult[CallView]
 
-	ListCalls(ctx context.Context, branchID uuid.UUID, viewer uuid.UUID, status string) httpx.ServiceResult[[]CallView]
+	ListCalls(ctx context.Context, businessID, branchID uuid.UUID, viewer uuid.UUID, status string) httpx.ServiceResult[[]CallView]
 	GetCall(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[CallView]
 	AcceptCall(ctx context.Context, businessID, userID, id uuid.UUID) httpx.ServiceResult[CallView]
 	PassCall(ctx context.Context, businessID, userID, id uuid.UUID, reason *string) httpx.ServiceResult[CallView]

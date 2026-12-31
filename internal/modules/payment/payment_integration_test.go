@@ -429,3 +429,28 @@ func TestIntegration_Refund_PostsReversal(t *testing.T) {
 		t.Fatalf("ledger imbalance after refund=%d want 0", n)
 	}
 }
+
+// Sprint 022 stage 0 (F-021): listing payments for an order is tenant-scoped. Another restaurant that
+// knows the order id must get nothing, never the payments.
+func TestIntegration_ListForOrder_IsTenantScoped(t *testing.T) {
+	h := testinfra.New(t)
+	s := seed(t, h)
+	svc := liveService(h)
+	ctx := context.Background()
+	if r := svc.RecordCash(ctx, s.biz, RecordCashReq{OrderID: s.order.String()}); !r.IsOk() {
+		t.Fatalf("setup cash failed: %s", r.Failure().Code.Identity)
+	}
+	var other uuid.UUID
+	if err := h.Pool.QueryRow(ctx, `INSERT INTO businesses (name, slug) VALUES ('Other Diner','other-diner') RETURNING id`).Scan(&other); err != nil {
+		t.Fatalf("seed other business: %v", err)
+	}
+
+	own := svc.ListForOrder(ctx, s.biz, s.order)
+	if !own.IsOk() || len(own.Value()) != 1 {
+		t.Fatalf("owner should see its 1 payment, got %+v", own)
+	}
+	foreign := svc.ListForOrder(ctx, other, s.order)
+	if !foreign.IsOk() || len(foreign.Value()) != 0 {
+		t.Fatalf("another business must see no payments for this order, got %+v", foreign)
+	}
+}

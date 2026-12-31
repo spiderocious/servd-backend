@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"servd/backend/internal/cosmos/templates"
 	"context"
 	"fmt"
 	"strings"
@@ -126,12 +127,17 @@ func (s *service) CreateBusinessForIdentity(ctx context.Context, in OnboardingCr
 		if err != nil {
 			return fmt.Errorf("create branch: %w", err)
 		}
-		role, err := r.CreateRole(ctx, b.ID, "Owner", "owner", auth.OwnerPerms(), false, nil, nil)
+		role, err := r.CreateRole(ctx, b.ID, "Owner", "owner", ownerPerms(), false, nil, nil)
+		if err == nil {
+			_ = r.SetRoleTemplate(ctx, b.ID, role.ID, "owner", templates.Version())
+		}
 		if err != nil {
 			return fmt.Errorf("create owner role: %w", err)
 		}
 		for _, br := range builtinRoles() {
-			if _, err := r.CreateRole(ctx, b.ID, br.name, "builtin", sanitizePerms(br.perms), br.branchOnly, nil, br.apps); err != nil {
+			if brole, err := r.CreateRole(ctx, b.ID, br.name, "builtin", sanitizePerms(br.perms), br.branchOnly, nil, br.apps); err == nil {
+				_ = r.SetRoleTemplate(ctx, b.ID, brole.ID, strings.ToLower(br.name), templates.Version())
+			} else {
 				return fmt.Errorf("create builtin role %q: %w", br.name, err)
 			}
 		}
@@ -226,6 +232,11 @@ func (s *service) AdvanceOnboarding(ctx context.Context, in OnboardingAdvanceInp
 	if !isOnboardingStep(step) {
 		return failFields[OnboardingProgressView](CodeValidation, map[string]string{"step": "unknown step"})
 	}
+	// F-037: the checkout step is recorded ONLY by SubscribeOnboarding, after the subscription is created.
+	// A client can never mark it done.
+	if step == "plan" {
+		return failFields[OnboardingProgressView](CodeValidation, map[string]string{"step": "the plan step is completed by choosing a plan"})
+	}
 	prog, found, err := s.repo.GetOnboardingProgress(ctx, businessID)
 	if err != nil {
 		return httpx.Err[OnboardingProgressView](httpx.NewFailure(CodePersist).WithDiagnostic("get progress: " + err.Error()))
@@ -266,6 +277,15 @@ func (s *service) CompleteOnboarding(ctx context.Context, in OnboardingCompleteI
 	}
 	// The mandatory gate (F7): checkout ('plan') must be done before the business is live / enterable.
 	if !contains(prog.StepsDone, "plan") {
+		return fail[OnboardingCompleteView](CodeOnboardingCheckoutRequired)
+	}
+	// F-037: re-verify with the subscription module — the step flag alone is not proof of a subscription.
+	if s.billing == nil {
+		return fail[OnboardingCompleteView](CodeOnboardingCheckoutRequired)
+	}
+	if has, herr := s.billing.HasPlatformPlan(ctx, businessID); herr != nil {
+		return httpx.Err[OnboardingCompleteView](httpx.NewFailure(CodePersist).WithDiagnostic("check subscription: " + herr.Error()))
+	} else if !has {
 		return fail[OnboardingCompleteView](CodeOnboardingCheckoutRequired)
 	}
 	now := time.Now()

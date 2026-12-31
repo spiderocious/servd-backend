@@ -95,7 +95,7 @@ func TestIntegration_ListSchedule_InWindow(t *testing.T) {
 	end := time.Now().Add(6 * time.Hour).UTC().Format(time.RFC3339)
 	svc.Schedule(ctx, x.biz, ScheduleReq{UserID: x.user.String(), BranchID: x.branch.String(), ScheduledStart: &start, ScheduledEnd: &end})
 
-	list := svc.ListSchedule(ctx, x.branch, "", "")
+	list := svc.ListSchedule(ctx, x.biz, x.branch, "", "")
 	if !list.IsOk() || len(list.Value()) != 1 {
 		t.Fatalf("expected one scheduled shift in the default window, got %+v", list.Value())
 	}

@@ -1,6 +1,8 @@
 package payment
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"log/slog"
 	"time"
@@ -118,30 +120,30 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		// stays header-free. The mw is a no-op when Redis isn't wired (reduced test wiring).
 		charge, cash, refund := m.controller.initiate, m.controller.cash, m.controller.refund
 		if m.redis != nil {
-			staff.POST("/charge", httpx.Idempotency(m.redis, m.ru, "pay:charge", true, 24*time.Hour), charge)
-			staff.POST("/cash", httpx.Idempotency(m.redis, m.ru, "pay:cash", true, 24*time.Hour), cash)
-			staff.POST("/refund", httpx.Idempotency(m.redis, m.ru, "pay:refund", true, 24*time.Hour), m.requireRefund, refund)
+			staff.POST("/charge", cosmos.Require(catalogue.PermPaymentChargeInitiate), httpx.Idempotency(m.redis, m.ru, "pay:charge", true, 24*time.Hour), charge)
+			staff.POST("/cash", cosmos.Require(catalogue.PermPaymentCashRecord), httpx.Idempotency(m.redis, m.ru, "pay:cash", true, 24*time.Hour), cash)
+			staff.POST("/refund", cosmos.Require(catalogue.PermPaymentRefund), httpx.Idempotency(m.redis, m.ru, "pay:refund", true, 24*time.Hour), m.requireRefund, refund)
 		} else {
-			staff.POST("/charge", charge)
-			staff.POST("/cash", cash)
-			staff.POST("/refund", m.requireRefund, refund)
+			staff.POST("/charge", cosmos.Require(catalogue.PermPaymentChargeInitiate), charge)
+			staff.POST("/cash", cosmos.Require(catalogue.PermPaymentCashRecord), cash)
+			staff.POST("/refund", cosmos.Require(catalogue.PermPaymentRefund), m.requireRefund, refund)
 		}
-		staff.GET("/:id", m.controller.get)
+		staff.GET("/:id", cosmos.Require(catalogue.PermPaymentView), m.controller.get)
 		// On-demand "verify now" (poll-first): re-check a payment against the provider immediately and
 		// arm the backoff poll if still pending. No Idempotency-Key — it's a safe, idempotent re-check.
-		staff.POST("/:id/verify", m.controller.verify)
+		staff.POST("/:id/verify", cosmos.Require(catalogue.PermPaymentVerify), m.controller.verify)
 	}
 	// Payments for an order. The path segment MUST use the SAME wildcard name (`:id`) the order
 	// module registers at `/staff/orders/:id/...` — gin/httprouter forbids two different param names
 	// (`:id` vs `:orderId`) at the same position on one engine, and the composition root mounts both
 	// modules together.
-	r.GET("/staff/orders/:id/payments", m.auth, m.requireCollect, m.controller.listForOrder)
+	r.GET("/staff/orders/:id/payments", cosmos.Require(catalogue.PermPaymentView), m.auth, m.requireCollect, m.controller.listForOrder)
 
 	// guest Pay-now (FLAG-23) — PUBLIC, rate-limited, no auth: the table token is the handle. MUST use
 	// the SAME wildcard name (`:tableToken`) the order module registers at `/orders/:tableToken`, or
 	// gin rejects two param names at one position on the shared engine. Creates a real pending charge
 	// so the provider webhook has a payment to find and actually flips the order to paid.
-	guestPay := []gin.HandlerFunc{}
+	guestPay := []gin.HandlerFunc{cosmos.Capability("table-token")}
 	if m.guestLimiter != nil {
 		guestPay = append(guestPay, m.guestLimiter)
 	}
@@ -150,7 +152,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 
 	// Guest "I've paid" (poll-first, PUBLIC): verify by the payment ref the Pay-now response gave the
 	// guest. Rate-limited like the other guest routes. The ref (SV-PAY-…) is the unguessable handle.
-	guestVerify := []gin.HandlerFunc{}
+	guestVerify := []gin.HandlerFunc{cosmos.Capability("order-ref")}
 	if m.guestLimiter != nil {
 		guestVerify = append(guestVerify, m.guestLimiter)
 	}
@@ -158,8 +160,8 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	r.POST("/payments/ref/:ref/verify", guestVerify...)
 
 	// webhooks — PUBLIC, unauthenticated, raw-body; signature is the auth (RFC §6f.i)
-	r.POST("/webhooks/payshiga", m.controller.webhook("payshiga"))
-	r.POST("/webhooks/paystack", m.controller.webhook("paystack"))
-	r.POST("/webhooks/bachs", m.controller.webhook("bachs")) // Bachs X-Bachs-Signature-V2 nudge
-	r.POST("/webhooks/mock", m.controller.webhook("mock"))   // the mock provider's delayed webhook
+	r.POST("/webhooks/payshiga", cosmos.Public(), m.controller.webhook("payshiga"))
+	r.POST("/webhooks/paystack", cosmos.Public(), m.controller.webhook("paystack"))
+	r.POST("/webhooks/bachs", cosmos.Public(), m.controller.webhook("bachs")) // Bachs X-Bachs-Signature-V2 nudge
+	r.POST("/webhooks/mock", cosmos.Public(), m.controller.webhook("mock"))   // the mock provider's delayed webhook
 }

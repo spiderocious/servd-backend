@@ -5,6 +5,8 @@
 package snapphone
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"crypto/rand"
 	"encoding/base32"
@@ -105,13 +107,13 @@ type sessionView struct {
 func (m *Module) Register(r *gin.RouterGroup, publicMW ...gin.HandlerFunc) {
 	owner := r.Group("/owner/aisnap/phone-sessions")
 	owner.Use(m.d.Auth, m.d.RequireOwner)
-	owner.POST("", m.create)
-	owner.GET("/:token", m.view)
+	owner.POST("", cosmos.Require(catalogue.PermAisnapPhoneCreateSession), m.create)
+	owner.GET("/:token", cosmos.Require(catalogue.PermAisnapPhoneCreateSession), m.view)
 
 	pub := r.Group("/snap/phone/:token", publicMW...)
-	pub.GET("", m.phoneHello)
-	pub.POST("/presign", m.phonePresign)
-	pub.POST("/photos", m.phoneAddPhoto)
+	pub.GET("", cosmos.Public(), m.phoneHello)
+	pub.POST("/presign", cosmos.Public(), m.phonePresign)
+	pub.POST("/photos", cosmos.Public(), m.phoneAddPhoto)
 }
 
 func (m *Module) create(c *gin.Context) {

@@ -1,6 +1,8 @@
 package customer
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"log/slog"
 
@@ -50,11 +52,11 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	owner := r.Group("/owner/customers")
 	owner.Use(m.auth, m.requireManageTables)
 	{
-		owner.GET("", m.controller.list)
-		owner.GET("/:phone", m.controller.detail)
-		owner.GET("/:phone/orders", m.controller.orders)
-		owner.GET("/:phone/usual", m.controller.usual)
-		owner.GET("/:phone/notes", m.controller.notes)
-		owner.DELETE("/:phone", m.controller.del)
+		owner.GET("", cosmos.Require(catalogue.PermCustomerList), m.controller.list)
+		owner.GET("/:phone", cosmos.Require(catalogue.PermCustomerOrdersView), m.controller.detail)
+		owner.GET("/:phone/orders", cosmos.Require(catalogue.PermCustomerNotesView), m.controller.orders)
+		owner.GET("/:phone/usual", cosmos.Require(catalogue.PermCustomerDelete), m.controller.usual)
+		owner.GET("/:phone/notes", cosmos.Require(catalogue.PermCustomerUsualView), m.controller.notes)
+		owner.DELETE("/:phone", cosmos.Require(catalogue.PermCustomerView), m.controller.del)
 	}
 }

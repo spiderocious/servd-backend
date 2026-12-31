@@ -1,6 +1,8 @@
 package support
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"log/slog"
 	"strconv"
@@ -205,7 +207,7 @@ func (m *Module) Init(ctx context.Context) error { return messages.MustHave(requ
 // the user when a token is present), the signed-in user's own tickets under /support/tickets, and the team inbox
 // under /admin/support.
 func (m *Module) Register(r *gin.RouterGroup, mw ...gin.HandlerFunc) {
-	h := append([]gin.HandlerFunc{}, mw...)
+	h := append([]gin.HandlerFunc{cosmos.Public()}, mw...)
 	if m.d.OptionalAuth != nil {
 		h = append(h, m.d.OptionalAuth)
 	}
@@ -214,13 +216,13 @@ func (m *Module) Register(r *gin.RouterGroup, mw ...gin.HandlerFunc) {
 
 	if m.d.Auth != nil {
 		me := r.Group("/support", m.d.Auth)
-		me.GET("/tickets", m.myTickets)
-		me.GET("/prefill", m.prefill)
-		me.GET("/unread", m.unread)
-		me.GET("/tickets/:id", m.myThread)
-		me.POST("/tickets/:id/messages", m.myReply)
-		me.POST("/tickets/:id/resolve", m.myResolve(true))
-		me.POST("/tickets/:id/reopen", m.myResolve(false))
+		me.GET("/tickets", cosmos.Require(catalogue.PermSupportTicketsList), m.myTickets)
+		me.GET("/prefill", cosmos.Require(catalogue.PermSupportTicketsList), m.prefill)
+		me.GET("/unread", cosmos.Require(catalogue.PermSupportTicketsList), m.unread)
+		me.GET("/tickets/:id", cosmos.Require(catalogue.PermSupportTicketsView), m.myThread)
+		me.POST("/tickets/:id/messages", cosmos.Require(catalogue.PermSupportTicketsReply), m.myReply)
+		me.POST("/tickets/:id/resolve", cosmos.Require(catalogue.PermSupportTicketsResolve), m.myResolve(true))
+		me.POST("/tickets/:id/reopen", cosmos.Require(catalogue.PermSupportTicketsResolve), m.myResolve(false))
 	}
 	if m.d.AdminAuth != nil && m.d.RequireSupport != nil {
 		ad := r.Group("/admin/support", m.d.AdminAuth, m.d.RequireSupport)

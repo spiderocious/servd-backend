@@ -55,7 +55,18 @@ type Repository interface {
 	// a new row was inserted (so the caller can decide "new signup" vs "link to existing", D13).
 	FindOrCreateIdentity(ctx context.Context, email, name string, phone *string) (row IdentityRow, created bool, err error)
 	ListMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) ([]MembershipRow, error)
+	// HasDisabledMembership reports whether the identity has a disabled (non-active) membership (F-001).
+	HasDisabledMembership(ctx context.Context, identityID uuid.UUID) (bool, error)
 	CountMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) (int64, error)
+
+	// Cosmos (sprint 022): one membership holds a SET of roles, plus per-person extras and removals.
+	MembershipRoleIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+	SetMembershipRoles(ctx context.Context, userID uuid.UUID, roleIDs []uuid.UUID) error
+	MembershipGrants(ctx context.Context, userID uuid.UUID) ([]GrantRow, error)
+	UpsertMembershipGrant(ctx context.Context, userID uuid.UUID, permission, effect string, grantedBy *uuid.UUID, note *string) error
+	DeleteMembershipGrant(ctx context.Context, userID uuid.UUID, permission string) error
+	SetStatusNote(ctx context.Context, userID uuid.UUID, note *string) error
+	SetRoleTemplate(ctx context.Context, businessID, roleID uuid.UUID, key string, version int) error
 	// FindMembershipWithRole resolves the exact (identity, business, role) access row; found=false when
 	// this identity has no such membership (used to reject only a true duplicate on invite, D13).
 	FindMembershipWithRole(ctx context.Context, identityID, businessID, roleID uuid.UUID) (UserRow, bool, error)

@@ -547,3 +547,51 @@ func (r *pgRepo) ResolveTableToken(ctx context.Context, token string) (TableToke
 	}
 	return row, err == nil, err
 }
+
+// HasDisabledMembership reports whether the identity holds a membership the owner has disabled (F-001).
+func (r *pgRepo) HasDisabledMembership(ctx context.Context, identityID uuid.UUID) (bool, error) {
+	return r.q.IdentityHasDisabledMembership(ctx, identityID)
+}
+
+// ---- Cosmos (sprint 022): role sets, per-person extras and removals ----
+
+func (r *pgRepo) MembershipRoleIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	return r.q.ListMembershipRoleIDs(ctx, userID)
+}
+
+func (r *pgRepo) SetMembershipRoles(ctx context.Context, userID uuid.UUID, roleIDs []uuid.UUID) error {
+	if err := r.q.ClearMembershipRoles(ctx, userID); err != nil {
+		return err
+	}
+	for _, id := range roleIDs {
+		if err := r.q.AddMembershipRole(ctx, db.AddMembershipRoleParams{UserID: userID, RoleID: id}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *pgRepo) MembershipGrants(ctx context.Context, userID uuid.UUID) ([]GrantRow, error) {
+	return r.q.ListMembershipGrants(ctx, userID)
+}
+
+func (r *pgRepo) UpsertMembershipGrant(ctx context.Context, userID uuid.UUID, permission, effect string, grantedBy *uuid.UUID, note *string) error {
+	var gb pgtype.UUID
+	if grantedBy != nil {
+		gb = pgtype.UUID{Bytes: *grantedBy, Valid: true}
+	}
+	return r.q.UpsertMembershipGrant(ctx, db.UpsertMembershipGrantParams{UserID: userID, Permission: permission, Effect: effect, GrantedBy: gb, Note: note})
+}
+
+func (r *pgRepo) DeleteMembershipGrant(ctx context.Context, userID uuid.UUID, permission string) error {
+	return r.q.DeleteMembershipGrant(ctx, db.DeleteMembershipGrantParams{UserID: userID, Permission: permission})
+}
+
+func (r *pgRepo) SetStatusNote(ctx context.Context, userID uuid.UUID, note *string) error {
+	return r.q.SetUserStatusNote(ctx, db.SetUserStatusNoteParams{ID: userID, StatusNote: note})
+}
+
+func (r *pgRepo) SetRoleTemplate(ctx context.Context, businessID, roleID uuid.UUID, key string, version int) error {
+	v := int32(version)
+	return r.q.SetRoleTemplate(ctx, db.SetRoleTemplateParams{ID: roleID, BusinessID: businessID, TemplateKey: &key, TemplateVersion: &v})
+}

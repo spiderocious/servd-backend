@@ -1,6 +1,9 @@
 package identity
 
 import (
+	"servd/backend/internal/cosmos/access"
+	"servd/backend/internal/cosmos/catalogue"
+	"servd/backend/internal/cosmos/templates"
 	"context"
 	"errors"
 	"fmt"
@@ -118,6 +121,9 @@ type BillingSeam interface {
 	// In dev the mock tokenizes synchronously (the sub activates on the webhook); in prod the owner adds
 	// the card on the hosted page. Returns the URL + the billing email used.
 	StartSubscription(ctx context.Context, businessID uuid.UUID, planCode, cycle, email string) (hostedURL string, err error)
+	// HasPlatformPlan reports whether the business really has a platform-plan subscription. The onboarding
+	// gate trusts this, never a client-set step flag (F-037).
+	HasPlatformPlan(ctx context.Context, businessID uuid.UUID) (bool, error)
 }
 
 // WithBillingSeam wires the subscription seam for onboarding checkout. nil ⇒ the onboarding billing
@@ -376,49 +382,31 @@ type builtinRole struct {
 // as it did from the mock. Owner is created separately (it alone is kind "owner"). Built with the
 // auth.Perm* constants so a renamed permission is a compile error here, not a silent drift.
 func builtinRoles() []builtinRole {
-	return []builtinRole{
-		{
-			// Manager: everything except managing branches (owner-only in the seed spec).
-			name: "Manager",
-			perms: []string{
-				auth.PermTakeOrders, auth.PermTableCalls, auth.PermMarkServed, auth.PermEditOrders,
-				auth.PermCancelOrders, auth.PermCollectPayments, auth.PermPrintBills, auth.PermIssueRefunds,
-				auth.PermSoldOut, auth.PermEditMenus, auth.PermManageTables, auth.PermViewReports,
-				auth.PermManageStaff, auth.PermRequestPayouts,
-			},
-			apps: []string{AppKitchen, AppWaiter},
-		},
-		{
-			name: "Cashier",
-			perms: []string{
-				auth.PermCollectPayments, auth.PermPrintBills, auth.PermIssueRefunds,
-				auth.PermMarkServed, auth.PermViewReports,
-			},
-			apps: []string{AppWaiter},
-		},
-		{
-			// Kitchen runs the ticket board: it needs take-orders (view/advance the branch's
-			// tickets + order list — RequireTakeOrders gates "read/list orders + sessions, kitchen")
-			// and table-calls (summon a waiter from the pass via /staff/kitchen/call-waiter), on top
-			// of mark-served + sold-out. Without the first two the role named "Kitchen" 403s on the
-			// very kitchen display it exists for (flagged-kitchen.md GAP 1/4).
-			name: "Kitchen",
-			perms: []string{
-				auth.PermTakeOrders, auth.PermTableCalls, auth.PermMarkServed, auth.PermSoldOut,
-			},
-			apps:       []string{AppKitchen},
-			branchOnly: true,
-		},
-		{
-			name: "Waiter",
-			perms: []string{
-				auth.PermTakeOrders, auth.PermTableCalls, auth.PermMarkServed,
-				auth.PermCollectPayments, auth.PermPrintBills, auth.PermSoldOut,
-			},
-			apps:       []string{AppWaiter},
-			branchOnly: true,
-		},
+	spec := []struct {
+		key        string
+		apps       []string
+		branchOnly bool
+	}{
+		{"manager", []string{AppKitchen, AppWaiter}, false},
+		{"cashier", []string{AppWaiter}, false},
+		{"kitchen", []string{AppKitchen}, true},
+		{"waiter", []string{AppWaiter}, true},
 	}
+	out := make([]builtinRole, 0, len(spec))
+	for _, sp := range spec {
+		t, ok := templates.Business(sp.key)
+		if !ok {
+			continue
+		}
+		out = append(out, builtinRole{name: t.Name, perms: templates.Strings(t.Permissions), apps: sp.apps, branchOnly: sp.branchOnly})
+	}
+	return out
+}
+
+// ownerPerms is every permission the Owner template holds (sprint 022: the catalogue, not the old 15).
+func ownerPerms() []string {
+	t, _ := templates.Business("owner")
+	return templates.Strings(t.Permissions)
 }
 
 // =========================================================================================
@@ -468,7 +456,7 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 	var (
 		biz   BusinessRow
 		user  UserRow
-		perms = auth.OwnerPerms()
+		perms = ownerPerms()
 	)
 	ownerName := strings.TrimSpace(in.OwnerName)
 	err := s.repo.Tx(ctx, func(r Repository) error {
@@ -502,11 +490,14 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 		if err != nil {
 			return fmt.Errorf("create role: %w", err)
 		}
+		_ = r.SetRoleTemplate(ctx, b.ID, role.ID, "owner", templates.Version())
 		// Seed the built-in preset roles (FLAG-25) in the same tx as Owner, so a new business starts
 		// with Manager/Cashier/Kitchen/Waiter rather than only Owner — the taxonomy the Staff/Roles
 		// UI (and its "invite staff" role picker) is designed around.
 		for _, br := range builtinRoles() {
-			if _, err := r.CreateRole(ctx, b.ID, br.name, "builtin", sanitizePerms(br.perms), br.branchOnly, nil, br.apps); err != nil {
+			if brole, err := r.CreateRole(ctx, b.ID, br.name, "builtin", sanitizePerms(br.perms), br.branchOnly, nil, br.apps); err == nil {
+				_ = r.SetRoleTemplate(ctx, b.ID, brole.ID, strings.ToLower(br.name), templates.Version())
+			} else {
 				return fmt.Errorf("create builtin role %q: %w", br.name, err)
 			}
 		}
@@ -683,6 +674,11 @@ type LoginInput struct {
 
 // Login signs in an existing user by verified email. Unknown email → user-not-found (the code
 // tells the client to offer signup).
+// memberDisabled reports whether the owner has disabled this person's access (users.status). Only an
+// explicit non-active status blocks; an empty status (rows from before the column existed in fakes) is
+// treated as active. F-001: this is checked at every point a session or hand-off code is minted.
+func memberDisabled(u UserRow) bool { return u.Status != "" && u.Status != "active" }
+
 func (s *service) Login(ctx context.Context, in LoginInput) httpx.ServiceResult[TokenView] {
 	email := strings.TrimSpace(strings.ToLower(in.Email))
 	if !validEmail(email) || strings.TrimSpace(in.Code) == "" {
@@ -697,6 +693,9 @@ func (s *service) Login(ctx context.Context, in LoginInput) httpx.ServiceResult[
 	}
 	if !found {
 		return fail[TokenView](CodeUserNotFound)
+	}
+	if memberDisabled(user) {
+		return fail[TokenView](CodeAccessDisabled)
 	}
 	perms, err := s.PermissionsFor(ctx, user.BusinessID, user.ID)
 	if err != nil {
@@ -799,6 +798,7 @@ func (s *service) Authorize(ctx context.Context, in AuthorizeInput) httpx.Servic
 		return failFields[AuthorizeView](CodeRedirectNotAllowed, map[string]string{"redirectUri": "redirect origin is not allowed"})
 	}
 
+	var identID uuid.UUID // set when the OTP path resolves the identity (used to explain a disabled access, F-001)
 	var (
 		user  UserRow
 		found bool
@@ -824,6 +824,7 @@ func (s *service) Authorize(ctx context.Context, in AuthorizeInput) httpx.Servic
 		if ident, ok2, ierr := s.repo.FindIdentityByEmail(ctx, email); ierr != nil {
 			return httpx.Err[AuthorizeView](httpx.NewFailure(CodePersist).WithDiagnostic("find identity: " + ierr.Error()))
 		} else if ok2 {
+			identID = ident.ID
 			if bz := strings.TrimSpace(in.BusinessID); bz != "" {
 				if bizID, perr := uuid.Parse(bz); perr == nil {
 					user, found, err = s.repo.FindMembership(ctx, ident.ID, bizID)
@@ -842,7 +843,17 @@ func (s *service) Authorize(ctx context.Context, in AuthorizeInput) httpx.Servic
 		return httpx.Err[AuthorizeView](httpx.NewFailure(CodePersist).WithDiagnostic("resolve membership: " + err.Error()))
 	}
 	if !found {
+		// The access list hides disabled memberships, so a person whose only access was disabled lands here.
+		// Tell them it was paused rather than that no such user exists (F-001).
+		if identID != uuid.Nil {
+			if dis, derr := s.repo.HasDisabledMembership(ctx, identID); derr == nil && dis {
+				return fail[AuthorizeView](CodeAccessDisabled)
+			}
+		}
 		return fail[AuthorizeView](CodeUserNotFound)
+	}
+	if memberDisabled(user) {
+		return fail[AuthorizeView](CodeAccessDisabled)
 	}
 	// Does this account belong in the app it's opening? Two levels:
 	//  - AUDIENCE: the role kind (owner vs staff) must match the target app's audience.
@@ -1110,6 +1121,9 @@ func (s *service) Exchange(ctx context.Context, in ExchangeInput) httpx.ServiceR
 	if !found {
 		return fail[TokenView](CodeCodeInvalid)
 	}
+	if memberDisabled(user) {
+		return fail[TokenView](CodeAccessDisabled)
+	}
 	perms, err := s.PermissionsFor(ctx, user.BusinessID, user.ID)
 	if err != nil {
 		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("perms: " + err.Error()))
@@ -1151,6 +1165,9 @@ func (s *service) Refresh(ctx context.Context, in RefreshInput) httpx.ServiceRes
 	user, found, err := s.repo.GetUser(ctx, sess.BusinessID, sess.UserID)
 	if err != nil || !found {
 		return fail[TokenView](CodeInvalidRefresh)
+	}
+	if memberDisabled(user) {
+		return fail[TokenView](CodeAccessDisabled)
 	}
 	perms, err := s.PermissionsFor(ctx, user.BusinessID, user.ID)
 	if err != nil {
@@ -1280,6 +1297,9 @@ func (s *service) CreateRole(ctx context.Context, businessID uuid.UUID, in RoleI
 		return failFields[RoleView](CodeValidation, map[string]string{"name": "required"})
 	}
 	perms := sanitizePerms(in.Permissions)
+	if in.Actor != nil && !access.CanGrant(in.Actor.Set, toPerms(perms)...) { // D22-28
+		return httpx.Err[RoleView](httpx.NewFailure(access.CodeEscalation))
+	}
 	apps, af := resolveRoleApps(in.Apps, perms)
 	if af != nil {
 		return httpx.Err[RoleView](*af)
@@ -1520,6 +1540,9 @@ func (s *service) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID,
 		}
 	}
 
+	if f := s.authorizeAccessChange(ctx, businessID, target, in); f != nil {
+		return httpx.Err[UserView](*f)
+	}
 	patch := StaffPatch{}
 
 	if in.Name != nil {
@@ -1601,6 +1624,9 @@ func (s *service) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID,
 		return fail[UserView](CodeUserNotFound)
 	}
 
+	if f := s.applyAccessChange(ctx, businessID, updated.ID, in); f != nil {
+		return httpx.Err[UserView](*f)
+	}
 	if replaceBranches {
 		if berr := s.repo.SetUserBranches(ctx, updated.ID, newBranchSet); berr != nil {
 			return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("set staff branches: " + berr.Error()))
@@ -1609,6 +1635,7 @@ func (s *service) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID,
 
 	perms, _ := s.PermissionsFor(ctx, businessID, updated.ID)
 	view := toUserView(updated, perms, s.roleNameFor(ctx, businessID, updated))
+	s.decorateAccess(ctx, &view, updated)
 	// Reflect the current branch set: the just-written one, or the stored one when branches weren't
 	// part of this patch.
 	if replaceBranches {
@@ -1696,10 +1723,13 @@ func (s *service) UpdateRole(ctx context.Context, businessID, roleID uuid.UUID, 
 	// The owner role is immutable (holds every permission), and the seeded built-in presets (FLAG-25)
 	// are immutable too — they're the "can't be changed" roles in the UI. Editing a preset means
 	// cloning it into a custom role, not mutating the shared baseline.
-	if role.Kind == "owner" || role.Kind == "builtin" {
+	if role.Kind == "owner" { // the Owner role is fixed; built-in roles are editable with Reset to default (D22-14)
 		return fail[RoleView](CodeRoleLimit)
 	}
 	perms := sanitizePerms(in.Permissions)
+	if in.Actor != nil && !access.CanGrant(in.Actor.Set, toPerms(perms)...) { // D22-28
+		return httpx.Err[RoleView](httpx.NewFailure(access.CodeEscalation))
+	}
 	apps := role.Apps // an update that doesn't mention apps keeps what the role already had
 	if in.Apps != nil {
 		var af *httpx.Failure
@@ -1757,28 +1787,68 @@ func (s *service) GetUser(ctx context.Context, businessID, userID uuid.UUID) htt
 	return httpx.Ok(view, CodeMe)
 }
 
-// PermissionsFor resolves the effective permission set for a user. An owner (role kind "owner")
-// holds every permission; staff hold their role's set; a user with no role holds none.
+// PermissionsFor resolves the effective permission keys for a membership (sprint 022): the union of its
+// roles (by reference), plus per-person extras, minus per-person removals, plus the baseline, with the
+// owner floor on an Owner. A membership with no role still gets the baseline.
 func (s *service) PermissionsFor(ctx context.Context, businessID, userID uuid.UUID) ([]string, error) {
+	set, _, err := s.ResolveAccess(ctx, businessID, userID)
+	if err != nil {
+		return nil, err
+	}
+	return templates.Strings(set.Perms()), nil
+}
+
+// ResolveAccess computes the membership's permission set and whether it is an Owner.
+func (s *service) ResolveAccess(ctx context.Context, businessID, userID uuid.UUID) (access.Set, bool, error) {
 	user, found, err := s.repo.GetUser(ctx, businessID, userID)
 	if err != nil {
-		return nil, err
-	}
-	if !found || !user.RoleID.Valid {
-		return []string{}, nil
-	}
-	rid := uuid.UUID(user.RoleID.Bytes)
-	role, found, err := s.repo.GetRole(ctx, businessID, rid)
-	if err != nil {
-		return nil, err
+		return access.Set{}, false, err
 	}
 	if !found {
-		return []string{}, nil
+		return access.Set{}, false, nil
 	}
-	if role.Kind == "owner" {
-		return auth.OwnerPerms(), nil
+	ids, err := s.repo.MembershipRoleIDs(ctx, userID)
+	if err != nil {
+		return access.Set{}, false, err
 	}
-	return role.Permissions, nil
+	if len(ids) == 0 && user.RoleID.Valid {
+		ids = []uuid.UUID{uuid.UUID(user.RoleID.Bytes)}
+	}
+	var (
+		asg   access.Assignment
+		owner bool
+	)
+	for _, id := range ids {
+		role, ok, rerr := s.repo.GetRole(ctx, businessID, id)
+		if rerr != nil {
+			return access.Set{}, false, rerr
+		}
+		if !ok {
+			continue
+		}
+		if role.Kind == "owner" {
+			owner = true
+		}
+		ps := make([]catalogue.Perm, 0, len(role.Permissions))
+		for _, k := range role.Permissions {
+			if _, known := catalogue.Get(catalogue.Perm(k)); known {
+				ps = append(ps, catalogue.Perm(k))
+			}
+		}
+		asg.Roles = append(asg.Roles, ps)
+	}
+	grants, err := s.repo.MembershipGrants(ctx, userID)
+	if err != nil {
+		return access.Set{}, false, err
+	}
+	for _, g := range grants {
+		if g.Effect == "revoke" {
+			asg.Removals = append(asg.Removals, catalogue.Perm(g.Permission))
+		} else {
+			asg.Extras = append(asg.Extras, catalogue.Perm(g.Permission))
+		}
+	}
+	return access.Resolve(asg, access.ResolveOpts{Owner: owner}), owner, nil
 }
 
 // roleNameFor returns the display name of a user's role ("Owner"/"Manager"/"Kitchen"/… — the stored
@@ -1864,7 +1934,8 @@ func (s *service) mintAccess(user UserRow, businessID uuid.UUID, perms []string,
 	claims := auth.Claims{
 		UserID:      user.ID,
 		BusinessID:  businessID,
-		Perms:       perms,
+		PermBits:    encodePerms(perms),
+		CatVer:      catalogue.Version(),
 		BranchScope: branchScope,
 		Audience:    aud,
 		SessionID:   sid,
@@ -1898,14 +1969,41 @@ func (s *service) audienceFor(ctx context.Context, user UserRow) string {
 func sanitizePerms(in []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(in))
-	for _, p := range in {
-		if auth.HasPerm(auth.AllPerms, p) && !seen[p] {
+	add := func(p string) {
+		if cp, ok := catalogue.Get(catalogue.Perm(p)); ok && cp.Grantable && businessRealm(cp) && !seen[p] {
 			seen[p] = true
 			out = append(out, p)
 		}
 	}
+	for _, p := range in {
+		if ks, ok := templates.Legacy(p); ok { // an old-style name from a not-yet-updated client expands
+			for _, k := range ks {
+				add(string(k))
+			}
+			continue
+		}
+		add(p)
+	}
 	return out
+}
+
+// businessRealm reports whether a catalogue permission belongs to the restaurant realm (operator and
+// partner permissions are never stored on a restaurant role).
+func businessRealm(cp catalogue.Permission) bool {
+	if cp.Domain == "admin" || cp.Domain == "partner" || cp.Domain == "plat" {
+		return false
+	}
+	return true
 }
 
 // compile-time: *service satisfies the cross-module Service interface.
 var _ Service = (*service)(nil)
+
+// encodePerms packs permission keys into the token bitset; unknown keys are dropped.
+func encodePerms(perms []string) string {
+	ps := make([]catalogue.Perm, 0, len(perms))
+	for _, k := range perms {
+		ps = append(ps, catalogue.Perm(k))
+	}
+	return access.NewSet(ps...).Encode()
+}

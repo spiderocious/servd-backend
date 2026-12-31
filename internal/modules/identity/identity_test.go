@@ -32,6 +32,8 @@ type fakeRepo struct {
 	identCreds map[uuid.UUID]CredentialRow      // identity-keyed credentials
 	onboarding map[uuid.UUID]OnboardingProgressRow // sprint 021 wizard progress
 	customN   int64
+	mroles    map[uuid.UUID][]uuid.UUID
+	grants    map[uuid.UUID][]GrantRow
 	failPersist bool
 	events    []string // outbox event kinds enqueued (for assertions)
 }
@@ -105,6 +107,54 @@ func (f *fakeRepo) ListMembershipsForIdentity(ctx context.Context, identityID uu
 	}
 	return out, nil
 }
+func (f *fakeRepo) HasDisabledMembership(ctx context.Context, identityID uuid.UUID) (bool, error) {
+	for _, u := range f.users {
+		if u.IdentityID == identityID && u.Status != "" && u.Status != "active" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+func (f *fakeRepo) MembershipRoleIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	return f.mroles[userID], nil
+}
+func (f *fakeRepo) SetMembershipRoles(ctx context.Context, userID uuid.UUID, roleIDs []uuid.UUID) error {
+	if f.mroles == nil {
+		f.mroles = map[uuid.UUID][]uuid.UUID{}
+	}
+	f.mroles[userID] = append([]uuid.UUID(nil), roleIDs...)
+	return nil
+}
+func (f *fakeRepo) MembershipGrants(ctx context.Context, userID uuid.UUID) ([]GrantRow, error) {
+	return f.grants[userID], nil
+}
+func (f *fakeRepo) UpsertMembershipGrant(ctx context.Context, userID uuid.UUID, permission, effect string, grantedBy *uuid.UUID, note *string) error {
+	if f.grants == nil {
+		f.grants = map[uuid.UUID][]GrantRow{}
+	}
+	rows := f.grants[userID]
+	for i, g := range rows {
+		if g.Permission == permission {
+			rows[i].Effect = effect
+			f.grants[userID] = rows
+			return nil
+		}
+	}
+	f.grants[userID] = append(rows, GrantRow{UserID: userID, Permission: permission, Effect: effect})
+	return nil
+}
+func (f *fakeRepo) DeleteMembershipGrant(ctx context.Context, userID uuid.UUID, permission string) error {
+	rows := f.grants[userID]
+	out := rows[:0]
+	for _, g := range rows {
+		if g.Permission != permission {
+			out = append(out, g)
+		}
+	}
+	f.grants[userID] = out
+	return nil
+}
+func (f *fakeRepo) SetStatusNote(ctx context.Context, userID uuid.UUID, note *string) error { return nil }
 func (f *fakeRepo) CountMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) (int64, error) {
 	var n int64
 	for _, u := range f.users {
@@ -623,8 +673,8 @@ func TestSignup_HappyPath(t *testing.T) {
 	if v.Tokens.Access == "" || v.Tokens.Refresh == "" {
 		t.Fatal("expected a token pair")
 	}
-	if len(v.User.Permissions) != len(auth.AllPerms) {
-		t.Fatalf("owner should hold all %d perms, got %d", len(auth.AllPerms), len(v.User.Permissions))
+	if len(v.User.Permissions) < len(ownerPerms()) {
+		t.Fatalf("owner should hold every Owner-template perm (%d), got %d", len(ownerPerms()), len(v.User.Permissions))
 	}
 	// signup must enqueue the business-created event in the same tx (transactional outbox)
 	if len(repo.events) != 1 || repo.events[0] != EventBusinessCreated {
@@ -673,16 +723,14 @@ func TestSignup_SeedsBuiltinRoles(t *testing.T) {
 	if !ok || mgr.Kind != "builtin" {
 		t.Fatalf("Manager built-in missing/wrong kind: %+v", mgr)
 	}
-	if len(mgr.Permissions) != len(auth.AllPerms)-1 || auth.HasPerm(mgr.Permissions, auth.PermManageBranches) {
+	if auth.HasPerm(mgr.Permissions, "team.roles.edit") || auth.HasPerm(mgr.Permissions, "finance.payouts.request") || !auth.HasPerm(mgr.Permissions, "menu.items.create") {
 		t.Fatalf("Manager should hold every perm except manage-branches, got %v", mgr.Permissions)
 	}
 	// Kitchen is branch-only and holds take-orders + table-calls (so it can actually view/run the
 	// kitchen ticket board and call a waiter from the pass — GAP 1/4) on top of mark-served + sold-out.
 	kit, ok := byName["Kitchen"]
-	if !ok || !kit.BranchOnly || len(kit.Permissions) != 4 ||
-		!auth.HasPerm(kit.Permissions, auth.PermTakeOrders) || !auth.HasPerm(kit.Permissions, auth.PermTableCalls) ||
-		!auth.HasPerm(kit.Permissions, auth.PermMarkServed) || !auth.HasPerm(kit.Permissions, auth.PermSoldOut) {
-		t.Fatalf("Kitchen should be branch-only with take-orders+table-calls+mark-served+sold-out, got %+v", kit)
+	if !ok || !kit.BranchOnly || !auth.HasPerm(kit.Permissions, "ticket.ready") || auth.HasPerm(kit.Permissions, "payment.cash.record") {
+		t.Fatalf("Kitchen should be branch-only, run tickets, and take no money, got %+v", kit)
 	}
 
 	// built-ins must NOT count against the custom-role cap: with a flat cap of 20 and 4 built-ins
@@ -696,10 +744,19 @@ func TestSignup_SeedsBuiltinRoles(t *testing.T) {
 		t.Fatalf("built-ins must not count as custom roles, got %d", n)
 	}
 
-	// a built-in is immutable (the "can't be changed" badge) — UpdateRole must reject it.
-	upd := svc.UpdateRole(context.Background(), biz, uuid.MustParse(kit.ID), RoleInput{Name: "Hacked", Permissions: []string{auth.PermEditMenus}})
-	if upd.IsOk() || upd.Failure().Code.Identity != CodeRoleLimit.Identity {
-		t.Fatalf("built-in role must be immutable, got %+v", upd)
+	// D22-14: a built-in is editable, and Reset to default restores the template.
+	upd := svc.UpdateRole(context.Background(), biz, uuid.MustParse(kit.ID), RoleInput{Name: "Line cook", Permissions: []string{"order.view"}})
+	if !upd.IsOk() || upd.Value().Kind != "builtin" || len(upd.Value().Permissions) != 1 {
+		t.Fatalf("built-in role must be editable, got %+v", upd)
+	}
+	rst := svc.ResetRole(context.Background(), biz, uuid.MustParse(kit.ID), nil)
+	if !rst.IsOk() || len(rst.Value().Permissions) < 20 || !auth.HasPerm(rst.Value().Permissions, "ticket.ready") {
+		t.Fatalf("reset should restore the Kitchen template, got %+v", rst)
+	}
+	// the Owner role is fixed
+	own := svc.UpdateRole(context.Background(), biz, uuid.MustParse(byName["Owner"].ID), RoleInput{Name: "X", Permissions: []string{"order.view"}})
+	if own.IsOk() {
+		t.Fatalf("owner role must stay fixed")
 	}
 }
 
@@ -869,11 +926,11 @@ func TestRoles_CapAndCatalogueSanitize(t *testing.T) {
 	svc := NewService(repo, auth.NewIssuer("s", time.Minute, time.Hour), &fakeOTP{}, stubProviders{}, WithMaxCustomRoles(1))
 	biz := uuid.New()
 	// first custom role ok, perms sanitized (invalid dropped)
-	r := svc.CreateRole(context.Background(), biz, RoleInput{Name: "Waiter", Permissions: []string{auth.PermTakeOrders, "invented-perm", auth.PermTakeOrders}})
+	r := svc.CreateRole(context.Background(), biz, RoleInput{Name: "Waiter", Permissions: []string{"order.view", "invented-perm", "order.view"}})
 	if !r.IsOk() {
 		t.Fatalf("create role: %s", r.Failure().Code.Identity)
 	}
-	if len(r.Value().Permissions) != 1 || r.Value().Permissions[0] != auth.PermTakeOrders {
+	if len(r.Value().Permissions) != 1 || r.Value().Permissions[0] != "order.view" {
 		t.Fatalf("perms should be sanitized+deduped, got %v", r.Value().Permissions)
 	}
 	// second exceeds the cap of 1
@@ -893,7 +950,7 @@ func TestUpdateRole_RenamesAndRepermissions(t *testing.T) {
 
 	// rename + re-permission + flip branchOnly all at once
 	res := svc.UpdateRole(context.Background(), biz, roleID, RoleInput{
-		Name: "Head Waiter", Permissions: []string{auth.PermTakeOrders, auth.PermSoldOut}, BranchOnly: true,
+		Name: "Head Waiter", Permissions: []string{"order.view", "menu.availability.set"}, BranchOnly: true,
 	})
 	if !res.IsOk() {
 		t.Fatalf("update role: %s", res.Failure().Code.Identity)
@@ -970,8 +1027,8 @@ func TestCreateStaff_HappyPath(t *testing.T) {
 		t.Fatalf("staff view wrong: %+v", v)
 	}
 	// the staff holds the role's permission set, not the owner's all-perms
-	if len(v.Permissions) != 1 || v.Permissions[0] != auth.PermTakeOrders {
-		t.Fatalf("staff should hold the role perms, got %v", v.Permissions)
+	if !auth.HasPerm(v.Permissions, "order.view") || auth.HasPerm(v.Permissions, "menu.items.create") {
+		t.Fatalf("staff should hold the role perms (plus baseline), not the owner's, got %v", v.Permissions)
 	}
 	// a staff.created event must be enqueued (the worker turns it into the invite email)
 	var sawStaff bool
@@ -1369,4 +1426,12 @@ func uuidFromView(t *testing.T, s string) uuid.UUID {
 		t.Fatalf("bad uuid in view: %q", s)
 	}
 	return id
+}
+
+func (f *fakeRepo) SetRoleTemplate(ctx context.Context, businessID, roleID uuid.UUID, key string, version int) error {
+	if r, ok := f.roles[roleID]; ok {
+		r.TemplateKey = &key
+		f.roles[roleID] = r
+	}
+	return nil
 }

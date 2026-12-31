@@ -49,6 +49,11 @@ var (
 	CodeBadProvider = codes.New("SV-ADMIN-ERR-0002", "admin.bad_provider", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 	CodeBadRole     = codes.New("SV-ADMIN-ERR-0003", "admin.bad_role", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 
+	// --- operator grants (sprint 022 stage 0, F-031) ---
+	CodeCannotGrant    = codes.New("SV-ADMIN-ERR-0004", "admin.cannot_grant", codes.SevForbidden, http.StatusForbidden)
+	CodeSelfChange     = codes.New("SV-ADMIN-ERR-0005", "admin.self_change", codes.SevForbidden, http.StatusForbidden)
+	CodeLastSuperAdmin = codes.New("SV-ADMIN-ERR-0006", "admin.last_super_admin", codes.SevConflict, http.StatusConflict)
+
 	// --- auth failures ---
 	CodeBadCredentials = codes.New("SV-ADMIN-ERR-0010", "admin.bad_credentials", codes.SevAuth, http.StatusUnauthorized)
 	CodeNotAnAdmin     = codes.New("SV-ADMIN-ERR-0011", "admin.not_an_admin", codes.SevAuth, http.StatusUnauthorized)
@@ -95,6 +100,9 @@ func init() {
 		"admin.validation":           "Some fields need attention.",
 		"admin.bad_provider":         "That provider isn't available.",
 		"admin.bad_role":             "That isn't a valid admin role.",
+		"admin.cannot_grant":         "You can only give or change roles whose permissions you hold yourself.",
+		"admin.self_change":          "You can't change your own role or deactivate yourself.",
+		"admin.last_super_admin":     "There must always be at least one active super admin.",
 		"admin.bad_credentials":      "That didn't match. Check the code and try again.",
 		"admin.not_an_admin":         "That didn't match. Check the code and try again.",
 		"admin.otp_resend_soon":      "Hang on a moment before requesting another code.",
@@ -122,6 +130,7 @@ func requiredMessageKeys() []string {
 		"admin.dashboard", "admin.code_list", "admin.code_trace", "admin.audit_list",
 		"admin.admin_list", "admin.admin_created", "admin.admin_updated",
 		"admin.validation", "admin.bad_provider", "admin.bad_role",
+		"admin.cannot_grant", "admin.self_change", "admin.last_super_admin",
 		"admin.bad_credentials", "admin.not_an_admin", "admin.otp_resend_soon",
 		"admin.otp_expired", "admin.otp_wrong", "admin.otp_too_many",
 		"admin.business_not_found", "admin.code_not_found", "admin.admin_not_found",

@@ -255,22 +255,30 @@ func (q *Queries) ListActiveShiftsForBranch(ctx context.Context, arg ListActiveS
 
 const listScheduledShifts = `-- name: ListScheduledShifts :many
 SELECT id, business_id, user_id, branch_id, state, scheduled_start, scheduled_end, areas_planned, areas_tonight, started_at, break_started_at, cover_user_id, ends_at, created_at, updated_at, break_minutes, handover_user_id FROM shifts
-WHERE branch_id = $1
+WHERE business_id = $1
+  AND branch_id = $2
   AND scheduled_start IS NOT NULL
-  AND scheduled_start < $2
-  AND (scheduled_end IS NULL OR scheduled_end > $3)
+  AND scheduled_start < $3
+  AND (scheduled_end IS NULL OR scheduled_end > $4)
 ORDER BY scheduled_start
 `
 
 type ListScheduledShiftsParams struct {
-	BranchID uuid.UUID
-	ToTs     *time.Time
-	FromTs   *time.Time
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+	ToTs       *time.Time
+	FromTs     *time.Time
 }
 
-// Owner schedule view: shifts whose scheduled window overlaps [from,to] in a branch.
+// Owner schedule view: shifts whose scheduled window overlaps [from,to] in a branch. Tenant-scoped on
+// business_id AND branch_id (F-009: a foreign branch UUID must return nothing).
 func (q *Queries) ListScheduledShifts(ctx context.Context, arg ListScheduledShiftsParams) ([]Shift, error) {
-	rows, err := q.db.Query(ctx, listScheduledShifts, arg.BranchID, arg.ToTs, arg.FromTs)
+	rows, err := q.db.Query(ctx, listScheduledShifts,
+		arg.BusinessID,
+		arg.BranchID,
+		arg.ToTs,
+		arg.FromTs,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -426,6 +434,40 @@ func (q *Queries) ScheduleShift(ctx context.Context, arg ScheduleShiftParams) (S
 		&i.HandoverUserID,
 	)
 	return i, err
+}
+
+const shiftBranchInBusiness = `-- name: ShiftBranchInBusiness :one
+SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1 AND business_id = $2) AS ok
+`
+
+type ShiftBranchInBusinessParams struct {
+	BranchID   uuid.UUID
+	BusinessID uuid.UUID
+}
+
+// Tenant guard for Schedule: the branch must belong to the caller's business (F-010).
+func (q *Queries) ShiftBranchInBusiness(ctx context.Context, arg ShiftBranchInBusinessParams) (bool, error) {
+	row := q.db.QueryRow(ctx, shiftBranchInBusiness, arg.BranchID, arg.BusinessID)
+	var ok bool
+	err := row.Scan(&ok)
+	return ok, err
+}
+
+const shiftUserInBusiness = `-- name: ShiftUserInBusiness :one
+SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND business_id = $2) AS ok
+`
+
+type ShiftUserInBusinessParams struct {
+	UserID     uuid.UUID
+	BusinessID uuid.UUID
+}
+
+// Tenant guard for Schedule: the staff member must belong to the caller's business (F-010).
+func (q *Queries) ShiftUserInBusiness(ctx context.Context, arg ShiftUserInBusinessParams) (bool, error) {
+	row := q.db.QueryRow(ctx, shiftUserInBusiness, arg.UserID, arg.BusinessID)
+	var ok bool
+	err := row.Scan(&ok)
+	return ok, err
 }
 
 const startAdhocShift = `-- name: StartAdhocShift :one

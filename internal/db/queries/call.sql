@@ -22,13 +22,16 @@ WHERE table_id = sqlc.arg(table_id) AND source = 'guest'
 ORDER BY created_at DESC LIMIT 1;
 
 -- name: ListWaitingCallsForBranch :many
-SELECT * FROM calls WHERE branch_id = $1 AND status = 'waiting' ORDER BY created_at;
+-- Tenant-scoped on business_id + branch_id (F-024).
+SELECT * FROM calls WHERE business_id = sqlc.arg(business_id) AND branch_id = sqlc.arg(branch_id) AND status = 'waiting' ORDER BY created_at;
 
 -- name: ListCallsForBranch :many
--- Waiter/owner board: waiting + accepted + recently done, newest activity first. The service filters
+-- Waiter/owner board: waiting + accepted + recently done, newest activity first. Tenant-scoped on
+-- business_id AND branch_id (F-024: a foreign branch UUID must return nothing). The service filters
 -- by area for a waiter and by the "mine" lens using accepted_by.
 SELECT * FROM calls
-WHERE branch_id = sqlc.arg(branch_id)
+WHERE business_id = sqlc.arg(business_id)
+  AND branch_id = sqlc.arg(branch_id)
   AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status))
   -- A-04: a waiter who passed a call never sees it come back to them (it stays in the pool for others).
   AND (sqlc.narg(viewer)::uuid IS NULL OR NOT (

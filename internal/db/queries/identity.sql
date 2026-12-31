@@ -373,3 +373,44 @@ SELECT * FROM table_tokens WHERE token = $1 AND active = true;
 
 -- name: DeactivateTableToken :exec
 UPDATE table_tokens SET active = false WHERE token = $1;
+
+-- name: IdentityHasDisabledMembership :one
+-- F-001: lets the sign-in path answer "your access was paused" (not "no such user") when the only
+-- memberships an identity has are disabled.
+SELECT EXISTS (SELECT 1 FROM users WHERE identity_id = $1 AND status <> 'active') AS has_disabled;
+
+-- ===== Cosmos (sprint 022): role sets, per-person extras/removals, status note =====
+
+-- name: ListMembershipRoleIDs :many
+SELECT role_id FROM membership_roles WHERE user_id = $1 ORDER BY role_id;
+
+-- name: ClearMembershipRoles :exec
+DELETE FROM membership_roles WHERE user_id = $1;
+
+-- name: AddMembershipRole :exec
+INSERT INTO membership_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
+
+-- name: ListMembershipGrants :many
+SELECT user_id, permission, effect, granted_by, note, created_at FROM membership_grants WHERE user_id = $1 ORDER BY permission;
+
+-- name: UpsertMembershipGrant :exec
+INSERT INTO membership_grants (user_id, permission, effect, granted_by, note)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (user_id, permission) DO UPDATE SET effect = EXCLUDED.effect, granted_by = EXCLUDED.granted_by, note = EXCLUDED.note, created_at = now();
+
+-- name: DeleteMembershipGrant :exec
+DELETE FROM membership_grants WHERE user_id = $1 AND permission = $2;
+
+-- name: SetUserStatusNote :exec
+UPDATE users SET status_note = $2, updated_at = now() WHERE id = $1;
+
+-- name: CountActiveMembersWithRoleSet :many
+-- Seat counting input: every ACTIVE membership of a business with the roles it holds.
+SELECT u.id AS user_id, COALESCE(array_agg(mr.role_id) FILTER (WHERE mr.role_id IS NOT NULL), '{}')::uuid[] AS role_ids
+FROM users u LEFT JOIN membership_roles mr ON mr.user_id = u.id
+WHERE u.business_id = $1 AND u.status = 'active'
+GROUP BY u.id;
+
+-- name: SetRoleTemplate :exec
+-- Remember which built-in template a seeded role came from, so "Reset to default" can restore it (D22-14).
+UPDATE roles SET template_key = $3, template_version = $4 WHERE id = $1 AND business_id = $2;

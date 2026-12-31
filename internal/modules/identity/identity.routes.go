@@ -1,6 +1,8 @@
 package identity
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"log/slog"
 
@@ -126,36 +128,36 @@ func (m *Module) Register(r *gin.RouterGroup, publicMW ...gin.HandlerFunc) {
 		// initiating via /login or /signup. Retire it once no client calls it (confirm via logs).
 		pub := ag.Group("")
 		pub.Use(publicMW...)
-		pub.POST("/otp", m.controller.requestOTP) // deprecated — see note above
-		pub.POST("/signup", m.controller.signup)
+		pub.POST("/otp", cosmos.Public(), m.controller.requestOTP) // deprecated — see note above
+		pub.POST("/signup", cosmos.Public(), m.controller.signup)
 		// sprint 021 F5: identity-only signup (slimmed) — {email,name,code} → identity token for the wizard.
-		pub.POST("/signup/identity", m.controller.signupIdentity)
-		pub.POST("/login", m.controller.login)
-		pub.POST("/refresh", m.controller.refresh)
+		pub.POST("/signup/identity", cosmos.Public(), m.controller.signupIdentity)
+		pub.POST("/login", cosmos.Public(), m.controller.login)
+		pub.POST("/refresh", cosmos.Public(), m.controller.refresh)
 		// cross-app login handoff (sprint 011): accounts. mints a one-time code (/authorize), the target
 		// app burns it for tokens (/exchange). Both public + rate-limited like the rest of /auth/*.
-		pub.POST("/authorize", m.controller.authorize)
-		pub.POST("/exchange", m.controller.exchange)
+		pub.POST("/authorize", cosmos.Public(), m.controller.authorize)
+		pub.POST("/exchange", cosmos.Public(), m.controller.exchange)
 		// sprint 021 (F3 direct-mode login): list the identity's accesses after one OTP verify.
-		pub.POST("/accesses", m.controller.accesses)
+		pub.POST("/accesses", cosmos.Public(), m.controller.accesses)
 		// sprint 021 (F5/F6/F7 onboarding wizard): identity-token-authorized (not a session yet). Create a
 		// business under the identity, read/advance the resumable progress, complete (mints owner handoff).
-		pub.POST("/onboarding/businesses", m.controller.onboardingCreateBusiness)
-		pub.GET("/onboarding/progress", m.controller.onboardingGet)
-		pub.POST("/onboarding/advance", m.controller.onboardingAdvance)
-		pub.POST("/onboarding/complete", m.controller.onboardingComplete)
+		pub.POST("/onboarding/businesses", cosmos.Public(), m.controller.onboardingCreateBusiness)
+		pub.GET("/onboarding/progress", cosmos.Public(), m.controller.onboardingGet)
+		pub.POST("/onboarding/advance", cosmos.Public(), m.controller.onboardingAdvance)
+		pub.POST("/onboarding/complete", cosmos.Public(), m.controller.onboardingComplete)
 		// F7 checkout (identity-token-scoped billing proxy, RFC §7.5): plans, hosted add-card, subscribe.
-		pub.GET("/onboarding/plans", m.controller.onboardingPlans)
-		pub.POST("/onboarding/subscribe", m.controller.onboardingSubscribe)
+		pub.GET("/onboarding/plans", cosmos.Public(), m.controller.onboardingPlans)
+		pub.POST("/onboarding/subscribe", cosmos.Public(), m.controller.onboardingSubscribe)
 
 		// authenticated session actions
 		sec := ag.Group("")
 		sec.Use(m.Authenticator())
-		sec.POST("/logout", m.controller.logout)
-		sec.GET("/me", m.controller.me)
-		sec.GET("/me/accesses", m.controller.myAccesses) // sprint 021 F8: in-app switcher
-		sec.POST("/pin", m.controller.setPIN)
-		sec.POST("/pin/verify", m.controller.verifyPIN)
+		sec.POST("/logout", cosmos.Require(catalogue.PermAuthLogout), m.controller.logout)
+		sec.GET("/me", cosmos.Require(catalogue.PermAuthSessionViewMe), m.controller.me)
+		sec.GET("/me/accesses", cosmos.Require(catalogue.PermAuthAccessesList), m.controller.myAccesses) // sprint 021 F8: in-app switcher
+		sec.POST("/pin", cosmos.RequireAny(catalogue.PermAccountPinSetOwn, catalogue.PermTeamStaffResetPin), m.controller.setPIN)
+		sec.POST("/pin/verify", cosmos.Require(catalogue.PermAccountPinVerifyOwn), m.controller.verifyPIN)
 	}
 
 	// Account security — the signed-in user managing their OWN account (#1 password, #2 2FA, #4
@@ -166,36 +168,37 @@ func (m *Module) Register(r *gin.RouterGroup, publicMW ...gin.HandlerFunc) {
 	acct := r.Group("/owner/account")
 	acct.Use(m.Authenticator())
 	{
-		acct.POST("/password", m.controller.changePassword)
-		acct.GET("/2fa", m.controller.twoFactorStatus)
-		acct.POST("/2fa/totp/enrol", m.controller.enrolTotp)
-		acct.POST("/2fa/totp/verify", m.controller.verifyTotp)
-		acct.POST("/2fa/totp/disable", m.controller.disableTotp)
-		acct.POST("/2fa/backup-codes", m.controller.regenerateBackupCodes)
-		acct.GET("/sessions", m.controller.listSessions)
-		acct.DELETE("/sessions/:sessionId", m.controller.revokeSession)
-		acct.POST("/sessions/revoke-others", m.controller.revokeOtherSessions)
+		acct.POST("/password", cosmos.Require(catalogue.PermAccountPasswordChange), m.controller.changePassword)
+		acct.GET("/2fa", cosmos.Require(catalogue.PermAccount2faView), m.controller.twoFactorStatus)
+		acct.POST("/2fa/totp/enrol", cosmos.Require(catalogue.PermAccount2faEnrol), m.controller.enrolTotp)
+		acct.POST("/2fa/totp/verify", cosmos.Require(catalogue.PermAccount2faEnrol), m.controller.verifyTotp)
+		acct.POST("/2fa/totp/disable", cosmos.Require(catalogue.PermAccount2faDisable), m.controller.disableTotp)
+		acct.POST("/2fa/backup-codes", cosmos.Require(catalogue.PermAccount2faBackupCodes), m.controller.regenerateBackupCodes)
+		acct.GET("/sessions", cosmos.Require(catalogue.PermAccountSessionsList), m.controller.listSessions)
+		acct.DELETE("/sessions/:sessionId", cosmos.Require(catalogue.PermAccountSessionsRevoke), m.controller.revokeSession)
+		acct.POST("/sessions/revoke-others", cosmos.Require(catalogue.PermAccountSessionsRevokeOthers), m.controller.revokeOtherSessions)
 	}
 
 	// owner-only: roles + the permission catalogue (RFC §5e).
 	owner := r.Group("/owner")
-	owner.Use(m.Authenticator(), m.RequireOwner())
+	owner.Use(m.Authenticator()) // sprint 022: access is per-route (cosmos.Require), not "is the owner"
 	{
-		owner.GET("/permissions", m.controller.permissionsCatalogue)
-		owner.GET("/roles", m.controller.listRoles)
-		owner.POST("/roles", m.controller.createRole)
-		owner.PATCH("/roles/:roleId", m.controller.updateRole)
+		owner.GET("/permissions", cosmos.Require(catalogue.PermTeamPermissionsView), m.controller.permissionsCatalogue)
+		owner.GET("/roles", cosmos.Require(catalogue.PermTeamRolesList), m.controller.listRoles)
+		owner.POST("/roles", cosmos.Require(catalogue.PermTeamRolesCreate), m.controller.createRole)
+		owner.PATCH("/roles/:roleId", cosmos.Require(catalogue.PermTeamRolesUpdate), m.controller.updateRole)
+		owner.POST("/roles/:roleId/reset", cosmos.Require(catalogue.PermTeamRolesUpdate), m.controller.resetRole)
 		// staff management (FLAG-01): owner adds/lists staff tied to a role. Login is OTP-by-email,
 		// so creating the user is the whole invite — no separate password-set/acceptance flow.
-		owner.GET("/staff", m.controller.listStaff)
-		owner.POST("/staff", m.controller.createStaff)
+		owner.GET("/staff", cosmos.Require(catalogue.PermTeamStaffList), m.controller.listStaff)
+		owner.POST("/staff", cosmos.Require(catalogue.PermTeamStaffInvite), m.controller.createStaff)
 		// GAP 12: reassign a staff member's home branch/role (or fix name/phone). The invite can't
 		// set a home branch, so CreateStaff defaults it to the business's branch; this is how an owner
 		// moves a teammate or corrects a wrong assignment once multi-branch exists.
-		owner.PATCH("/staff/:staffId", m.controller.updateStaff)
+		owner.PATCH("/staff/:staffId", cosmos.RequireAny(catalogue.PermTeamStaffAssignRole, catalogue.PermTeamStaffSetAccess, catalogue.PermTeamStaffSetBranches), m.controller.updateStaff)
 		// #7: disable/enable is PATCH {active:bool}; remove is a hard delete. Both reuse the owner
 		// guard in the service (the owner is never a disableable/removable staff row).
-		owner.DELETE("/staff/:staffId", m.controller.removeStaff)
+		owner.DELETE("/staff/:staffId", cosmos.Require(catalogue.PermTeamStaffRemove), m.controller.removeStaff)
 	}
 }
 

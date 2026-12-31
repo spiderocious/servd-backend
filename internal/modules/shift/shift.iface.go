@@ -17,7 +17,10 @@ type Repository interface {
 	GetShift(ctx context.Context, businessID, id uuid.UUID) (db.Shift, bool, error)
 	UpdateScheduled(ctx context.Context, businessID, id uuid.UUID, start, end *time.Time, areas []string) (db.Shift, bool, error)
 	DeleteScheduled(ctx context.Context, businessID, id uuid.UUID) error
-	ListScheduled(ctx context.Context, branchID uuid.UUID, from, to *time.Time) ([]db.Shift, error)
+	ListScheduled(ctx context.Context, businessID, branchID uuid.UUID, from, to *time.Time) ([]db.Shift, error)
+	// Tenant guards for Schedule: user and branch must belong to the caller's business (F-010).
+	UserInBusiness(ctx context.Context, businessID, userID uuid.UUID) (bool, error)
+	BranchInBusiness(ctx context.Context, businessID, branchID uuid.UUID) (bool, error)
 
 	CurrentForUser(ctx context.Context, userID uuid.UUID) (db.Shift, bool, error)
 	NextScheduledForUser(ctx context.Context, userID uuid.UUID) (db.Shift, bool, error)
@@ -37,7 +40,7 @@ type Repository interface {
 type controllerService interface {
 	// owner schedule
 	Schedule(ctx context.Context, businessID uuid.UUID, req ScheduleReq) httpx.ServiceResult[ShiftView]
-	ListSchedule(ctx context.Context, branchID uuid.UUID, from, to string) httpx.ServiceResult[[]ShiftView]
+	ListSchedule(ctx context.Context, businessID, branchID uuid.UUID, from, to string) httpx.ServiceResult[[]ShiftView]
 	UpdateSchedule(ctx context.Context, businessID, id uuid.UUID, req ScheduleReq) httpx.ServiceResult[ShiftView]
 	DeleteSchedule(ctx context.Context, businessID, id uuid.UUID) httpx.ServiceResult[ShiftView]
 

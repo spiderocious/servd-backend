@@ -670,3 +670,92 @@ func hasAction(events []audit.Event, action string) bool {
 	}
 	return false
 }
+
+// ---- operator grants: no escalation (sprint 022 stage 0, F-031) ----
+
+func addOp(k *kit, email, role string, active bool) db.AdminUser {
+	a := db.AdminUser{ID: uuid.New(), Email: email, Name: email, Role: role, Active: active, CreatedAt: time.Now()}
+	k.repo.add(a)
+	return a
+}
+
+func TestCreateAdmin_SupportCannotMintSuperAdmin(t *testing.T) {
+	k := newKit()
+	sup := addOp(k, "support@servd.test", auth.AdminRoleSupport, true)
+	r := k.svc.CreateAdmin(context.Background(), superPrincipal(sup), CreateAdminReq{Email: "evil@servd.test", Role: auth.AdminRoleSuper})
+	if r.IsOk() || code(r) != CodeCannotGrant.Identity {
+		t.Fatalf("support minting super_admin: want cannot-grant, got ok=%v code=%v", r.IsOk(), code(r))
+	}
+	// finance_ops holds money/config perms support lacks → also refused
+	r = k.svc.CreateAdmin(context.Background(), superPrincipal(sup), CreateAdminReq{Email: "fin@servd.test", Role: auth.AdminRoleFinanceOps})
+	if r.IsOk() || code(r) != CodeCannotGrant.Identity {
+		t.Fatalf("support minting finance_ops: want cannot-grant, got %v", code(r))
+	}
+	// a role within its own permissions is fine
+	r = k.svc.CreateAdmin(context.Background(), superPrincipal(sup), CreateAdminReq{Email: "ro@servd.test", Role: auth.AdminRoleReadOnly})
+	if !r.IsOk() {
+		t.Fatalf("support creating read_only should work, got %v", code(r))
+	}
+}
+
+func TestUpdateAdmin_SupportCannotSelfPromote(t *testing.T) {
+	k := newKit()
+	sup := addOp(k, "support@servd.test", auth.AdminRoleSupport, true)
+	super := auth.AdminRoleSuper
+	r := k.svc.UpdateAdmin(context.Background(), superPrincipal(sup), sup.ID, UpdateAdminReq{Role: &super})
+	if r.IsOk() || code(r) != CodeSelfChange.Identity {
+		t.Fatalf("self-promotion: want self-change, got ok=%v code=%v", r.IsOk(), code(r))
+	}
+	if k.repo.byID[sup.ID].Role != auth.AdminRoleSupport {
+		t.Fatalf("role must be unchanged")
+	}
+}
+
+func TestUpdateAdmin_SupportCannotTouchSuperAdmin(t *testing.T) {
+	k := newKit()
+	sup := addOp(k, "support@servd.test", auth.AdminRoleSupport, true)
+	boss := addOp(k, "boss@servd.test", auth.AdminRoleSuper, true)
+	off := false
+	r := k.svc.UpdateAdmin(context.Background(), superPrincipal(sup), boss.ID, UpdateAdminReq{Active: &off})
+	if r.IsOk() || code(r) != CodeCannotGrant.Identity {
+		t.Fatalf("support deactivating a super admin: want cannot-grant, got ok=%v code=%v", r.IsOk(), code(r))
+	}
+	ro := auth.AdminRoleReadOnly
+	r = k.svc.UpdateAdmin(context.Background(), superPrincipal(sup), boss.ID, UpdateAdminReq{Role: &ro})
+	if r.IsOk() || code(r) != CodeCannotGrant.Identity {
+		t.Fatalf("support demoting a super admin: want cannot-grant, got %v", code(r))
+	}
+}
+
+func TestUpdateAdmin_SuperCannotDeactivateSelf(t *testing.T) {
+	k := newKit()
+	a := addOp(k, "a@servd.test", auth.AdminRoleSuper, true)
+	addOp(k, "b@servd.test", auth.AdminRoleSuper, true)
+	off := false
+	r := k.svc.UpdateAdmin(context.Background(), superPrincipal(a), a.ID, UpdateAdminReq{Active: &off})
+	if r.IsOk() || code(r) != CodeSelfChange.Identity {
+		t.Fatalf("self-deactivation: want self-change, got %v", code(r))
+	}
+}
+
+func TestUpdateAdmin_LastSuperAdminIsProtected(t *testing.T) {
+	k := newKit()
+	only := addOp(k, "only@servd.test", auth.AdminRoleSuper, true)
+	caller := Principal{AdminID: uuid.New(), Role: auth.AdminRoleSuper, Perms: auth.AdminRolePerms(auth.AdminRoleSuper)} // e.g. a stale session
+	off := false
+	r := k.svc.UpdateAdmin(context.Background(), caller, only.ID, UpdateAdminReq{Active: &off})
+	if r.IsOk() || code(r) != CodeLastSuperAdmin.Identity {
+		t.Fatalf("deactivating the last super admin: want last-super-admin, got ok=%v code=%v", r.IsOk(), code(r))
+	}
+}
+
+func TestUpdateAdmin_SuperMayManageOthers(t *testing.T) {
+	k := newKit()
+	a := addOp(k, "a@servd.test", auth.AdminRoleSuper, true)
+	b := addOp(k, "b@servd.test", auth.AdminRoleSuper, true)
+	ro := auth.AdminRoleReadOnly
+	r := k.svc.UpdateAdmin(context.Background(), superPrincipal(a), b.ID, UpdateAdminReq{Role: &ro})
+	if !r.IsOk() {
+		t.Fatalf("a super admin demoting another (two supers exist) should work, got %v", code(r))
+	}
+}

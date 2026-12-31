@@ -22,6 +22,7 @@ type Querier interface {
 	// duplicate webhook can't re-activate a cancelled/active row. Keyed by id alone (the webhook handler
 	// has no business scope on the inbound call; id came from our own pending record).
 	ActivateSubscription(ctx context.Context, arg ActivateSubscriptionParams) (Subscription, error)
+	AddMembershipRole(ctx context.Context, arg AddMembershipRoleParams) error
 	// #11: add one branch to a staffer's set. ON CONFLICT keeps the write idempotent.
 	AddUserBranch(ctx context.Context, arg AddUserBranchParams) error
 	// Single-business drill-in for the console: profile + subscription + plan.
@@ -67,6 +68,7 @@ type Querier interface {
 	ClearDefaultPayoutAccounts(ctx context.Context, businessID uuid.UUID) error
 	// Worker auto-return: any state whose `until` has passed flips back to available (returns ids).
 	ClearExpiredAvailability(ctx context.Context) ([]ClearExpiredAvailabilityRow, error)
+	ClearMembershipRoles(ctx context.Context, userID uuid.UUID) error
 	ClearPartnerDefaultAccounts(ctx context.Context, partnerID uuid.UUID) error
 	// ===== menu-group assignment (which menu groups a table shows) =====
 	ClearTableMenuGroups(ctx context.Context, tableID uuid.UUID) error
@@ -74,6 +76,8 @@ type Querier interface {
 	ClearUserBranches(ctx context.Context, userID uuid.UUID) error
 	ClosePartner(ctx context.Context, id uuid.UUID) error
 	CloseTableSession(ctx context.Context, arg CloseTableSessionParams) (TableSession, error)
+	// Seat counting input: every ACTIVE membership of a business with the roles it holds.
+	CountActiveMembersWithRoleSet(ctx context.Context, businessID uuid.UUID) ([]CountActiveMembersWithRoleSetRow, error)
 	CountAdminUsers(ctx context.Context) (int64, error)
 	// Orders still 'incoming' past the auto-advance delay (worker flips them to 'preparing').
 	CountAutoAdvanceCandidates(ctx context.Context, delaySeconds int32) ([]CountAutoAdvanceCandidatesRow, error)
@@ -200,6 +204,7 @@ type Querier interface {
 	// disappears from the Customers section, but the orders stay in reports (anonymised). Business-scoped.
 	DeleteCustomerPII(ctx context.Context, arg DeleteCustomerPIIParams) (int64, error)
 	DeleteItem(ctx context.Context, arg DeleteItemParams) error
+	DeleteMembershipGrant(ctx context.Context, arg DeleteMembershipGrantParams) error
 	DeleteMenuGroup(ctx context.Context, arg DeleteMenuGroupParams) error
 	DeleteRole(ctx context.Context, arg DeleteRoleParams) error
 	DeleteScheduledShift(ctx context.Context, arg DeleteScheduledShiftParams) error
@@ -380,6 +385,9 @@ type Querier interface {
 	GetWalletJournalByBizKey(ctx context.Context, arg GetWalletJournalByBizKeyParams) (Journal, error)
 	// Idempotency for a platform-only post (business_id IS NULL): a prior journal with this key wins.
 	GetWalletJournalByPlatformKey(ctx context.Context, idempotencyKey string) (Journal, error)
+	// F-001: lets the sign-in path answer "your access was paused" (not "no such user") when the only
+	// memberships an identity has are disabled.
+	IdentityHasDisabledMembership(ctx context.Context, identityID uuid.UUID) (bool, error)
 	// #19: one apportioned refund line.
 	InsertRefundLine(ctx context.Context, arg InsertRefundLineParams) error
 	// Create a wallet with its minted servd_account_no. The caller computes the number (band + seq + Luhn).
@@ -412,7 +420,8 @@ type Querier interface {
 	ListAvailabilityForBranch(ctx context.Context, arg ListAvailabilityForBranchParams) ([]AvailabilityState, error)
 	ListBranches(ctx context.Context, businessID uuid.UUID) ([]Branch, error)
 	ListBusinessCallReasons(ctx context.Context, businessID pgtype.UUID) ([]CallReason, error)
-	// Waiter/owner board: waiting + accepted + recently done, newest activity first. The service filters
+	// Waiter/owner board: waiting + accepted + recently done, newest activity first. Tenant-scoped on
+	// business_id AND branch_id (F-024: a foreign branch UUID must return nothing). The service filters
 	// by area for a waiter and by the "mine" lens using accepted_by.
 	ListCallsForBranch(ctx context.Context, arg ListCallsForBranchParams) ([]Call, error)
 	// ===== categories =====
@@ -456,6 +465,9 @@ type Querier interface {
 	ListLinesForWalletJournal(ctx context.Context, journalID uuid.UUID) ([]Line, error)
 	// Candidate live groups for a branch (all-branch groups + this branch's groups), ordered.
 	ListLiveMenuGroupsForBranch(ctx context.Context, arg ListLiveMenuGroupsForBranchParams) ([]MenuGroup, error)
+	ListMembershipGrants(ctx context.Context, userID uuid.UUID) ([]MembershipGrant, error)
+	// ===== Cosmos (sprint 022): role sets, per-person extras/removals, status note =====
+	ListMembershipRoleIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
 	// The access-list feed (F3/F8): every membership this identity holds, with its business + role, so the
 	// caller can flatten to accesses (owner-kind → owner app; staff → the role's apps). Ordered by business
 	// then role so the picker groups cleanly. Excludes disabled users and suspended/deleted businesses.
@@ -502,7 +514,8 @@ type Querier interface {
 	ListPartnerSessions(ctx context.Context, partnerID uuid.UUID) ([]PartnerSession, error)
 	ListPasses(ctx context.Context, callID uuid.UUID) ([]CallPass, error)
 	ListPaymentsForBranchBusiness(ctx context.Context, arg ListPaymentsForBranchBusinessParams) ([]Payment, error)
-	ListPaymentsForOrder(ctx context.Context, orderID pgtype.UUID) ([]Payment, error)
+	// Tenant-scoped (F-021): an order id alone must never reveal another business's payments.
+	ListPaymentsForOrder(ctx context.Context, arg ListPaymentsForOrderParams) ([]Payment, error)
 	ListPayoutAccounts(ctx context.Context, businessID uuid.UUID) ([]PayoutAccount, error)
 	ListPayouts(ctx context.Context, arg ListPayoutsParams) ([]Payout, error)
 	// The poll-first reconcile backstop: pending payments that have a provider ref (so there is
@@ -521,7 +534,8 @@ type Querier interface {
 	ListReadyTicketsForBranch(ctx context.Context, arg ListReadyTicketsForBranchParams) ([]Ticket, error)
 	ListRestaurantTypes(ctx context.Context) ([]RestaurantType, error)
 	ListRoles(ctx context.Context, businessID uuid.UUID) ([]Role, error)
-	// Owner schedule view: shifts whose scheduled window overlaps [from,to] in a branch.
+	// Owner schedule view: shifts whose scheduled window overlaps [from,to] in a branch. Tenant-scoped on
+	// business_id AND branch_id (F-009: a foreign branch UUID must return nothing).
 	ListScheduledShifts(ctx context.Context, arg ListScheduledShiftsParams) ([]Shift, error)
 	// Owner gap d: the signed-in-devices list carries the acting user's display name alongside the
 	// device context (label/ip/location), so the UI can render "MacBook Pro · Chrome / Lagos · Adaeze".
@@ -572,7 +586,8 @@ type Querier interface {
 	ListVariations(ctx context.Context, variationSetID uuid.UUID) ([]Variation, error)
 	ListVariationsForGroup(ctx context.Context, menuGroupID uuid.UUID) ([]Variation, error)
 	ListVisibleCategories(ctx context.Context, menuGroupID uuid.UUID) ([]Category, error)
-	ListWaitingCallsForBranch(ctx context.Context, branchID uuid.UUID) ([]Call, error)
+	// Tenant-scoped on business_id + branch_id (F-024).
+	ListWaitingCallsForBranch(ctx context.Context, arg ListWaitingCallsForBranchParams) ([]Call, error)
 	// The admin wallet-detail feed: every line that touched a wallet, newest first, with its journal's
 	// kind/memo/ref and a per-line signed delta (positive = into the wallet in presentation terms depends
 	// on the kind; the caller renders). Keyset by created_at+id for stable pagination.
@@ -783,6 +798,8 @@ type Querier interface {
 	SetPayoutProviderRef(ctx context.Context, arg SetPayoutProviderRefParams) error
 	SetPinHash(ctx context.Context, arg SetPinHashParams) error
 	SetPinHashByIdentity(ctx context.Context, arg SetPinHashByIdentityParams) error
+	// Remember which built-in template a seeded role came from, so "Reset to default" can restore it (D22-14).
+	SetRoleTemplate(ctx context.Context, arg SetRoleTemplateParams) error
 	SetSessionOwner(ctx context.Context, arg SetSessionOwnerParams) error
 	SetSessionSeatedCount(ctx context.Context, arg SetSessionSeatedCountParams) error
 	// Stores the reusable card identifiers. card_customer_ref is the provider customer id (Bachs cust_...),
@@ -808,12 +825,17 @@ type Querier interface {
 	// Route a ticket to a station (GAP 7). The FK (ON DELETE SET NULL) guarantees a real station or NULL.
 	SetTicketStation(ctx context.Context, arg SetTicketStationParams) error
 	SetTicketStatus(ctx context.Context, arg SetTicketStatusParams) (Ticket, error)
+	SetUserStatusNote(ctx context.Context, arg SetUserStatusNoteParams) error
 	// Once-per-period guard for automatic payouts: stamps the Lagos day a payout was created for.
 	SetWalletAutoPayoutLastPeriod(ctx context.Context, arg SetWalletAutoPayoutLastPeriodParams) error
 	// Replace a wallet's scheme jsonb (e.g. the owner turning on auto-payout). Whole-document set.
 	SetWalletScheme(ctx context.Context, arg SetWalletSchemeParams) (Wallet, error)
 	// Freeze / unfreeze a wallet (admin). Does not touch history.
 	SetWalletStatus(ctx context.Context, arg SetWalletStatusParams) (Wallet, error)
+	// Tenant guard for Schedule: the branch must belong to the caller's business (F-010).
+	ShiftBranchInBusiness(ctx context.Context, arg ShiftBranchInBusinessParams) (bool, error)
+	// Tenant guard for Schedule: the staff member must belong to the caller's business (F-010).
+	ShiftUserInBusiness(ctx context.Context, arg ShiftUserInBusinessParams) (bool, error)
 	// Owner gap (c): soft-delete. Marks the business 'deleted' + records when/why; NO row purge. Only an
 	// active or suspended business can be deleted (a second delete is a no-op → 0 rows affected, which
 	// the service maps to already-deleted). The money-path suspension gate then locks it out (status !=
@@ -903,6 +925,7 @@ type Querier interface {
 	UpsertConfigEntry(ctx context.Context, arg UpsertConfigEntryParams) (ConfigEntry, error)
 	UpsertCredentials(ctx context.Context, arg UpsertCredentialsParams) (Credential, error)
 	UpsertCredentialsByIdentity(ctx context.Context, arg UpsertCredentialsByIdentityParams) (Credential, error)
+	UpsertMembershipGrant(ctx context.Context, arg UpsertMembershipGrantParams) error
 	UpsertPartnerAutoPayout(ctx context.Context, arg UpsertPartnerAutoPayoutParams) error
 	UpsertPartnerPin(ctx context.Context, arg UpsertPartnerPinParams) error
 	UpsertPayoutPin(ctx context.Context, arg UpsertPayoutPinParams) (PayoutPin, error)

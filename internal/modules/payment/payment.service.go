@@ -962,8 +962,8 @@ func (s *service) GetPayment(ctx context.Context, businessID, id uuid.UUID) http
 	return httpx.Ok(toPaymentView(p), CodePaymentDetail)
 }
 
-func (s *service) ListForOrder(ctx context.Context, orderID uuid.UUID) httpx.ServiceResult[[]PaymentView] {
-	rows, err := s.repo.ListForOrder(ctx, orderID)
+func (s *service) ListForOrder(ctx context.Context, businessID, orderID uuid.UUID) httpx.ServiceResult[[]PaymentView] {
+	rows, err := s.repo.ListForOrder(ctx, businessID, orderID)
 	if err != nil {
 		return persist[[]PaymentView]("list payments", err)
 	}

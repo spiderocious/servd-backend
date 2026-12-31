@@ -67,10 +67,10 @@ func (f *fakeRepo) LastGuestCallForTable(ctx context.Context, tableID uuid.UUID)
 	}
 	return f.calls[id], true, nil
 }
-func (f *fakeRepo) ListCallsForBranch(ctx context.Context, branchID uuid.UUID, status *string, _ *uuid.UUID, _ int32) ([]db.Call, error) {
+func (f *fakeRepo) ListCallsForBranch(ctx context.Context, businessID, branchID uuid.UUID, status *string, _ *uuid.UUID, _ int32) ([]db.Call, error) {
 	out := []db.Call{}
 	for _, c := range f.calls {
-		if c.BranchID != branchID {
+		if c.BusinessID != businessID || c.BranchID != branchID {
 			continue
 		}
 		if status != nil && c.Status != *status {
@@ -365,5 +365,24 @@ func TestFirstName(t *testing.T) {
 		if got := firstName(in); got != want {
 			t.Errorf("firstName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Sprint 022 stage 0 (F-024): the call board is tenant-scoped. A waiter from another restaurant who
+// knows a branch id must see nothing.
+func TestListCalls_OtherTenantSeesNothing(t *testing.T) {
+	repo := newFake()
+	svc := NewService(repo, fakeTokens{ok: false}, nil)
+	owner, intruder, branch := uuid.New(), uuid.New(), uuid.New()
+	id := uuid.New()
+	repo.calls[id] = db.Call{ID: id, BusinessID: owner, BranchID: branch, Status: StatusWaiting}
+
+	own := svc.ListCalls(context.Background(), owner, branch, uuid.New(), "")
+	if !own.IsOk() || len(own.Value()) != 1 {
+		t.Fatalf("owner should see its 1 call, got %+v", own)
+	}
+	foreign := svc.ListCalls(context.Background(), intruder, branch, uuid.New(), "")
+	if !foreign.IsOk() || len(foreign.Value()) != 0 {
+		t.Fatalf("another tenant must see no calls for this branch, got %+v", foreign)
 	}
 }

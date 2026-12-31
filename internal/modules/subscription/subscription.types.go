@@ -89,6 +89,15 @@ type StartSubscriptionReq struct {
 	Reference   string      `json:"reference"`   // caller's correlation id
 }
 
+// OwnerStartReq is what the owner-facing route accepts: a plan and a cycle, never an amount (F-029).
+type OwnerStartReq struct {
+	Purpose   string `json:"purpose"`
+	PlanCode  string `json:"planCode"`
+	Cycle     string `json:"cycle"`
+	Email     string `json:"email"`
+	Reference string `json:"reference"`
+}
+
 // StartSubscriptionResult is what Start returns: the subscription id, where to send the payer to add a
 // card (+ pay ChargeNow), and the status ("pending_setup" until the hosted page completes, "active"
 // once ChargeNow landed synchronously — e.g. the mock).

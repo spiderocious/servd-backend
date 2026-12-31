@@ -1,6 +1,8 @@
 package table
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"log/slog"
 
@@ -63,16 +65,16 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	owner := r.Group("/owner/tables")
 	owner.Use(m.auth, m.requireManageTables)
 	{
-		owner.GET("", m.controller.list)
-		owner.POST("", m.controller.create)
-		owner.GET("/:id", m.controller.get)
-		owner.PATCH("/:id", m.controller.update)
-		owner.DELETE("/:id", m.controller.del)
-		owner.POST("/:id/pause", m.controller.pause)
-		owner.POST("/:id/resume", m.controller.resume)
-		owner.PATCH("/:id/menu-groups", m.controller.setMenuGroups)
-		owner.GET("/:id/qr", m.controller.qr)
-		owner.GET("/:id/scans", m.controller.scans)
+		owner.GET("", cosmos.Require(catalogue.PermTableList), m.controller.list)
+		owner.POST("", cosmos.Require(catalogue.PermTableCreate), m.controller.create)
+		owner.GET("/:id", cosmos.Require(catalogue.PermTableView), m.controller.get)
+		owner.PATCH("/:id", cosmos.Require(catalogue.PermTableUpdate), m.controller.update)
+		owner.DELETE("/:id", cosmos.Require(catalogue.PermTableDelete), m.controller.del)
+		owner.POST("/:id/pause", cosmos.Require(catalogue.PermTablePause), m.controller.pause)
+		owner.POST("/:id/resume", cosmos.Require(catalogue.PermTableResume), m.controller.resume)
+		owner.PATCH("/:id/menu-groups", cosmos.Require(catalogue.PermTableMenuGroupsSet), m.controller.setMenuGroups)
+		owner.GET("/:id/qr", cosmos.Require(catalogue.PermTableQrView), m.controller.qr)
+		owner.GET("/:id/scans", cosmos.Require(catalogue.PermTableScansView), m.controller.scans)
 	}
 
 	// note-2 #42: live availability of a candidate table link. Its own prefix (not /owner/tables/…) so
@@ -80,11 +82,11 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	// C-02 bulk actions. Own prefix for the same static-vs-/:id reason.
 	bulk := r.Group("/owner/table-bulk")
 	bulk.Use(m.auth, m.requireManageTables)
-	bulk.POST("", m.controller.bulk)
+	bulk.POST("", cosmos.RequireAny(catalogue.PermTableBulkPause, catalogue.PermTableBulkResume, catalogue.PermTableBulkDelete, catalogue.PermTableBulkMoveArea, catalogue.PermTableBulkMenuGroups), m.controller.bulk)
 
 	check := r.Group("/owner/table-slug-check")
 	check.Use(m.auth, m.requireManageTables)
-	check.GET("", m.controller.slugCheck)
+	check.GET("", cosmos.Require(catalogue.PermTableSlugCheck), m.controller.slugCheck)
 
 	// GAP 3: staff-reachable table labels for a branch — the kitchen/waiter floor needs real names,
 	// and the owner-only list above (manage-tables) didn't give floor staff access. take-orders gates
@@ -92,7 +94,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	if m.requireTakeOrders != nil {
 		staff := r.Group("/staff/branches/:branchId")
 		staff.Use(m.auth, m.requireTakeOrders)
-		staff.GET("/tables", m.controller.listForBranch)
+		staff.GET("/tables", cosmos.Require(catalogue.PermTableListBranch), m.controller.listForBranch)
 	}
 
 	// public scan hit — a guest opening a table QR. The guest app calls this once on load; the
@@ -101,5 +103,5 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	if m.scanLimiter != nil {
 		scan.Use(m.scanLimiter)
 	}
-	scan.POST("/t/:token/scan", m.controller.recordScan)
+	scan.POST("/t/:token/scan", cosmos.Public(), m.controller.recordScan)
 }

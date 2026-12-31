@@ -3,7 +3,6 @@ package subscription
 import (
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
-	"servd/backend/internal/platform/money"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -117,37 +116,20 @@ func (ct *controller) initiateCardSetup(c *gin.Context) {
 	httpx.Result(ct.ru, c, ct.svc.InitiateCardSetup(c.Request.Context(), biz, req.Email))
 }
 
-// startSubscription is the general "start a subscription for any purpose" surface (sprint 016). The
-// body carries amounts as minor units + currency; the controller builds money.Money. chargeNow/
-// totalAmount let a consumer express an ordinary paid subscription (equal) or a partial-now charge
-// (chargeNow < totalAmount) — the module has no trial concept of its own.
+// startSubscription is the owner-facing "start my plan" route. It takes a plan and a cycle and prices the
+// subscription server-side (F-029). The general Start(purpose, amounts) stays a server-side seam.
 func (ct *controller) startSubscription(c *gin.Context) {
 	biz, ok := ct.biz(c)
 	if !ok {
 		return
 	}
-	var body struct {
-		Purpose          string `json:"purpose"`
-		PlanCode         string `json:"planCode"`
-		Cycle            string `json:"cycle"`
-		ChargeNowMinor   int64  `json:"chargeNowMinor"`
-		TotalAmountMinor int64  `json:"totalAmountMinor"`
-		Currency         string `json:"currency"`
-		Email            string `json:"email"`
-		Reference        string `json:"reference"`
-	}
+	// F-029: only a plan + cycle are read from the client. Any amount fields in the body are ignored; the
+	// price comes from the plans table.
+	var body OwnerStartReq
 	if !ct.bindJSON(c, &body) {
 		return
 	}
-	cur := money.Currency(body.Currency)
-	if body.Currency == "" {
-		cur = money.NGN
-	}
-	httpx.Result(ct.ru, c, ct.svc.Start(c.Request.Context(), biz, StartSubscriptionReq{
-		Purpose: body.Purpose, PlanCode: body.PlanCode, Cycle: body.Cycle,
-		ChargeNow: money.New(body.ChargeNowMinor, cur), TotalAmount: money.New(body.TotalAmountMinor, cur),
-		Email: body.Email, Reference: body.Reference,
-	}))
+	httpx.Result(ct.ru, c, ct.svc.StartForOwner(c.Request.Context(), biz, body))
 }
 
 func (ct *controller) cancel(c *gin.Context) {

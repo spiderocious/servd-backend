@@ -75,7 +75,7 @@ func (ct *controller) cancelGuest(c *gin.Context) {
 // --- staff ---
 
 func (ct *controller) list(c *gin.Context) {
-	_, userID, ok := ct.principals(c)
+	biz, userID, ok := ct.principals(c)
 	if !ok {
 		return
 	}
@@ -83,7 +83,7 @@ func (ct *controller) list(c *gin.Context) {
 	if !ok {
 		return
 	}
-	httpx.Result(ct.ru, c, ct.svc.ListCalls(c.Request.Context(), branchID, userID, c.Query("status")))
+	httpx.Result(ct.ru, c, ct.svc.ListCalls(c.Request.Context(), biz, branchID, userID, c.Query("status")))
 }
 
 func (ct *controller) get(c *gin.Context) {

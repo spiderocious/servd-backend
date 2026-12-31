@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/money"
 	"servd/backend/internal/platform/providers"
 
@@ -154,4 +155,40 @@ func TestInitiateCardSetup_UndeliverableEmailIsCleanValidation(t *testing.T) {
 	if r.Failure().Fields["email"] == "" {
 		t.Fatal("the failure must carry a field error on 'email'")
 	}
+}
+
+// ---- Sprint 022 stage 0 (F-029): the owner route never trusts a client-supplied price ----
+
+func TestOwnerStartRequest_PriceComesFromThePlan(t *testing.T) {
+	plan := db.Plan{Code: "business", Currency: "NGN", Prices: `{"monthly": 2500000, "annual": 25000000}`}
+	req := ownerStartRequest(plan, CycleMonthly, "o@x.test", "ref-1")
+	if req.TotalAmount.Amount() != 2500000 || req.ChargeNow.Amount() != 2500000 {
+		t.Fatalf("total/charge-now = %d/%d, want the plan's monthly price 2500000/2500000", req.TotalAmount.Amount(), req.ChargeNow.Amount())
+	}
+	if req.Purpose != PurposePlatformPlan || req.PlanCode != "business" {
+		t.Fatalf("purpose/plan = %s/%s, want platform_plan/business", req.Purpose, req.PlanCode)
+	}
+	annual := ownerStartRequest(plan, CycleAnnual, "o@x.test", "ref-2")
+	if annual.TotalAmount.Amount() != 25000000 {
+		t.Fatalf("annual total = %d, want 25000000", annual.TotalAmount.Amount())
+	}
+}
+
+func TestStartForOwner_RejectsOtherPurposes(t *testing.T) {
+	svc := newSvc(newFakeRepo())
+	r := svc.StartForOwner(context.Background(), uuid.New(), OwnerStartReq{Purpose: "addon_sms", PlanCode: "starter", Cycle: CycleMonthly})
+	assertFail(t, r, CodeValidation)
+}
+
+func TestStartForOwner_RejectsUnknownPlanAndBadCycle(t *testing.T) {
+	svc := newSvc(newFakeRepo())
+	assertFail(t, svc.StartForOwner(context.Background(), uuid.New(), OwnerStartReq{PlanCode: "nope", Cycle: CycleMonthly}), CodeValidation)
+	assertFail(t, svc.StartForOwner(context.Background(), uuid.New(), OwnerStartReq{PlanCode: "starter", Cycle: "weekly"}), CodeValidation)
+}
+
+func TestStartForOwner_RejectsUnpricedCycle(t *testing.T) {
+	f := newFakeRepo()
+	f.plans["starter"] = db.Plan{Code: "starter", Currency: "NGN", Prices: `{"monthly": 1000000}`}
+	svc := newSvc(f)
+	assertFail(t, svc.StartForOwner(context.Background(), uuid.New(), OwnerStartReq{PlanCode: "starter", Cycle: CycleAnnual}), CodeValidation)
 }

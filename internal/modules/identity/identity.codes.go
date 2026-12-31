@@ -82,6 +82,9 @@ var (
 	// CodeStaffAlreadyInRole — sprint 021 (D13): the invited identity already holds this exact role in
 	// this business (a duplicate membership). An identity may hold OTHER roles here or be staff elsewhere;
 	// only the exact (identity, business, role) triple is rejected. 409.
+	// F-001 (sprint 022 stage 0): a disabled member can no longer sign in, hand off or refresh.
+	CodeAccessDisabled = codes.New("SV-AUTH-ERR-0140", "auth.access_disabled", codes.SevForbidden, http.StatusForbidden)
+
 	CodeStaffAlreadyInRole = codes.New("SV-AUTH-ERR-0126", "auth.staff_already_in_role", codes.SevBusinessRule, http.StatusConflict)
 	// account-security failures (#1/#2/#4).
 	CodeWrongPassword    = codes.New("SV-AUTH-ERR-0115", "auth.wrong_password", codes.SevAuth, http.StatusUnauthorized)      // current password incorrect
@@ -165,6 +168,7 @@ func init() {
 		"auth.code_invalid_or_expired": "This sign-in link has expired. Please sign in again.",
 		"auth.code_ip_mismatch":     "This sign-in link can't be used from here. Please sign in again.",
 		"auth.code_audience_mismatch": "This sign-in link is for a different app.",
+		"auth.access_disabled":        "Your access to this restaurant has been paused. Ask the owner to restore it.",
 	} {
 		messages.Register(messages.DefaultLocale, k, v)
 	}
@@ -187,5 +191,6 @@ func requiredMessageKeys() []string {
 		"auth.role_not_found", "auth.cannot_assign_owner_role", "auth.staff_already_in_role", "auth.branch_not_found",
 		"auth.code_issued", "auth.code_exchanged", "auth.redirect_not_allowed",
 		"auth.code_invalid_or_expired", "auth.code_ip_mismatch", "auth.code_audience_mismatch",
+		"auth.access_disabled",
 	}
 }

@@ -77,6 +77,17 @@ func (s *service) Schedule(ctx context.Context, businessID uuid.UUID, req Schedu
 	if !ok {
 		return failFields[ShiftView](CodeValidation, map[string]string{"areasPlanned": "invalid area id"})
 	}
+	// Tenant guard (F-010): the staff member and the branch must both belong to the caller's business.
+	if ok, err := s.repo.UserInBusiness(ctx, businessID, userID); err != nil {
+		return persist[ShiftView]("check schedule user", err)
+	} else if !ok {
+		return fail[ShiftView](codes.Forbidden)
+	}
+	if ok, err := s.repo.BranchInBusiness(ctx, businessID, branchID); err != nil {
+		return persist[ShiftView]("check schedule branch", err)
+	} else if !ok {
+		return fail[ShiftView](codes.Forbidden)
+	}
 	row, err := s.repo.ScheduleShift(ctx, businessID, userID, branchID, start, end, areas)
 	if err != nil {
 		return persist[ShiftView]("schedule shift", err)
@@ -84,7 +95,7 @@ func (s *service) Schedule(ctx context.Context, businessID uuid.UUID, req Schedu
 	return httpx.Ok(toView(row), CodeScheduled)
 }
 
-func (s *service) ListSchedule(ctx context.Context, branchID uuid.UUID, from, to string) httpx.ServiceResult[[]ShiftView] {
+func (s *service) ListSchedule(ctx context.Context, businessID, branchID uuid.UUID, from, to string) httpx.ServiceResult[[]ShiftView] {
 	fromT, ok := parseTime(&from)
 	if !ok {
 		return failFields[[]ShiftView](CodeValidation, map[string]string{"from": "invalid"})
@@ -103,7 +114,7 @@ func (s *service) ListSchedule(ctx context.Context, branchID uuid.UUID, from, to
 		t := now.AddDate(0, 0, 30)
 		toT = &t
 	}
-	rows, err := s.repo.ListScheduled(ctx, branchID, fromT, toT)
+	rows, err := s.repo.ListScheduled(ctx, businessID, branchID, fromT, toT)
 	if err != nil {
 		return persist[[]ShiftView]("list schedule", err)
 	}

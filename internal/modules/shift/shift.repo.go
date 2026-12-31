@@ -64,8 +64,8 @@ func (r *pgRepo) DeleteScheduled(ctx context.Context, businessID, id uuid.UUID) 
 	return r.q.DeleteScheduledShift(ctx, db.DeleteScheduledShiftParams{ID: id, BusinessID: businessID})
 }
 
-func (r *pgRepo) ListScheduled(ctx context.Context, branchID uuid.UUID, from, to *time.Time) ([]db.Shift, error) {
-	return r.q.ListScheduledShifts(ctx, db.ListScheduledShiftsParams{BranchID: branchID, FromTs: from, ToTs: to})
+func (r *pgRepo) ListScheduled(ctx context.Context, businessID, branchID uuid.UUID, from, to *time.Time) ([]db.Shift, error) {
+	return r.q.ListScheduledShifts(ctx, db.ListScheduledShiftsParams{BusinessID: businessID, BranchID: branchID, FromTs: from, ToTs: to})
 }
 
 func (r *pgRepo) CurrentForUser(ctx context.Context, userID uuid.UUID) (db.Shift, bool, error) {
@@ -128,4 +128,14 @@ func (r *pgRepo) End(ctx context.Context, businessID, id uuid.UUID, handoverUser
 // for the roster/cover/hand-off pickers.
 func (r *pgRepo) ListActiveForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.ListActiveShiftsForBranchRow, error) {
 	return r.q.ListActiveShiftsForBranch(ctx, db.ListActiveShiftsForBranchParams{BusinessID: businessID, BranchID: branchID})
+}
+
+// UserInBusiness reports whether the user belongs to the business (tenant guard, F-010).
+func (r *pgRepo) UserInBusiness(ctx context.Context, businessID, userID uuid.UUID) (bool, error) {
+	return r.q.ShiftUserInBusiness(ctx, db.ShiftUserInBusinessParams{UserID: userID, BusinessID: businessID})
+}
+
+// BranchInBusiness reports whether the branch belongs to the business (tenant guard, F-010).
+func (r *pgRepo) BranchInBusiness(ctx context.Context, businessID, branchID uuid.UUID) (bool, error) {
+	return r.q.ShiftBranchInBusiness(ctx, db.ShiftBranchInBusinessParams{BranchID: branchID, BusinessID: businessID})
 }

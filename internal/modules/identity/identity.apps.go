@@ -51,8 +51,12 @@ func normaliseApps(in []string) (out []string, ok bool) {
 // boards both read orders (take-orders), so a role that can take orders may open either; one that can't
 // (a cashier-style role) gets the waiter app only.
 func defaultAppsForPerms(perms []string) []string {
-	if auth.HasPerm(perms, auth.PermTakeOrders) {
+	k, w := auth.HasPerm(perms, "app.kitchen.open"), auth.HasPerm(perms, "app.waiter.open")
+	switch {
+	case k && w:
 		return []string{AppKitchen, AppWaiter}
+	case k:
+		return []string{AppKitchen}
 	}
 	return []string{AppWaiter}
 }

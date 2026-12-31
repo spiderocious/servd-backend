@@ -5,6 +5,8 @@
 package server
 
 import (
+	"servd/backend/internal/cosmos/catalogue"
+	"servd/backend/internal/cosmos"
 	"context"
 	"fmt"
 	"encoding/json"
@@ -130,8 +132,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	s := &Server{Engine: engine, cfg: cfg, pg: pg, mongo: mc, redis: rc, log: log}
 
 	// --- platform routes ---
-	engine.GET("/healthz", s.healthz)
-	engine.GET("/metrics", metrics.Handler()) // Prometheus scrape (RFC §4c); ledger-imbalance gauge lives here
+	engine.GET("/healthz", cosmos.Public(), s.healthz)
+	engine.GET("/metrics", cosmos.Public(), metrics.Handler()) // Prometheus scrape (RFC §4c); ledger-imbalance gauge lives here
 	engine.NoRoute(func(c *gin.Context) { ru.FailCode(c, codes.NotFound) })
 
 	// --- rate limiter for the public endpoint (per-IP fixed window, fail-open) ---
@@ -242,9 +244,9 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Pool:               pg.Pool(),
 		RU:                 ru,
 		Auth:               identityMod.Authenticator(),
-		RequireManage:      identityMod.RequirePerm(auth.PermManageBranches),
-		RequireOwner:       identityMod.RequireOwner(),
-		RequireViewReports: identityMod.RequirePerm(auth.PermViewReports),
+		RequireManage:      superseded,
+		RequireOwner:       superseded,
+		RequireViewReports: superseded,
 		Audit:              auditLog,
 		Export:             exportEngine, // business is the "audit" producer
 		Principal: func(c *gin.Context) (string, string, bool) {
@@ -293,7 +295,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Principal:    cfgPrincipal,
 		Auth:         identityMod.Authenticator(),
 		OptionalAuth: identityMod.OptionalAuthenticator(),
-		RequireOwner: identityMod.RequireOwner(),
+		RequireOwner: superseded,
 	})
 	if err := configMod.Init(ctx); err != nil {
 		return nil, err
@@ -307,7 +309,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Currency:     cfg.Currency,
 		Principal:    taxPrincipal,
 		Auth:         identityMod.Authenticator(),
-		RequireOwner: identityMod.RequireOwner(),
+		RequireOwner: superseded,
 	})
 	if err := taxMod.Init(ctx); err != nil {
 		return nil, err
@@ -332,8 +334,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Business:       businessInfo{svc: businessMod.Service},
 		Principal:      menuPrincipal,
 		Auth:           identityMod.Authenticator(),
-		RequireEdit:    identityMod.RequirePerm(auth.PermEditMenus),
-		RequireSoldOut: identityMod.RequirePerm(auth.PermSoldOut),
+		RequireEdit:    superseded,
+		RequireSoldOut: superseded,
 		GuestLimiter:   menuGuestLimiter.Middleware(),
 		PreviewSecret:  cfg.JWTSecret,
 	})
@@ -362,11 +364,11 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Tokens:              orderTokens{svc: guestIdentity},
 		Principal:           menuPrincipal,
 		Auth:                identityMod.Authenticator(),
-		RequireTakeOrders:   identityMod.RequirePerm(auth.PermTakeOrders),
-		RequireMarkServed:   identityMod.RequirePerm(auth.PermMarkServed),
-		RequireCancel:       identityMod.RequirePerm(auth.PermCancelOrders),
-		RequireManageTables: identityMod.RequirePerm(auth.PermManageTables),
-		RequireViewReports:  identityMod.RequirePerm(auth.PermViewReports),
+		RequireTakeOrders:   superseded,
+		RequireMarkServed:   superseded,
+		RequireCancel:       superseded,
+		RequireManageTables: superseded,
+		RequireViewReports:  superseded,
 		GuestLimiter:        orderGuestLimiter.Middleware(),
 	})
 	if err := orderMod.Init(ctx); err != nil {
@@ -398,7 +400,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Tokens:            callTokens{svc: guestIdentity, pool: pg.Pool()},
 		Principal:         menuPrincipal,
 		Auth:              identityMod.Authenticator(),
-		RequireTableCalls: identityMod.RequirePerm(auth.PermTableCalls),
+		RequireTableCalls: superseded,
 		GuestLimiter:      callGuestLimiter.Middleware(),
 	})
 	if err := callMod.Init(ctx); err != nil {
@@ -413,7 +415,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Log:                log,
 		Principal:          menuPrincipal,
 		Auth:               identityMod.Authenticator(),
-		RequireManageStaff: identityMod.RequirePerm(auth.PermManageStaff),
+		RequireManageStaff: superseded,
 	})
 	if err := shiftMod.Init(ctx); err != nil {
 		return nil, err
@@ -445,8 +447,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Scheduler:      payment.NewRedisPollScheduler(rc.Raw()), // poll-first backoff for on-demand verify
 		Principal:      menuPrincipal,
 		Auth:           identityMod.Authenticator(),
-		RequireCollect: identityMod.RequirePerm(auth.PermCollectPayments),
-		RequireRefund:  identityMod.RequirePerm(auth.PermIssueRefunds),
+		RequireCollect: superseded,
+		RequireRefund:  superseded,
 		GuestLimiter:   orderGuestLimiter.Middleware(),
 		RequireActive:  requireActiveBusiness,
 	})
@@ -465,7 +467,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Provider:     registry,
 		Principal:    menuPrincipal,
 		Auth:         identityMod.Authenticator(),
-		RequireOwner: identityMod.RequireOwner(),
+		RequireOwner: superseded,
 		Storage:      registry, // invoice-PDF download: render→store→presign via the active object store
 	})
 	if err := subscriptionMod.Init(ctx); err != nil {
@@ -473,6 +475,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	}
 	subscriptionMod.Register(v1)
 	s.subSvc = subscriptionMod.Service
+	installCosmos(pg.Pool(), rc.Raw(), ru, subscriptionMod.Service, log)
 	// Start the 14-day trial when a new business signs up (one-way seam; identity holds only a func).
 	identityMod.SetOnboardingHook(subscriptionMod.Service.EnsureTrialing)
 	// Onboarding checkout seam (sprint 021 F7): the wizard's plan step lists plans, starts a hosted
@@ -499,10 +502,10 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Redis:         rc.Raw(),
 		Principal:     menuPrincipal,
 		Auth:          identityMod.Authenticator(),
-		RequireOwner:  identityMod.RequireOwner(),
+		RequireOwner:  superseded,
 		RequireActive: requireActiveBusiness,
 		// T2: managers (permission request-payouts) can ASK for a payout; owners approve.
-		RequireRequestPayouts: identityMod.RequirePerm(auth.PermRequestPayouts),
+		RequireRequestPayouts: superseded,
 		// C-08: a newly added payout account can receive payouts after this cooldown (default 24h; "0" disables).
 		AccountCooldown: payoutAccountCooldown(),
 		// C-08 T0: PIN references (verify route + route guards) — Redis-backed, lockout 5 wrong / 15 min.
@@ -542,8 +545,8 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		GuestBaseURL:        cfg.GuestBaseURL,
 		Principal:           menuPrincipal,
 		Auth:                identityMod.Authenticator(),
-		RequireManageTables: identityMod.RequirePerm(auth.PermManageTables),
-		RequireTakeOrders:   identityMod.RequirePerm(auth.PermTakeOrders),
+		RequireManageTables: superseded,
+		RequireTakeOrders:   superseded,
 		ScanLimiter:         scanLimiter.Middleware(),
 		Occupancy:           tableOccupancy{svc: orderMod.Service},
 		Audit:               auditLog,
@@ -565,7 +568,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Log:                 log,
 		Principal:           menuPrincipal,
 		Auth:                identityMod.Authenticator(),
-		RequireManageTables: identityMod.RequirePerm(auth.PermManageTables),
+		RequireManageTables: superseded,
 	})
 	if err := customerMod.Init(ctx); err != nil {
 		return nil, err
@@ -595,7 +598,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Outbox:      standaloneOutbox{pool: pg.Pool()},
 		Principal:   menuPrincipal,
 		Auth:        identityMod.Authenticator(),
-		RequireEdit: identityMod.RequirePerm(auth.PermEditMenus),
+		RequireEdit: superseded,
 	})
 	if err := aisnapMod.Init(ctx); err != nil {
 		return nil, err
@@ -628,7 +631,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Storage:     registry,
 		Principal:   menuPrincipal,
 		Auth:        identityMod.Authenticator(),
-		RequireEdit: identityMod.RequirePerm(auth.PermEditMenus),
+		RequireEdit: superseded,
 		RateLimit:   uploadRateLimit,
 	})
 	if err := uploadMod.Init(); err != nil {
@@ -641,7 +644,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	snapPhoneMod := snapphone.New(snapphone.Deps{
 		Drafts: aisnapMod.Drafts(),
 		Redis:  rc.Raw(), Presigner: uploadMod, RU: ru, Principal: menuPrincipal,
-		Auth: identityMod.Authenticator(), RequireOwner: identityMod.RequireOwner(),
+		Auth: identityMod.Authenticator(), RequireOwner: superseded,
 		PhoneBaseURL: getenvDefault("OWNER_BASE_URL", "https://owner.getservd.io"),
 	})
 	if err := snapPhoneMod.Init(); err != nil {
@@ -659,7 +662,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Currency:           cfg.Currency,
 		Principal:          menuPrincipal,
 		Auth:               identityMod.Authenticator(),
-		RequireViewReports: identityMod.RequirePerm(auth.PermViewReports),
+		RequireViewReports: superseded,
 		Export:             exportEngine, // report is the "report" producer; the controller drives the engine
 	})
 	// Register report as the "report" producer on the shared engine (api doesn't render, but the engine
@@ -796,6 +799,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		AdminAuth:         adminMod.Authenticator(),
 		RequireAdminMoney: adminMod.RequirePerm(auth.AdminPermMoney),
 		OwnerAuth:         identityMod.Authenticator(),
+		RequireOwner:      superseded,
 		PinGuard:          payoutMod.PinGuard,
 		HasPin:            payoutMod.HasPin,
 		OwnerPrincipal: func(c *gin.Context) (string, bool) {
@@ -820,7 +824,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// StreamAuthenticator (not the plain Authenticator) so a browser's native EventSource — which
 	// can't set an Authorization header — can authenticate via ?token=<access> on the URL (FLAG-07).
 	// A header still wins when present.
-	v1.GET("/stream", identityMod.StreamAuthenticator(), func(c *gin.Context) {
+	v1.GET("/stream", identityMod.StreamAuthenticator(), cosmos.RequireAny(catalogue.PermRealtimeOrders, catalogue.PermRealtimeCalls, catalogue.PermRealtimePayments, catalogue.PermRealtimePayouts, catalogue.PermRealtimeBilling, catalogue.PermRealtimeTeam), func(c *gin.Context) {
 		p, ok := identity.CurrentPrincipal(c)
 		if !ok {
 			ru.FailCode(c, codes.Unauthorized)
@@ -1693,4 +1697,8 @@ func (b onboardingBilling) StartSubscription(ctx context.Context, businessID uui
 	// The onboarding trial: chosen plan, 1-month card-up-front trial, hosted add-card URL returned. The
 	// subscription service sets trial_ends_at = now + 1 month and opens the card session (ChargeNow = 0).
 	return b.sub.StartOnboardingTrial(ctx, businessID, planCode, cycle, email)
+}
+
+func (b onboardingBilling) HasPlatformPlan(ctx context.Context, businessID uuid.UUID) (bool, error) {
+	return b.sub.HasPlatformPlan(ctx, businessID)
 }
