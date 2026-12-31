@@ -18,6 +18,8 @@ import (
 	"servd/backend/internal/platform/outbox"
 	"servd/backend/internal/platform/transactional"
 
+	"github.com/google/uuid"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -340,7 +342,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, e outbox.Event) error {
 }
 
 // owner resolves the active owner's name, email + the restaurant name for a business.
-func (d *Dispatcher) owner(ctx context.Context, businessID [16]byte) (name, email, restaurant string, ok bool) {
+func (d *Dispatcher) owner(ctx context.Context, businessID uuid.UUID) (name, email, restaurant string, ok bool) {
 	row := d.pool.QueryRow(ctx, `
 		SELECT u.name, u.email, b.name
 		FROM users u
@@ -455,7 +457,7 @@ func (d *Dispatcher) guestReceipt(ctx context.Context, orderID, method string, l
 		paidAt                 time.Time
 	)
 	err := d.pool.QueryRow(ctx, `
-		SELECT o.ref, b.name, o.guest_email, t.name,
+		SELECT o.ref, b.name, o.guest_email, t.label,
 		       o.subtotal_minor, o.tax_total_minor, o.total_minor, COALESCE(o.updated_at, o.created_at)
 		FROM orders o
 		JOIN businesses b ON b.id = o.business_id
@@ -518,7 +520,7 @@ func methodLabel(m string) string {
 }
 
 // businessName looks up a restaurant name by id (falls back on miss — the email degrades gracefully).
-func (d *Dispatcher) businessName(ctx context.Context, id [16]byte) string {
+func (d *Dispatcher) businessName(ctx context.Context, id uuid.UUID) string {
 	var name string
 	if err := d.pool.QueryRow(ctx, `SELECT name FROM businesses WHERE id = $1`, id).Scan(&name); err != nil || name == "" {
 		return "your restaurant"

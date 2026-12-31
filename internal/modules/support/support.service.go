@@ -535,7 +535,7 @@ func (s *service) AdminReply(ctx context.Context, who Admin, id uuid.UUID, in Re
 				Reference:       t2.Ref,
 				AgentName:       who.Name,
 				Body:            body,
-				ConversationURL: s.appURL + "/owner/more",
+				ConversationURL: s.appURL + "/more", // appURL is already the owner app root (owner.getservd.io)
 			})
 		}
 	}

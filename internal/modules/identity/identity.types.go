@@ -300,11 +300,14 @@ type (
 	SessionRow    = db.Session
 	SessionListRow = db.ListSessionsRow // sessions + user_name join for the signed-in-devices list
 	TableTokenRow = db.TableToken
+	IdentityRow   = db.Identity                       // sprint 021: the global person
+	MembershipRow = db.ListMembershipsForIdentityRow  // sprint 021: an access row (user + business + role) for the picker
 )
 
 // NewUser is the input for creating a user row (owner or staff). RoleID/HomeBranchID are optional.
 type NewUser struct {
 	BusinessID   uuid.UUID
+	IdentityID   uuid.UUID // sprint 021: the person this membership belongs to (NOT NULL)
 	Name         string
 	Email        *string
 	Phone        *string

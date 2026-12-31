@@ -33,9 +33,78 @@ DELETE FROM roles WHERE id = $1 AND business_id = $2 AND kind = 'custom';
 -- name: CountCustomRoles :one
 SELECT count(*) FROM roles WHERE business_id = $1 AND kind = 'custom';
 
+-- === Identities (sprint 021): the global person — email + credentials — above memberships. ===
+
+-- name: CreateIdentity :one
+INSERT INTO identities (email, name, phone)
+VALUES (lower(sqlc.arg(email)), sqlc.arg(name), sqlc.narg(phone))
+RETURNING *;
+
+-- name: GetIdentity :one
+SELECT * FROM identities WHERE id = $1;
+
+-- name: FindIdentityByEmail :one
+-- The identity-level email lookup that replaces FindUserByEmailAnyBusiness for auth. One row max
+-- (email is globally unique on identities).
+SELECT * FROM identities WHERE lower(email) = lower($1);
+
+-- name: UpdateIdentity :one
+UPDATE identities
+SET name = COALESCE(NULLIF(sqlc.arg(name)::text, ''), name),
+    phone = COALESCE(sqlc.narg(phone), phone),
+    updated_at = now()
+WHERE id = sqlc.arg(id)
+RETURNING *;
+
+-- name: ListMembershipsForIdentity :many
+-- The access-list feed (F3/F8): every membership this identity holds, with its business + role, so the
+-- caller can flatten to accesses (owner-kind → owner app; staff → the role's apps). Ordered by business
+-- then role so the picker groups cleanly. Excludes disabled users and suspended/deleted businesses.
+SELECT
+    u.id            AS user_id,
+    u.business_id   AS business_id,
+    b.name          AS business_name,
+    b.slug          AS business_slug,
+    b.status        AS business_status,
+    u.role_id       AS role_id,
+    r.name          AS role_name,
+    r.kind          AS role_kind,
+    r.apps          AS role_apps,
+    u.home_branch_id AS home_branch_id,
+    u.status        AS user_status
+FROM users u
+JOIN businesses b ON b.id = u.business_id
+LEFT JOIN roles r ON r.id = u.role_id
+WHERE u.identity_id = $1
+  AND u.status = 'active'
+  AND b.status = 'active'
+ORDER BY b.name, r.kind, r.name;
+
+-- name: CountMembershipsForIdentity :one
+-- Fast "does this identity own/belong to anything?" check (F4/F6: zero-access → onboarding).
+SELECT count(*) FROM users u
+JOIN businesses b ON b.id = u.business_id
+WHERE u.identity_id = $1 AND u.status = 'active' AND b.status = 'active';
+
+-- name: FindMembership :one
+-- Resolve a specific (identity, business) membership — the row an authorize/handoff keys on when a
+-- picker chose this access. With D1 (multiple roles per business) a business may have >1 row for an
+-- identity; when a specific role is meant, pass role_id too (see FindMembershipWithRole).
+SELECT u.* FROM users u
+WHERE u.identity_id = sqlc.arg(identity_id) AND u.business_id = sqlc.arg(business_id)
+ORDER BY u.created_at
+LIMIT 1;
+
+-- name: FindMembershipWithRole :one
+-- The precise access row: (identity, business, role). Used when the access picker names a role (D1).
+SELECT u.* FROM users u
+WHERE u.identity_id = sqlc.arg(identity_id)
+  AND u.business_id = sqlc.arg(business_id)
+  AND u.role_id = sqlc.arg(role_id);
+
 -- name: CreateUser :one
-INSERT INTO users (business_id, name, email, phone, role_id, home_branch_id)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO users (business_id, identity_id, name, email, phone, role_id, home_branch_id)
+VALUES ($1, sqlc.arg(identity_id), $2, $3, $4, $5, $6)
 RETURNING *;
 
 -- name: UpdateStaff :one
@@ -127,6 +196,57 @@ RETURNING *;
 
 -- name: GetCredentials :one
 SELECT * FROM credentials WHERE user_id = $1;
+
+-- === Identity-keyed credential access (sprint 021). Credentials belong to the PERSON, not the
+-- membership. These are the readers auth swaps to; the user_id variants above stay until a later
+-- migration drops credentials.user_id. ===
+
+-- name: GetCredentialsByIdentity :one
+SELECT * FROM credentials WHERE identity_id = sqlc.arg(identity_id)::uuid;
+
+-- name: UpsertCredentialsByIdentity :one
+INSERT INTO credentials (identity_id, password_hash, totp_secret, backup_codes, pin_hash)
+VALUES (sqlc.arg(identity_id)::uuid, sqlc.narg(password_hash), sqlc.narg(totp_secret), sqlc.arg(backup_codes), sqlc.narg(pin_hash))
+ON CONFLICT (identity_id) DO UPDATE SET
+    password_hash = COALESCE(EXCLUDED.password_hash, credentials.password_hash),
+    totp_secret   = COALESCE(EXCLUDED.totp_secret,   credentials.totp_secret),
+    backup_codes  = EXCLUDED.backup_codes,
+    pin_hash      = COALESCE(EXCLUDED.pin_hash,       credentials.pin_hash),
+    updated_at    = now()
+RETURNING *;
+
+-- name: SetPasswordByIdentity :exec
+INSERT INTO credentials (identity_id, password_hash)
+VALUES (sqlc.arg(identity_id)::uuid, sqlc.arg(password_hash))
+ON CONFLICT (identity_id) DO UPDATE SET password_hash = EXCLUDED.password_hash, updated_at = now();
+
+-- name: StageTotpSecretByIdentity :exec
+INSERT INTO credentials (identity_id, totp_secret, backup_codes)
+VALUES (sqlc.arg(identity_id)::uuid, sqlc.arg(totp_secret), '{}')
+ON CONFLICT (identity_id) DO UPDATE SET totp_secret = EXCLUDED.totp_secret, backup_codes = '{}', updated_at = now();
+
+-- name: EnableTotpByIdentity :exec
+UPDATE credentials SET backup_codes = sqlc.arg(backup_codes), updated_at = now() WHERE identity_id = sqlc.arg(identity_id)::uuid;
+
+-- name: SetBackupCodesByIdentity :exec
+UPDATE credentials SET backup_codes = sqlc.arg(backup_codes), updated_at = now() WHERE identity_id = sqlc.arg(identity_id)::uuid;
+
+-- name: DisableTotpByIdentity :exec
+UPDATE credentials SET totp_secret = NULL, backup_codes = '{}', updated_at = now() WHERE identity_id = sqlc.arg(identity_id)::uuid;
+
+-- name: SetPinHashByIdentity :exec
+UPDATE credentials SET pin_hash = sqlc.arg(pin_hash), pin_fails = 0, pin_locked = false, updated_at = now() WHERE identity_id = sqlc.arg(identity_id)::uuid;
+
+-- name: BumpPinFailByIdentity :one
+UPDATE credentials
+SET pin_fails = pin_fails + 1,
+    pin_locked = (pin_fails + 1 >= 3),
+    updated_at = now()
+WHERE identity_id = sqlc.arg(identity_id)::uuid
+RETURNING pin_fails, pin_locked;
+
+-- name: UnlockPinByIdentity :exec
+UPDATE credentials SET pin_fails = 0, pin_locked = false, updated_at = now() WHERE identity_id = sqlc.arg(identity_id)::uuid;
 
 -- name: SetPinHash :exec
 UPDATE credentials SET pin_hash = $2, pin_fails = 0, pin_locked = false, updated_at = now() WHERE user_id = $1;

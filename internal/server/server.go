@@ -1030,6 +1030,14 @@ func buildProviders(cfgStore *configstore.Store, cfg config.Config, log *slog.Lo
 		reg.RegisterEmail("resend", resend)
 		otpEmailer = resend
 	}
+	// Dev/test capture provider: writes every rendered email to MAIL_CAPTURE_DIR instead of sending.
+	// Selected only when the dir is set (never in prod). When active it also backs OTP email so the
+	// whole designed set — including 01/19 — is captured for local link QA.
+	if cap, ok := providers.NewCaptureEmailer(cfg.Mail.CaptureDir, log); ok {
+		reg.RegisterEmail("capture", cap)
+		otpEmailer = cap
+		log.Info("mail provider: capture (writing emails to disk)", "dir", cfg.Mail.CaptureDir)
+	}
 	reg.RegisterOtp("email", providers.NewEmailOtpSender(otpEmailer, cfg.Mail.AssetBase, cfg.Mail.SiteURL, cfg.Mail.AccountsURL, log))
 	return reg
 }

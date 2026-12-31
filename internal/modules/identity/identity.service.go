@@ -80,6 +80,10 @@ type ServiceOption func(*service)
 
 // WithOTPQueue makes OTP delivery asynchronous: RequestOTP/login/signup enqueue an outbox event the
 // worker delivers (with retry) instead of calling the email provider inside the request.
+// errDuplicateMembership is a tx-internal sentinel: the invited identity already holds this exact role
+// in this business (sprint 021 D13). Mapped to CodeStaffAlreadyInRole after the tx rolls back.
+var errDuplicateMembership = errors.New("identity: duplicate membership")
+
 func WithOTPQueue(q otpQueue) ServiceOption { return func(s *service) { s.otpQueue = q } }
 
 func WithMaxCustomRoles(n int) ServiceOption { return func(s *service) { s.maxRoles = n } }
@@ -435,19 +439,21 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 		return httpx.Err[TokenView](*f)
 	}
 
-	// Global email uniqueness: an email already owning/working an account can't start a new one.
-	if _, exists, err := s.repo.FindUserByEmailAnyBusiness(ctx, email); err != nil {
-		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("find user: " + err.Error()))
-	} else if exists {
-		return fail[TokenView](CodeEmailTaken)
-	}
-
+	// Sprint 021: one IDENTITY per email (global-unique on the identities table), many businesses under
+	// it (D1/D4 — an owner may run several restaurants). So signup no longer rejects a known email; it
+	// finds-or-creates the identity and provisions a NEW business + Owner membership under it. (The old
+	// FindUserByEmailAnyBusiness/CodeEmailTaken one-account rule is retired here.)
 	var (
 		biz   BusinessRow
 		user  UserRow
 		perms = auth.OwnerPerms()
 	)
+	ownerName := strings.TrimSpace(in.OwnerName)
 	err := s.repo.Tx(ctx, func(r Repository) error {
+		ident, _, ierr := r.FindOrCreateIdentity(ctx, email, ownerName, nil)
+		if ierr != nil {
+			return fmt.Errorf("find-or-create identity: %w", ierr)
+		}
 		var typ *string
 		if t := strings.TrimSpace(in.Type); t != "" {
 			typ = &t
@@ -486,7 +492,8 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 		bid := branch.ID
 		u, err := r.CreateUser(ctx, NewUser{
 			BusinessID:   b.ID,
-			Name:         strings.TrimSpace(in.OwnerName),
+			IdentityID:   ident.ID,
+			Name:         ownerName,
 			Email:        &email,
 			RoleID:       &rid,
 			HomeBranchID: &bid,
@@ -495,7 +502,8 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 			return fmt.Errorf("create user: %w", err)
 		}
 		user = u
-		if err := r.UpsertCredentials(ctx, u.ID, nil, nil); err != nil {
+		// Credentials belong to the identity (sprint 021), shared across all this person's memberships.
+		if err := r.UpsertCredentialsByIdentity(ctx, ident.ID, nil, nil); err != nil {
 			return fmt.Errorf("create credentials: %w", err)
 		}
 		// Emit the signup event in the SAME tx (transactional outbox): it is durable only if the
@@ -1168,32 +1176,45 @@ func (s *service) CreateStaff(ctx context.Context, businessID uuid.UUID, in Staf
 		return httpx.Err[UserView](*bf)
 	}
 
-	// Global email uniqueness — same rule as signup: one person, one account.
-	if _, exists, err := s.repo.FindUserByEmailAnyBusiness(ctx, email); err != nil {
-		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("find user: " + err.Error()))
-	} else if exists {
-		return fail[UserView](CodeEmailTaken)
-	}
-
+	// Sprint 021 (D13): inviting a known email LINKS the existing identity + adds a membership — it does
+	// not reject. The only thing we must prevent is adding the SAME person to the SAME role in the SAME
+	// business twice (a duplicate membership). An identity may legitimately be staff in many businesses,
+	// and (D1) hold several distinct roles in one business.
 	var phone *string
 	if p := strings.TrimSpace(in.Phone); p != "" {
 		phone = &p
 	}
 
-	var created UserRow
+	var (
+		created        UserRow
+		identityLinked bool // true ⇒ the email already had an identity (send a "you were added" notice, D13)
+	)
 	err = s.repo.Tx(ctx, func(r Repository) error {
+		// Find-or-link the person. created=false means an existing identity was linked.
+		ident, createdIdentity, ierr := r.FindOrCreateIdentity(ctx, email, name, phone)
+		if ierr != nil {
+			return fmt.Errorf("find-or-create identity: %w", ierr)
+		}
+		identityLinked = !createdIdentity
+		// Reject only a true duplicate: this identity already holds THIS role in THIS business.
+		if dup, found, derr := r.FindMembershipWithRole(ctx, ident.ID, businessID, roleID); derr != nil {
+			return fmt.Errorf("check duplicate membership: %w", derr)
+		} else if found {
+			_ = dup
+			return errDuplicateMembership
+		}
 		rid := roleID
 		u, cerr := r.CreateUser(ctx, NewUser{
-			BusinessID: businessID, Name: name, Email: &email, Phone: phone,
+			BusinessID: businessID, IdentityID: ident.ID, Name: name, Email: &email, Phone: phone,
 			RoleID: &rid, HomeBranchID: homeBranch,
 		})
 		if cerr != nil {
 			return fmt.Errorf("create staff user: %w", cerr)
 		}
 		created = u
-		// No credential row with a PIN unless one was supplied — staff log in by OTP. A supplied PIN
-		// is a passcode for shared-device unlock, not a login secret.
-		if cerr := r.UpsertCredentials(ctx, u.ID, nil, nil); cerr != nil {
+		// Credentials are the identity's (sprint 021). For a brand-new invited identity this seeds the row;
+		// a linked existing identity keeps its credentials untouched (COALESCE upsert, no PIN passed).
+		if cerr := r.UpsertCredentialsByIdentity(ctx, ident.ID, nil, nil); cerr != nil {
 			return fmt.Errorf("create staff credentials: %w", cerr)
 		}
 		// #11: persist the branch visibility set (empty set left unwritten ⇒ all branches).
@@ -1204,19 +1225,26 @@ func (s *service) CreateStaff(ctx context.Context, businessID uuid.UUID, in Staf
 		}
 		bid := businessID
 		var brID *uuid.UUID = homeBranch
+		// `linked` tells the worker which email to send: a linked existing identity gets a "you were added
+		// to <business>" notice (D13 — no acceptance flow), a brand-new one the normal invite.
 		if eerr := r.Enqueue(ctx, EventStaffCreated, &bid, brID, map[string]any{
 			"businessId": businessID.String(),
 			"userId":     u.ID.String(),
+			"identityId": ident.ID.String(),
 			"name":       u.Name,
 			"email":      email,
 			"roleId":     roleID.String(),
 			"roleName":   role.Name,
+			"linked":     identityLinked,
 		}); eerr != nil {
 			return fmt.Errorf("enqueue staff.created: %w", eerr)
 		}
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, errDuplicateMembership) {
+			return fail[UserView](CodeStaffAlreadyInRole)
+		}
 		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic(err.Error()))
 	}
 

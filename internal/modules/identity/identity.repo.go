@@ -141,6 +141,7 @@ func (r *pgRepo) GetRolePerms(ctx context.Context, businessID, roleID uuid.UUID)
 func (r *pgRepo) CreateUser(ctx context.Context, p NewUser) (UserRow, error) {
 	return r.q.CreateUser(ctx, db.CreateUserParams{
 		BusinessID:   p.BusinessID,
+		IdentityID:   p.IdentityID,
 		Name:         p.Name,
 		Email:        p.Email,
 		Phone:        p.Phone,
@@ -200,6 +201,82 @@ func (r *pgRepo) FindUserByEmailAnyBusiness(ctx context.Context, email string) (
 	row, err := r.q.FindUserByEmailAnyBusiness(ctx, email)
 	if isNoRows(err) {
 		return UserRow{}, false, nil
+	}
+	return row, err == nil, err
+}
+
+// --- identities (sprint 021) ---
+
+func (r *pgRepo) CreateIdentity(ctx context.Context, email, name string, phone *string) (IdentityRow, error) {
+	return r.q.CreateIdentity(ctx, db.CreateIdentityParams{Email: email, Name: name, Phone: phone})
+}
+
+func (r *pgRepo) GetIdentity(ctx context.Context, id uuid.UUID) (IdentityRow, bool, error) {
+	row, err := r.q.GetIdentity(ctx, id)
+	if isNoRows(err) {
+		return IdentityRow{}, false, nil
+	}
+	return row, err == nil, err
+}
+
+func (r *pgRepo) FindIdentityByEmail(ctx context.Context, email string) (IdentityRow, bool, error) {
+	row, err := r.q.FindIdentityByEmail(ctx, email)
+	if isNoRows(err) {
+		return IdentityRow{}, false, nil
+	}
+	return row, err == nil, err
+}
+
+func (r *pgRepo) UpdateIdentity(ctx context.Context, id uuid.UUID, name string, phone *string) (IdentityRow, error) {
+	return r.q.UpdateIdentity(ctx, db.UpdateIdentityParams{ID: id, Name: name, Phone: phone})
+}
+
+// FindOrCreateIdentity: the D13 "invite links an existing identity" primitive. Looks the email up first;
+// creates it only if absent. created=true marks a brand-new identity.
+func (r *pgRepo) FindOrCreateIdentity(ctx context.Context, email, name string, phone *string) (IdentityRow, bool, error) {
+	if row, found, err := r.FindIdentityByEmail(ctx, email); err != nil {
+		return IdentityRow{}, false, err
+	} else if found {
+		return row, false, nil
+	}
+	row, err := r.CreateIdentity(ctx, email, name, phone)
+	return row, err == nil, err
+}
+
+func (r *pgRepo) ListMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) ([]MembershipRow, error) {
+	return r.q.ListMembershipsForIdentity(ctx, identityID)
+}
+
+func (r *pgRepo) FindMembershipWithRole(ctx context.Context, identityID, businessID, roleID uuid.UUID) (UserRow, bool, error) {
+	row, err := r.q.FindMembershipWithRole(ctx, db.FindMembershipWithRoleParams{
+		IdentityID: identityID,
+		BusinessID: businessID,
+		RoleID:     optUUID(&roleID),
+	})
+	if isNoRows(err) {
+		return UserRow{}, false, nil
+	}
+	return row, err == nil, err
+}
+
+func (r *pgRepo) CountMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) (int64, error) {
+	return r.q.CountMembershipsForIdentity(ctx, identityID)
+}
+
+func (r *pgRepo) UpsertCredentialsByIdentity(ctx context.Context, identityID uuid.UUID, passwordHash, pinHash *string) error {
+	_, err := r.q.UpsertCredentialsByIdentity(ctx, db.UpsertCredentialsByIdentityParams{
+		IdentityID:   identityID,
+		PasswordHash: passwordHash,
+		BackupCodes:  []string{},
+		PinHash:      pinHash,
+	})
+	return err
+}
+
+func (r *pgRepo) GetCredentialsByIdentity(ctx context.Context, identityID uuid.UUID) (CredentialRow, bool, error) {
+	row, err := r.q.GetCredentialsByIdentity(ctx, identityID)
+	if isNoRows(err) {
+		return CredentialRow{}, false, nil
 	}
 	return row, err == nil, err
 }

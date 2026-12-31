@@ -181,6 +181,10 @@ type MailConfig struct {
 	ReplyTo        string   // optional override for the customer email's Reply-To
 	AssetBase      string   // public https host for email PNGs (…/email)
 	SiteURL        string   // https://getservd.io — the marketing site (help, privacy, pricing)
+	// CaptureDir, when set (MAIL_CAPTURE_DIR), selects a dev/test "capture" email provider that writes
+	// every rendered email to this directory instead of sending it — for local email QA. Never set in
+	// production; empty keeps the normal resend/noop path.
+	CaptureDir string
 	// Per-app base URLs (hosting/domains.md). Email links MUST target the app they belong to, not the
 	// marketing site: an owner "Go to dashboard" is owner.getservd.io, not getservd.io/owner. Auth /
 	// invite links go through AccountsURL (the login front door + cross-app handoff). Defaults are the
@@ -274,8 +278,9 @@ func Load() (Config, error) {
 			ReplyTo:        strings.TrimSpace(os.Getenv("MAIL_REPLY_TO")),
 			// Email images are hosted on the frontend (landing-page public/email), served at
 			// https://getservd.io/email. Override per environment if the host changes.
-			AssetBase: getenv("MAIL_ASSET_BASE", "https://getservd.io/email"),
-			SiteURL:   getenv("MAIL_SITE_URL", "https://getservd.io"),
+			AssetBase:  getenv("MAIL_ASSET_BASE", "https://getservd.io/email"),
+			SiteURL:    getenv("MAIL_SITE_URL", "https://getservd.io"),
+			CaptureDir: strings.TrimSpace(os.Getenv("MAIL_CAPTURE_DIR")),
 			// Per-app link targets (hosting/domains.md). Defaults are the live production subdomains.
 			OwnerURL:    strings.TrimRight(getenv("OWNER_BASE_URL", "https://owner.getservd.io"), "/"),
 			AccountsURL: strings.TrimRight(getenv("ACCOUNTS_BASE_URL", "https://accounts.getservd.io"), "/"),

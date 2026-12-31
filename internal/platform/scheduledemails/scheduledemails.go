@@ -111,7 +111,7 @@ func (r *Runner) aiSnapUpsell(ctx context.Context, log *slog.Logger) int {
 		JOIN roles rr ON rr.id = u.role_id AND rr.kind = 'owner'
 		LEFT JOIN business_settings st ON st.business_id = b.id
 		WHERE u.status = 'active' AND u.email IS NOT NULL
-		  AND s.status NOT IN ('active','trialing')
+		  AND s.status NOT IN ('active','pending_setup')
 		  AND COALESCE((st.settings -> 'emails' ->> 'news')::boolean, false)
 		  AND NOT EXISTS (SELECT 1 FROM items i WHERE i.business_id = b.id)`)
 	if err != nil {
@@ -152,7 +152,7 @@ func (r *Runner) trialEnding(ctx context.Context, log *slog.Logger) int {
 		JOIN businesses b ON b.id = s.business_id
 		JOIN users u ON u.business_id = s.business_id
 		JOIN roles rr ON rr.id = u.role_id AND rr.kind = 'owner'
-		WHERE s.status = 'trialing' AND u.status = 'active' AND u.email IS NOT NULL
+		WHERE s.status = 'pending_setup' AND u.status = 'active' AND u.email IS NOT NULL
 		  AND s.trial_ends_at::date = (now() + interval '3 days')::date`)
 	if err != nil {
 		log.Warn("scheduled: trial-ending query failed", "err", err.Error())
@@ -188,7 +188,7 @@ func (r *Runner) trialLastDay(ctx context.Context, log *slog.Logger) int {
 		JOIN businesses b ON b.id = s.business_id
 		JOIN users u ON u.business_id = s.business_id
 		JOIN roles rr ON rr.id = u.role_id AND rr.kind = 'owner'
-		WHERE s.status = 'trialing' AND u.status = 'active' AND u.email IS NOT NULL
+		WHERE s.status = 'pending_setup' AND u.status = 'active' AND u.email IS NOT NULL
 		  AND s.trial_ends_at::date = now()::date`)
 	if err != nil {
 		log.Warn("scheduled: trial-last-day query failed", "err", err.Error())
@@ -223,7 +223,7 @@ func (r *Runner) setupNudge(ctx context.Context, log *slog.Logger) int {
 		JOIN businesses b ON b.id = s.business_id
 		JOIN users u ON u.business_id = s.business_id
 		JOIN roles rr ON rr.id = u.role_id AND rr.kind = 'owner'
-		WHERE s.status = 'trialing' AND u.status = 'active' AND u.email IS NOT NULL
+		WHERE s.status = 'pending_setup' AND u.status = 'active' AND u.email IS NOT NULL
 		  AND b.created_at::date = (now() - interval '3 days')::date
 		  AND NOT EXISTS (SELECT 1 FROM items i WHERE i.business_id = s.business_id)`)
 	if err != nil {

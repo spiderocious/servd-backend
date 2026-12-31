@@ -43,6 +43,25 @@ type Repository interface {
 	CreateUser(ctx context.Context, p NewUser) (UserRow, error)
 	UpsertCredentials(ctx context.Context, userID uuid.UUID, passwordHash, pinHash *string) error
 
+	// Identities (sprint 021): the global person above memberships.
+	CreateIdentity(ctx context.Context, email, name string, phone *string) (IdentityRow, error)
+	GetIdentity(ctx context.Context, id uuid.UUID) (IdentityRow, bool, error)
+	FindIdentityByEmail(ctx context.Context, email string) (IdentityRow, bool, error)
+	UpdateIdentity(ctx context.Context, id uuid.UUID, name string, phone *string) (IdentityRow, error)
+	// FindOrCreateIdentity returns the identity for an email, creating it if absent. created=true when
+	// a new row was inserted (so the caller can decide "new signup" vs "link to existing", D13).
+	FindOrCreateIdentity(ctx context.Context, email, name string, phone *string) (row IdentityRow, created bool, err error)
+	ListMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) ([]MembershipRow, error)
+	CountMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) (int64, error)
+	// FindMembershipWithRole resolves the exact (identity, business, role) access row; found=false when
+	// this identity has no such membership (used to reject only a true duplicate on invite, D13).
+	FindMembershipWithRole(ctx context.Context, identityID, businessID, roleID uuid.UUID) (UserRow, bool, error)
+	// UpsertCredentialsByIdentity creates/updates the person's credential row (sprint 021 — creds move
+	// off the per-business user row onto the identity). Used alongside the user_id variant while readers
+	// are swapped.
+	UpsertCredentialsByIdentity(ctx context.Context, identityID uuid.UUID, passwordHash, pinHash *string) error
+	GetCredentialsByIdentity(ctx context.Context, identityID uuid.UUID) (CredentialRow, bool, error)
+
 	GetUser(ctx context.Context, businessID, userID uuid.UUID) (UserRow, bool, error)
 	GetUserByEmail(ctx context.Context, businessID uuid.UUID, email string) (UserRow, bool, error)
 	FindUserByEmailAnyBusiness(ctx context.Context, email string) (UserRow, bool, error)

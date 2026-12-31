@@ -67,6 +67,10 @@ var (
 	// staff-create (FLAG-01) branches.
 	CodeRoleNotFound     = codes.New("SV-AUTH-ERR-0113", "auth.role_not_found", codes.SevNotFound, http.StatusNotFound)
 	CodeCannotAssignOwner = codes.New("SV-AUTH-ERR-0114", "auth.cannot_assign_owner_role", codes.SevBusinessRule, http.StatusConflict)
+	// CodeStaffAlreadyInRole — sprint 021 (D13): the invited identity already holds this exact role in
+	// this business (a duplicate membership). An identity may hold OTHER roles here or be staff elsewhere;
+	// only the exact (identity, business, role) triple is rejected. 409.
+	CodeStaffAlreadyInRole = codes.New("SV-AUTH-ERR-0126", "auth.staff_already_in_role", codes.SevBusinessRule, http.StatusConflict)
 	// account-security failures (#1/#2/#4).
 	CodeWrongPassword    = codes.New("SV-AUTH-ERR-0115", "auth.wrong_password", codes.SevAuth, http.StatusUnauthorized)      // current password incorrect
 	CodeWeakPassword     = codes.New("SV-AUTH-ERR-0116", "auth.weak_password", codes.SevBodyValidation, http.StatusUnprocessableEntity)

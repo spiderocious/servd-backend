@@ -27,6 +27,9 @@ type fakeRepo struct {
 	byRefresh map[string]uuid.UUID
 	tokens    map[string]TableTokenRow
 	userBranches map[uuid.UUID][]uuid.UUID // #11 staff branch sets
+	identities map[uuid.UUID]IdentityRow        // sprint 021: the person
+	identEmail map[string]uuid.UUID             // lower(email) -> identity id
+	identCreds map[uuid.UUID]CredentialRow      // identity-keyed credentials
 	customN   int64
 	failPersist bool
 	events    []string // outbox event kinds enqueued (for assertions)
@@ -40,7 +43,98 @@ func newFakeRepo() *fakeRepo {
 		sessions: map[uuid.UUID]SessionRow{}, byRefresh: map[string]uuid.UUID{},
 		tokens: map[string]TableTokenRow{},
 		userBranches: map[uuid.UUID][]uuid.UUID{},
+		identities: map[uuid.UUID]IdentityRow{}, identEmail: map[string]uuid.UUID{},
+		identCreds: map[uuid.UUID]CredentialRow{},
 	}
+}
+
+// --- sprint 021 identity/membership fakes ---
+
+func (f *fakeRepo) CreateIdentity(ctx context.Context, email, name string, phone *string) (IdentityRow, error) {
+	if f.failPersist {
+		return IdentityRow{}, errBoom
+	}
+	id := IdentityRow{ID: uuid.New(), Email: strings.ToLower(email), Name: name, Phone: phone, Status: "active"}
+	f.identities[id.ID] = id
+	f.identEmail[id.Email] = id.ID
+	return id, nil
+}
+func (f *fakeRepo) GetIdentity(ctx context.Context, id uuid.UUID) (IdentityRow, bool, error) {
+	r, ok := f.identities[id]
+	return r, ok, nil
+}
+func (f *fakeRepo) FindIdentityByEmail(ctx context.Context, email string) (IdentityRow, bool, error) {
+	id, ok := f.identEmail[strings.ToLower(email)]
+	if !ok {
+		return IdentityRow{}, false, nil
+	}
+	return f.identities[id], true, nil
+}
+func (f *fakeRepo) UpdateIdentity(ctx context.Context, id uuid.UUID, name string, phone *string) (IdentityRow, error) {
+	r := f.identities[id]
+	if name != "" {
+		r.Name = name
+	}
+	if phone != nil {
+		r.Phone = phone
+	}
+	f.identities[id] = r
+	return r, nil
+}
+func (f *fakeRepo) FindOrCreateIdentity(ctx context.Context, email, name string, phone *string) (IdentityRow, bool, error) {
+	if r, ok, _ := f.FindIdentityByEmail(ctx, email); ok {
+		return r, false, nil
+	}
+	r, err := f.CreateIdentity(ctx, email, name, phone)
+	return r, err == nil, err
+}
+func (f *fakeRepo) ListMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) ([]MembershipRow, error) {
+	out := []MembershipRow{}
+	for _, u := range f.users {
+		if u.IdentityID != identityID || u.Status != "active" {
+			continue
+		}
+		m := MembershipRow{UserID: u.ID, BusinessID: u.BusinessID, RoleID: u.RoleID, HomeBranchID: u.HomeBranchID, UserStatus: u.Status}
+		if r, ok := f.roles[uuidFromPg(u.RoleID)]; ok {
+			m.RoleName = &r.Name
+			m.RoleKind = &r.Kind
+			m.RoleApps = r.Apps
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+func (f *fakeRepo) CountMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) (int64, error) {
+	var n int64
+	for _, u := range f.users {
+		if u.IdentityID == identityID && u.Status == "active" {
+			n++
+		}
+	}
+	return n, nil
+}
+func (f *fakeRepo) FindMembershipWithRole(ctx context.Context, identityID, businessID, roleID uuid.UUID) (UserRow, bool, error) {
+	for _, u := range f.users {
+		if u.IdentityID == identityID && u.BusinessID == businessID && uuidFromPg(u.RoleID) == roleID {
+			return u, true, nil
+		}
+	}
+	return UserRow{}, false, nil
+}
+func (f *fakeRepo) UpsertCredentialsByIdentity(ctx context.Context, identityID uuid.UUID, passwordHash, pinHash *string) error {
+	f.identCreds[identityID] = CredentialRow{IdentityID: pgtype.UUID{Bytes: identityID, Valid: true}, PasswordHash: passwordHash, PinHash: pinHash}
+	return nil
+}
+func (f *fakeRepo) GetCredentialsByIdentity(ctx context.Context, identityID uuid.UUID) (CredentialRow, bool, error) {
+	c, ok := f.identCreds[identityID]
+	return c, ok, nil
+}
+
+func uuidFromPg(p pgtype.UUID) uuid.UUID {
+	if !p.Valid {
+		return uuid.Nil
+	}
+	return p.Bytes
 }
 
 var errBoom = errors.New("boom")
@@ -117,7 +211,7 @@ func (f *fakeRepo) CreateRole(ctx context.Context, businessID uuid.UUID, name, k
 	return r, nil
 }
 func (f *fakeRepo) CreateUser(ctx context.Context, p NewUser) (UserRow, error) {
-	u := UserRow{ID: uuid.New(), BusinessID: p.BusinessID, Name: p.Name, Email: p.Email, Phone: p.Phone, Status: "active"}
+	u := UserRow{ID: uuid.New(), BusinessID: p.BusinessID, IdentityID: p.IdentityID, Name: p.Name, Email: p.Email, Phone: p.Phone, Status: "active"}
 	if p.RoleID != nil {
 		u.RoleID = pgtype.UUID{Bytes: *p.RoleID, Valid: true}
 	}
@@ -564,16 +658,26 @@ func TestSignup_SeedsBuiltinRoles(t *testing.T) {
 	}
 }
 
-func TestSignup_EmailTaken(t *testing.T) {
+// Sprint 021 (D1/D4): one email = one IDENTITY, many businesses. Signing up again with the same email
+// no longer errors — it creates a SECOND business under the same identity (one person, two restaurants).
+func TestSignup_SameEmailCreatesSecondBusiness(t *testing.T) {
 	repo := newFakeRepo()
 	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
 	in := SignupInputWithCode{SignupInput: SignupInput{BusinessName: "A", OwnerName: "B", Email: "dup@shop.com"}, Code: "111111"}
 	if r := svc.Signup(context.Background(), in); !r.IsOk() {
 		t.Fatalf("first signup should succeed: %s", r.Failure().Code.Identity)
 	}
-	r := svc.Signup(context.Background(), in)
-	if r.IsOk() || r.Failure().Code.Identity != CodeEmailTaken.Identity {
-		t.Fatalf("want email-taken, got %+v", r.Failure())
+	in2 := SignupInputWithCode{SignupInput: SignupInput{BusinessName: "A2", OwnerName: "B", Email: "dup@shop.com"}, Code: "111111"}
+	if r := svc.Signup(context.Background(), in2); !r.IsOk() {
+		t.Fatalf("second signup with same email should succeed (multi-business): %+v", r.Failure())
+	}
+	// Exactly ONE identity for the email, TWO user (membership) rows under it.
+	ident, ok, _ := repo.FindIdentityByEmail(context.Background(), "dup@shop.com")
+	if !ok {
+		t.Fatal("identity should exist")
+	}
+	if n, _ := repo.CountMembershipsForIdentity(context.Background(), ident.ID); n != 2 {
+		t.Fatalf("want 2 memberships under one identity, got %d", n)
 	}
 }
 
@@ -1089,14 +1193,20 @@ func TestRemoveStaff(t *testing.T) {
 	}
 }
 
-func TestCreateStaff_RejectsDuplicateEmail(t *testing.T) {
+// Sprint 021 (D13): inviting a KNOWN email LINKS the existing identity + adds a membership — it does
+// NOT reject. Only a true duplicate (same identity, same role, same business) is rejected.
+func TestCreateStaff_LinksExistingIdentity(t *testing.T) {
 	repo := newFakeRepo()
 	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
 	biz, roleID := seedBizWithRole(t, svc, repo)
-	// owner@shop.com already exists from the seed signup
-	res := svc.CreateStaff(context.Background(), biz, StaffInput{Name: "Dupe", Email: "owner@shop.com", RoleID: roleID.String()})
-	if res.IsOk() || res.Failure().Code.Identity != CodeEmailTaken.Identity {
-		t.Fatalf("want email-taken, got %+v", res.Failure())
+	// A person who already has an identity elsewhere is invited here: should succeed (link).
+	if r := svc.CreateStaff(context.Background(), biz, StaffInput{Name: "Linked", Email: "someone@else.com", RoleID: roleID.String()}); !r.IsOk() {
+		t.Fatalf("inviting a new email should succeed: %+v", r.Failure())
+	}
+	// Inviting the SAME email to the SAME role in the SAME business again = duplicate membership.
+	r := svc.CreateStaff(context.Background(), biz, StaffInput{Name: "Linked", Email: "someone@else.com", RoleID: roleID.String()})
+	if r.IsOk() || r.Failure().Code.Identity != CodeStaffAlreadyInRole.Identity {
+		t.Fatalf("want staff-already-in-role, got %+v", r.Failure())
 	}
 }
 

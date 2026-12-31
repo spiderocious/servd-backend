@@ -45,6 +45,7 @@ type Querier interface {
 	// render a real countdown, not just "on break since …".
 	BreakShift(ctx context.Context, arg BreakShiftParams) (Shift, error)
 	BumpPinFail(ctx context.Context, userID uuid.UUID) (BumpPinFailRow, error)
+	BumpPinFailByIdentity(ctx context.Context, identityID uuid.UUID) (BumpPinFailByIdentityRow, error)
 	BumpPrepTarget(ctx context.Context, arg BumpPrepTargetParams) (Order, error)
 	CallReasonLabel(ctx context.Context, id uuid.UUID) (string, error)
 	// The accepting waiter's name, for the guest modal ("Tunde is on the way").
@@ -86,6 +87,8 @@ type Querier interface {
 	CountCustomerOrders(ctx context.Context, arg CountCustomerOrdersParams) (int64, error)
 	// Total distinct customers (phones) under the SAME filter as ListCustomers — for "Showing 6 of 48".
 	CountCustomers(ctx context.Context, arg CountCustomersParams) (int64, error)
+	// Fast "does this identity own/belong to anything?" check (F4/F6: zero-access → onboarding).
+	CountMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) (int64, error)
 	CountMenuGroups(ctx context.Context, businessID uuid.UUID) (int64, error)
 	// Total rows matching the SAME filters as ListOrdersArchive (no cursor/limit) — numbered paging
 	// ("Showing 8 of 412").
@@ -124,6 +127,8 @@ type Querier interface {
 	// opaque. Tenant-scoped by business_id (cross-tenant reads yield no row → 403 in the service).
 	// Enqueue an export (status 'queued'); the worker picks it up off the Redis queue.
 	CreateExportJob(ctx context.Context, arg CreateExportJobParams) (ExportJob, error)
+	// === Identities (sprint 021): the global person — email + credentials — above memberships. ===
+	CreateIdentity(ctx context.Context, arg CreateIdentityParams) (Identity, error)
 	// ===== invoices =====
 	CreateInvoice(ctx context.Context, arg CreateInvoiceParams) (Invoice, error)
 	CreateItem(ctx context.Context, arg CreateItemParams) (Item, error)
@@ -200,12 +205,14 @@ type Querier interface {
 	DeleteTable(ctx context.Context, arg DeleteTableParams) error
 	DisablePartnerTotp(ctx context.Context, partnerID uuid.UUID) error
 	DisableTotp(ctx context.Context, userID uuid.UUID) error
+	DisableTotpByIdentity(ctx context.Context, identityID uuid.UUID) error
 	DisableUser(ctx context.Context, arg DisableUserParams) error
 	// Upsert: mark the setup card dismissed (created lazily on first dismiss).
 	DismissOnboarding(ctx context.Context, businessID uuid.UUID) (Onboarding, error)
 	DoneCall(ctx context.Context, arg DoneCallParams) (Call, error)
 	EnablePartnerTotp(ctx context.Context, arg EnablePartnerTotpParams) error
 	EnableTotp(ctx context.Context, arg EnableTotpParams) error
+	EnableTotpByIdentity(ctx context.Context, arg EnableTotpByIdentityParams) error
 	// GAP 8: handover_user_id records the colleague who inherited this waiter's open tables at clock-out.
 	EndShift(ctx context.Context, arg EndShiftParams) (Shift, error)
 	// Platform queries: outbox, idempotency keys, runtime config store.
@@ -217,6 +224,15 @@ type Querier interface {
 	// 'processing' (and that DID post a hold).
 	FailApprovedPayout(ctx context.Context, arg FailApprovedPayoutParams) (Payout, error)
 	FetchPendingOutbox(ctx context.Context, limit int32) ([]OutboxEvent, error)
+	// The identity-level email lookup that replaces FindUserByEmailAnyBusiness for auth. One row max
+	// (email is globally unique on identities).
+	FindIdentityByEmail(ctx context.Context, lower string) (Identity, error)
+	// Resolve a specific (identity, business) membership — the row an authorize/handoff keys on when a
+	// picker chose this access. With D1 (multiple roles per business) a business may have >1 row for an
+	// identity; when a specific role is meant, pass role_id too (see FindMembershipWithRole).
+	FindMembership(ctx context.Context, arg FindMembershipParams) (User, error)
+	// The precise access row: (identity, business, role). Used when the access picker names a role (D1).
+	FindMembershipWithRole(ctx context.Context, arg FindMembershipWithRoleParams) (User, error)
 	FindUserByEmailAnyBusiness(ctx context.Context, lower string) (User, error)
 	GetAccrualConfig(ctx context.Context) (GetAccrualConfigRow, error)
 	GetActiveReferralCodeForPartner(ctx context.Context, partnerID uuid.UUID) (PartnerReferralCode, error)
@@ -245,6 +261,10 @@ type Querier interface {
 	GetCallReason(ctx context.Context, id uuid.UUID) (CallReason, error)
 	GetConfigEntry(ctx context.Context, arg GetConfigEntryParams) (ConfigEntry, error)
 	GetCredentials(ctx context.Context, userID uuid.UUID) (Credential, error)
+	// === Identity-keyed credential access (sprint 021). Credentials belong to the PERSON, not the
+	// membership. These are the readers auth swaps to; the user_id variants above stay until a later
+	// migration drops credentials.user_id. ===
+	GetCredentialsByIdentity(ctx context.Context, identityID uuid.UUID) (Credential, error)
 	// One customer's header stats (name, visits, total, average, first visit, last order) by phone.
 	GetCustomerHeader(ctx context.Context, arg GetCustomerHeaderParams) (GetCustomerHeaderRow, error)
 	GetDefaultBranch(ctx context.Context, businessID uuid.UUID) (Branch, error)
@@ -262,6 +282,7 @@ type Querier interface {
 	GetExportRequesterEmail(ctx context.Context, id uuid.UUID) (*string, error)
 	GetGlobalConfig(ctx context.Context, key string) (ConfigEntry, error)
 	GetIdempotency(ctx context.Context, arg GetIdempotencyParams) (IdempotencyKey, error)
+	GetIdentity(ctx context.Context, id uuid.UUID) (Identity, error)
 	GetInvoice(ctx context.Context, arg GetInvoiceParams) (Invoice, error)
 	// The business display name + billing contact for the invoice header (bill-to block).
 	GetInvoiceBusinessName(ctx context.Context, arg GetInvoiceBusinessNameParams) (GetInvoiceBusinessNameRow, error)
@@ -424,6 +445,10 @@ type Querier interface {
 	ListLinesForWalletJournal(ctx context.Context, journalID uuid.UUID) ([]Line, error)
 	// Candidate live groups for a branch (all-branch groups + this branch's groups), ordered.
 	ListLiveMenuGroupsForBranch(ctx context.Context, arg ListLiveMenuGroupsForBranchParams) ([]MenuGroup, error)
+	// The access-list feed (F3/F8): every membership this identity holds, with its business + role, so the
+	// caller can flatten to accesses (owner-kind → owner app; staff → the role's apps). Ordered by business
+	// then role so the picker groups cleanly. Excludes disabled users and suspended/deleted businesses.
+	ListMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) ([]ListMembershipsForIdentityRow, error)
 	ListMenuGroupIDsForTable(ctx context.Context, tableID uuid.UUID) ([]uuid.UUID, error)
 	// Menu domain queries (RFC §3c). The guest read composes a live menu group's categories/items with
 	// their variation/side sets and the availability overlay. Owner authoring is CRUD on the same rows.
@@ -713,6 +738,7 @@ type Querier interface {
 	SetAdminActive(ctx context.Context, arg SetAdminActiveParams) error
 	SetAdminRole(ctx context.Context, arg SetAdminRoleParams) error
 	SetBackupCodes(ctx context.Context, arg SetBackupCodesParams) error
+	SetBackupCodesByIdentity(ctx context.Context, arg SetBackupCodesByIdentityParams) error
 	SetBranchStatus(ctx context.Context, arg SetBranchStatusParams) error
 	SetDeviceLocked(ctx context.Context, arg SetDeviceLockedParams) error
 	// Advance a live job's stage/progress. Rows-affected = 0 means the job is no longer queued/processing
@@ -732,6 +758,7 @@ type Querier interface {
 	// #1 change password: upsert the password hash only (leaves totp/pin untouched). A credentials row
 	// may not exist yet (owner/staff sign in by OTP, no password) — so ON CONFLICT upserts.
 	SetPassword(ctx context.Context, arg SetPasswordParams) error
+	SetPasswordByIdentity(ctx context.Context, arg SetPasswordByIdentityParams) error
 	// The Bachs refund charge id ("ch_..."), captured on verify/webhook (sprint 016). Deliberately NOT
 	// COALESCEd like provider_ref: this column has nothing earlier to protect, and a later event
 	// overwriting it with the same value is harmless.
@@ -741,6 +768,7 @@ type Querier interface {
 	SetPayoutAccountDefault(ctx context.Context, arg SetPayoutAccountDefaultParams) (PayoutAccount, error)
 	SetPayoutProviderRef(ctx context.Context, arg SetPayoutProviderRefParams) error
 	SetPinHash(ctx context.Context, arg SetPinHashParams) error
+	SetPinHashByIdentity(ctx context.Context, arg SetPinHashByIdentityParams) error
 	SetSessionOwner(ctx context.Context, arg SetSessionOwnerParams) error
 	SetSessionSeatedCount(ctx context.Context, arg SetSessionSeatedCountParams) error
 	// Stores the reusable card identifiers. card_customer_ref is the provider customer id (Bachs cust_...),
@@ -783,6 +811,7 @@ type Querier interface {
 	// We treat "totp_secret present AND backup_codes non-empty" as "2FA enabled" (a staged-but-unverified
 	// secret has no backup codes yet). Disable clears both.
 	StageTotpSecret(ctx context.Context, arg StageTotpSecretParams) error
+	StageTotpSecretByIdentity(ctx context.Context, arg StageTotpSecretByIdentityParams) error
 	// Sign in with no pre-assignment: create an already-on shift.
 	StartAdhocShift(ctx context.Context, arg StartAdhocShiftParams) (Shift, error)
 	// Sign in: a scheduled shift goes on (keeps its id), carrying its planned areas as tonight's areas.
@@ -816,6 +845,7 @@ type Querier interface {
 	// A new message moved the ticket: bump last_message_at and (optionally) its status.
 	TouchSupportTicket(ctx context.Context, arg TouchSupportTicketParams) (SupportRequest, error)
 	UnlockPin(ctx context.Context, userID uuid.UUID) error
+	UnlockPinByIdentity(ctx context.Context, identityID uuid.UUID) error
 	UpdateAccrualConfig(ctx context.Context, arg UpdateAccrualConfigParams) (UpdateAccrualConfigRow, error)
 	// #12: set/clear the billing contact email on a business's subscription. Blank clears it (NULL ⇒
 	// falls back to the owner's account email when invoices are sent).
@@ -826,6 +856,7 @@ type Querier interface {
 	UpdateBusinessProfile(ctx context.Context, arg UpdateBusinessProfileParams) (Business, error)
 	UpdateCallReason(ctx context.Context, arg UpdateCallReasonParams) (CallReason, error)
 	UpdateCategory(ctx context.Context, arg UpdateCategoryParams) (Category, error)
+	UpdateIdentity(ctx context.Context, arg UpdateIdentityParams) (Identity, error)
 	UpdateItem(ctx context.Context, arg UpdateItemParams) (Item, error)
 	UpdateMenuGroup(ctx context.Context, arg UpdateMenuGroupParams) (MenuGroup, error)
 	// Settings → Profile: name/work plus the extended contact fields. Logo + login-alerts are set by
@@ -857,6 +888,7 @@ type Querier interface {
 	UpsertBusinessSettings(ctx context.Context, arg UpsertBusinessSettingsParams) (BusinessSetting, error)
 	UpsertConfigEntry(ctx context.Context, arg UpsertConfigEntryParams) (ConfigEntry, error)
 	UpsertCredentials(ctx context.Context, arg UpsertCredentialsParams) (Credential, error)
+	UpsertCredentialsByIdentity(ctx context.Context, arg UpsertCredentialsByIdentityParams) (Credential, error)
 	UpsertPartnerAutoPayout(ctx context.Context, arg UpsertPartnerAutoPayoutParams) error
 	UpsertPartnerPin(ctx context.Context, arg UpsertPartnerPinParams) error
 	UpsertPayoutPin(ctx context.Context, arg UpsertPayoutPinParams) (PayoutPin, error)

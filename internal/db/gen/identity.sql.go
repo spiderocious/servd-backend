@@ -50,6 +50,27 @@ func (q *Queries) BumpPinFail(ctx context.Context, userID uuid.UUID) (BumpPinFai
 	return i, err
 }
 
+const bumpPinFailByIdentity = `-- name: BumpPinFailByIdentity :one
+UPDATE credentials
+SET pin_fails = pin_fails + 1,
+    pin_locked = (pin_fails + 1 >= 3),
+    updated_at = now()
+WHERE identity_id = $1::uuid
+RETURNING pin_fails, pin_locked
+`
+
+type BumpPinFailByIdentityRow struct {
+	PinFails  int32
+	PinLocked bool
+}
+
+func (q *Queries) BumpPinFailByIdentity(ctx context.Context, identityID uuid.UUID) (BumpPinFailByIdentityRow, error) {
+	row := q.db.QueryRow(ctx, bumpPinFailByIdentity, identityID)
+	var i BumpPinFailByIdentityRow
+	err := row.Scan(&i.PinFails, &i.PinLocked)
+	return i, err
+}
+
 const clearUserBranches = `-- name: ClearUserBranches :exec
 DELETE FROM user_branches WHERE user_id = $1
 `
@@ -92,6 +113,20 @@ func (q *Queries) CountCustomRoles(ctx context.Context, businessID uuid.UUID) (i
 	return count, err
 }
 
+const countMembershipsForIdentity = `-- name: CountMembershipsForIdentity :one
+SELECT count(*) FROM users u
+JOIN businesses b ON b.id = u.business_id
+WHERE u.identity_id = $1 AND u.status = 'active' AND b.status = 'active'
+`
+
+// Fast "does this identity own/belong to anything?" check (F4/F6: zero-access → onboarding).
+func (q *Queries) CountMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMembershipsForIdentity, identityID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createDevice = `-- name: CreateDevice :one
 INSERT INTO devices (business_id, branch_id, kind, label)
 VALUES ($1, $2, $3, $4)
@@ -122,6 +157,35 @@ func (q *Queries) CreateDevice(ctx context.Context, arg CreateDeviceParams) (Dev
 		&i.Locked,
 		&i.LastSeenAt,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const createIdentity = `-- name: CreateIdentity :one
+
+INSERT INTO identities (email, name, phone)
+VALUES (lower($1), $2, $3)
+RETURNING id, email, name, phone, status, created_at, updated_at
+`
+
+type CreateIdentityParams struct {
+	Email string
+	Name  string
+	Phone *string
+}
+
+// === Identities (sprint 021): the global person — email + credentials — above memberships. ===
+func (q *Queries) CreateIdentity(ctx context.Context, arg CreateIdentityParams) (Identity, error) {
+	row := q.db.QueryRow(ctx, createIdentity, arg.Email, arg.Name, arg.Phone)
+	var i Identity
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Name,
+		&i.Phone,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -245,9 +309,9 @@ func (q *Queries) CreateTableToken(ctx context.Context, arg CreateTableTokenPara
 }
 
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (business_id, name, email, phone, role_id, home_branch_id)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at
+INSERT INTO users (business_id, identity_id, name, email, phone, role_id, home_branch_id)
+VALUES ($1, $7, $2, $3, $4, $5, $6)
+RETURNING id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id
 `
 
 type CreateUserParams struct {
@@ -257,6 +321,7 @@ type CreateUserParams struct {
 	Phone        *string
 	RoleID       pgtype.UUID
 	HomeBranchID pgtype.UUID
+	IdentityID   uuid.UUID
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, error) {
@@ -267,6 +332,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		arg.Phone,
 		arg.RoleID,
 		arg.HomeBranchID,
+		arg.IdentityID,
 	)
 	var i User
 	err := row.Scan(
@@ -281,6 +347,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.LastSeenAt,
+		&i.IdentityID,
 	)
 	return i, err
 }
@@ -337,6 +404,15 @@ func (q *Queries) DisableTotp(ctx context.Context, userID uuid.UUID) error {
 	return err
 }
 
+const disableTotpByIdentity = `-- name: DisableTotpByIdentity :exec
+UPDATE credentials SET totp_secret = NULL, backup_codes = '{}', updated_at = now() WHERE identity_id = $1::uuid
+`
+
+func (q *Queries) DisableTotpByIdentity(ctx context.Context, identityID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, disableTotpByIdentity, identityID)
+	return err
+}
+
 const disableUser = `-- name: DisableUser :exec
 UPDATE users SET status = 'disabled', updated_at = now() WHERE id = $1 AND business_id = $2
 `
@@ -365,8 +441,112 @@ func (q *Queries) EnableTotp(ctx context.Context, arg EnableTotpParams) error {
 	return err
 }
 
+const enableTotpByIdentity = `-- name: EnableTotpByIdentity :exec
+UPDATE credentials SET backup_codes = $1, updated_at = now() WHERE identity_id = $2::uuid
+`
+
+type EnableTotpByIdentityParams struct {
+	BackupCodes []string
+	IdentityID  uuid.UUID
+}
+
+func (q *Queries) EnableTotpByIdentity(ctx context.Context, arg EnableTotpByIdentityParams) error {
+	_, err := q.db.Exec(ctx, enableTotpByIdentity, arg.BackupCodes, arg.IdentityID)
+	return err
+}
+
+const findIdentityByEmail = `-- name: FindIdentityByEmail :one
+SELECT id, email, name, phone, status, created_at, updated_at FROM identities WHERE lower(email) = lower($1)
+`
+
+// The identity-level email lookup that replaces FindUserByEmailAnyBusiness for auth. One row max
+// (email is globally unique on identities).
+func (q *Queries) FindIdentityByEmail(ctx context.Context, lower string) (Identity, error) {
+	row := q.db.QueryRow(ctx, findIdentityByEmail, lower)
+	var i Identity
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Name,
+		&i.Phone,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const findMembership = `-- name: FindMembership :one
+SELECT u.id, u.business_id, u.name, u.email, u.phone, u.status, u.role_id, u.home_branch_id, u.created_at, u.updated_at, u.last_seen_at, u.identity_id FROM users u
+WHERE u.identity_id = $1 AND u.business_id = $2
+ORDER BY u.created_at
+LIMIT 1
+`
+
+type FindMembershipParams struct {
+	IdentityID uuid.UUID
+	BusinessID uuid.UUID
+}
+
+// Resolve a specific (identity, business) membership — the row an authorize/handoff keys on when a
+// picker chose this access. With D1 (multiple roles per business) a business may have >1 row for an
+// identity; when a specific role is meant, pass role_id too (see FindMembershipWithRole).
+func (q *Queries) FindMembership(ctx context.Context, arg FindMembershipParams) (User, error) {
+	row := q.db.QueryRow(ctx, findMembership, arg.IdentityID, arg.BusinessID)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.Name,
+		&i.Email,
+		&i.Phone,
+		&i.Status,
+		&i.RoleID,
+		&i.HomeBranchID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastSeenAt,
+		&i.IdentityID,
+	)
+	return i, err
+}
+
+const findMembershipWithRole = `-- name: FindMembershipWithRole :one
+SELECT u.id, u.business_id, u.name, u.email, u.phone, u.status, u.role_id, u.home_branch_id, u.created_at, u.updated_at, u.last_seen_at, u.identity_id FROM users u
+WHERE u.identity_id = $1
+  AND u.business_id = $2
+  AND u.role_id = $3
+`
+
+type FindMembershipWithRoleParams struct {
+	IdentityID uuid.UUID
+	BusinessID uuid.UUID
+	RoleID     pgtype.UUID
+}
+
+// The precise access row: (identity, business, role). Used when the access picker names a role (D1).
+func (q *Queries) FindMembershipWithRole(ctx context.Context, arg FindMembershipWithRoleParams) (User, error) {
+	row := q.db.QueryRow(ctx, findMembershipWithRole, arg.IdentityID, arg.BusinessID, arg.RoleID)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.Name,
+		&i.Email,
+		&i.Phone,
+		&i.Status,
+		&i.RoleID,
+		&i.HomeBranchID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastSeenAt,
+		&i.IdentityID,
+	)
+	return i, err
+}
+
 const findUserByEmailAnyBusiness = `-- name: FindUserByEmailAnyBusiness :one
-SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at FROM users WHERE lower(email) = lower($1) AND email IS NOT NULL LIMIT 1
+SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id FROM users WHERE lower(email) = lower($1) AND email IS NOT NULL LIMIT 1
 `
 
 func (q *Queries) FindUserByEmailAnyBusiness(ctx context.Context, lower string) (User, error) {
@@ -384,12 +564,13 @@ func (q *Queries) FindUserByEmailAnyBusiness(ctx context.Context, lower string) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.LastSeenAt,
+		&i.IdentityID,
 	)
 	return i, err
 }
 
 const getCredentials = `-- name: GetCredentials :one
-SELECT user_id, password_hash, totp_secret, backup_codes, pin_hash, pin_fails, pin_locked, updated_at FROM credentials WHERE user_id = $1
+SELECT user_id, password_hash, totp_secret, backup_codes, pin_hash, pin_fails, pin_locked, updated_at, identity_id FROM credentials WHERE user_id = $1
 `
 
 func (q *Queries) GetCredentials(ctx context.Context, userID uuid.UUID) (Credential, error) {
@@ -404,6 +585,32 @@ func (q *Queries) GetCredentials(ctx context.Context, userID uuid.UUID) (Credent
 		&i.PinFails,
 		&i.PinLocked,
 		&i.UpdatedAt,
+		&i.IdentityID,
+	)
+	return i, err
+}
+
+const getCredentialsByIdentity = `-- name: GetCredentialsByIdentity :one
+
+SELECT user_id, password_hash, totp_secret, backup_codes, pin_hash, pin_fails, pin_locked, updated_at, identity_id FROM credentials WHERE identity_id = $1::uuid
+`
+
+// === Identity-keyed credential access (sprint 021). Credentials belong to the PERSON, not the
+// membership. These are the readers auth swaps to; the user_id variants above stay until a later
+// migration drops credentials.user_id. ===
+func (q *Queries) GetCredentialsByIdentity(ctx context.Context, identityID uuid.UUID) (Credential, error) {
+	row := q.db.QueryRow(ctx, getCredentialsByIdentity, identityID)
+	var i Credential
+	err := row.Scan(
+		&i.UserID,
+		&i.PasswordHash,
+		&i.TotpSecret,
+		&i.BackupCodes,
+		&i.PinHash,
+		&i.PinFails,
+		&i.PinLocked,
+		&i.UpdatedAt,
+		&i.IdentityID,
 	)
 	return i, err
 }
@@ -429,6 +636,25 @@ func (q *Queries) GetDevice(ctx context.Context, arg GetDeviceParams) (Device, e
 		&i.Locked,
 		&i.LastSeenAt,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getIdentity = `-- name: GetIdentity :one
+SELECT id, email, name, phone, status, created_at, updated_at FROM identities WHERE id = $1
+`
+
+func (q *Queries) GetIdentity(ctx context.Context, id uuid.UUID) (Identity, error) {
+	row := q.db.QueryRow(ctx, getIdentity, id)
+	var i Identity
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Name,
+		&i.Phone,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -483,7 +709,7 @@ func (q *Queries) GetSessionByRefresh(ctx context.Context, refreshHash string) (
 }
 
 const getUser = `-- name: GetUser :one
-SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at FROM users WHERE id = $1 AND business_id = $2
+SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id FROM users WHERE id = $1 AND business_id = $2
 `
 
 type GetUserParams struct {
@@ -506,12 +732,13 @@ func (q *Queries) GetUser(ctx context.Context, arg GetUserParams) (User, error) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.LastSeenAt,
+		&i.IdentityID,
 	)
 	return i, err
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at FROM users WHERE business_id = $1 AND lower(email) = lower($2) AND email IS NOT NULL
+SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id FROM users WHERE business_id = $1 AND lower(email) = lower($2) AND email IS NOT NULL
 `
 
 type GetUserByEmailParams struct {
@@ -534,6 +761,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, arg GetUserByEmailParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.LastSeenAt,
+		&i.IdentityID,
 	)
 	return i, err
 }
@@ -560,6 +788,77 @@ func (q *Queries) ListDevices(ctx context.Context, branchID uuid.UUID) ([]Device
 			&i.Locked,
 			&i.LastSeenAt,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMembershipsForIdentity = `-- name: ListMembershipsForIdentity :many
+SELECT
+    u.id            AS user_id,
+    u.business_id   AS business_id,
+    b.name          AS business_name,
+    b.slug          AS business_slug,
+    b.status        AS business_status,
+    u.role_id       AS role_id,
+    r.name          AS role_name,
+    r.kind          AS role_kind,
+    r.apps          AS role_apps,
+    u.home_branch_id AS home_branch_id,
+    u.status        AS user_status
+FROM users u
+JOIN businesses b ON b.id = u.business_id
+LEFT JOIN roles r ON r.id = u.role_id
+WHERE u.identity_id = $1
+  AND u.status = 'active'
+  AND b.status = 'active'
+ORDER BY b.name, r.kind, r.name
+`
+
+type ListMembershipsForIdentityRow struct {
+	UserID         uuid.UUID
+	BusinessID     uuid.UUID
+	BusinessName   string
+	BusinessSlug   string
+	BusinessStatus string
+	RoleID         pgtype.UUID
+	RoleName       *string
+	RoleKind       *string
+	RoleApps       []string
+	HomeBranchID   pgtype.UUID
+	UserStatus     string
+}
+
+// The access-list feed (F3/F8): every membership this identity holds, with its business + role, so the
+// caller can flatten to accesses (owner-kind → owner app; staff → the role's apps). Ordered by business
+// then role so the picker groups cleanly. Excludes disabled users and suspended/deleted businesses.
+func (q *Queries) ListMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) ([]ListMembershipsForIdentityRow, error) {
+	rows, err := q.db.Query(ctx, listMembershipsForIdentity, identityID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMembershipsForIdentityRow{}
+	for rows.Next() {
+		var i ListMembershipsForIdentityRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.BusinessID,
+			&i.BusinessName,
+			&i.BusinessSlug,
+			&i.BusinessStatus,
+			&i.RoleID,
+			&i.RoleName,
+			&i.RoleKind,
+			&i.RoleApps,
+			&i.HomeBranchID,
+			&i.UserStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -723,7 +1022,7 @@ func (q *Queries) ListUserBranchesForUsers(ctx context.Context, userIds []string
 }
 
 const listUsers = `-- name: ListUsers :many
-SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at FROM users WHERE business_id = $1 ORDER BY created_at DESC
+SELECT id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id FROM users WHERE business_id = $1 ORDER BY created_at DESC
 `
 
 func (q *Queries) ListUsers(ctx context.Context, businessID uuid.UUID) ([]User, error) {
@@ -747,6 +1046,7 @@ func (q *Queries) ListUsers(ctx context.Context, businessID uuid.UUID) ([]User, 
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.LastSeenAt,
+			&i.IdentityID,
 		); err != nil {
 			return nil, err
 		}
@@ -862,6 +1162,20 @@ func (q *Queries) SetBackupCodes(ctx context.Context, arg SetBackupCodesParams) 
 	return err
 }
 
+const setBackupCodesByIdentity = `-- name: SetBackupCodesByIdentity :exec
+UPDATE credentials SET backup_codes = $1, updated_at = now() WHERE identity_id = $2::uuid
+`
+
+type SetBackupCodesByIdentityParams struct {
+	BackupCodes []string
+	IdentityID  uuid.UUID
+}
+
+func (q *Queries) SetBackupCodesByIdentity(ctx context.Context, arg SetBackupCodesByIdentityParams) error {
+	_, err := q.db.Exec(ctx, setBackupCodesByIdentity, arg.BackupCodes, arg.IdentityID)
+	return err
+}
+
 const setDeviceLocked = `-- name: SetDeviceLocked :exec
 UPDATE devices SET locked = $2, last_seen_at = now() WHERE id = $1
 `
@@ -894,6 +1208,22 @@ func (q *Queries) SetPassword(ctx context.Context, arg SetPasswordParams) error 
 	return err
 }
 
+const setPasswordByIdentity = `-- name: SetPasswordByIdentity :exec
+INSERT INTO credentials (identity_id, password_hash)
+VALUES ($1::uuid, $2)
+ON CONFLICT (identity_id) DO UPDATE SET password_hash = EXCLUDED.password_hash, updated_at = now()
+`
+
+type SetPasswordByIdentityParams struct {
+	IdentityID   uuid.UUID
+	PasswordHash *string
+}
+
+func (q *Queries) SetPasswordByIdentity(ctx context.Context, arg SetPasswordByIdentityParams) error {
+	_, err := q.db.Exec(ctx, setPasswordByIdentity, arg.IdentityID, arg.PasswordHash)
+	return err
+}
+
 const setPinHash = `-- name: SetPinHash :exec
 UPDATE credentials SET pin_hash = $2, pin_fails = 0, pin_locked = false, updated_at = now() WHERE user_id = $1
 `
@@ -905,6 +1235,20 @@ type SetPinHashParams struct {
 
 func (q *Queries) SetPinHash(ctx context.Context, arg SetPinHashParams) error {
 	_, err := q.db.Exec(ctx, setPinHash, arg.UserID, arg.PinHash)
+	return err
+}
+
+const setPinHashByIdentity = `-- name: SetPinHashByIdentity :exec
+UPDATE credentials SET pin_hash = $1, pin_fails = 0, pin_locked = false, updated_at = now() WHERE identity_id = $2::uuid
+`
+
+type SetPinHashByIdentityParams struct {
+	PinHash    *string
+	IdentityID uuid.UUID
+}
+
+func (q *Queries) SetPinHashByIdentity(ctx context.Context, arg SetPinHashByIdentityParams) error {
+	_, err := q.db.Exec(ctx, setPinHashByIdentity, arg.PinHash, arg.IdentityID)
 	return err
 }
 
@@ -928,6 +1272,22 @@ func (q *Queries) StageTotpSecret(ctx context.Context, arg StageTotpSecretParams
 	return err
 }
 
+const stageTotpSecretByIdentity = `-- name: StageTotpSecretByIdentity :exec
+INSERT INTO credentials (identity_id, totp_secret, backup_codes)
+VALUES ($1::uuid, $2, '{}')
+ON CONFLICT (identity_id) DO UPDATE SET totp_secret = EXCLUDED.totp_secret, backup_codes = '{}', updated_at = now()
+`
+
+type StageTotpSecretByIdentityParams struct {
+	IdentityID uuid.UUID
+	TotpSecret *string
+}
+
+func (q *Queries) StageTotpSecretByIdentity(ctx context.Context, arg StageTotpSecretByIdentityParams) error {
+	_, err := q.db.Exec(ctx, stageTotpSecretByIdentity, arg.IdentityID, arg.TotpSecret)
+	return err
+}
+
 const touchLastSeen = `-- name: TouchLastSeen :exec
 UPDATE users SET last_seen_at = now() WHERE id = $1
 `
@@ -946,6 +1306,45 @@ UPDATE credentials SET pin_fails = 0, pin_locked = false, updated_at = now() WHE
 func (q *Queries) UnlockPin(ctx context.Context, userID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, unlockPin, userID)
 	return err
+}
+
+const unlockPinByIdentity = `-- name: UnlockPinByIdentity :exec
+UPDATE credentials SET pin_fails = 0, pin_locked = false, updated_at = now() WHERE identity_id = $1::uuid
+`
+
+func (q *Queries) UnlockPinByIdentity(ctx context.Context, identityID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, unlockPinByIdentity, identityID)
+	return err
+}
+
+const updateIdentity = `-- name: UpdateIdentity :one
+UPDATE identities
+SET name = COALESCE(NULLIF($1::text, ''), name),
+    phone = COALESCE($2, phone),
+    updated_at = now()
+WHERE id = $3
+RETURNING id, email, name, phone, status, created_at, updated_at
+`
+
+type UpdateIdentityParams struct {
+	Name  string
+	Phone *string
+	ID    uuid.UUID
+}
+
+func (q *Queries) UpdateIdentity(ctx context.Context, arg UpdateIdentityParams) (Identity, error) {
+	row := q.db.QueryRow(ctx, updateIdentity, arg.Name, arg.Phone, arg.ID)
+	var i Identity
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Name,
+		&i.Phone,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const updateRole = `-- name: UpdateRole :one
@@ -1033,7 +1432,7 @@ SET name           = COALESCE(NULLIF($1::text, ''), name),
     status         = COALESCE($5, status),
     updated_at     = now()
 WHERE id = $6 AND business_id = $7
-RETURNING id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at
+RETURNING id, business_id, name, email, phone, status, role_id, home_branch_id, created_at, updated_at, last_seen_at, identity_id
 `
 
 type UpdateStaffParams struct {
@@ -1074,6 +1473,7 @@ func (q *Queries) UpdateStaff(ctx context.Context, arg UpdateStaffParams) (User,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.LastSeenAt,
+		&i.IdentityID,
 	)
 	return i, err
 }
@@ -1087,7 +1487,7 @@ ON CONFLICT (user_id) DO UPDATE SET
     backup_codes  = EXCLUDED.backup_codes,
     pin_hash      = COALESCE(EXCLUDED.pin_hash,       credentials.pin_hash),
     updated_at    = now()
-RETURNING user_id, password_hash, totp_secret, backup_codes, pin_hash, pin_fails, pin_locked, updated_at
+RETURNING user_id, password_hash, totp_secret, backup_codes, pin_hash, pin_fails, pin_locked, updated_at, identity_id
 `
 
 type UpsertCredentialsParams struct {
@@ -1116,6 +1516,50 @@ func (q *Queries) UpsertCredentials(ctx context.Context, arg UpsertCredentialsPa
 		&i.PinFails,
 		&i.PinLocked,
 		&i.UpdatedAt,
+		&i.IdentityID,
+	)
+	return i, err
+}
+
+const upsertCredentialsByIdentity = `-- name: UpsertCredentialsByIdentity :one
+INSERT INTO credentials (identity_id, password_hash, totp_secret, backup_codes, pin_hash)
+VALUES ($1::uuid, $2, $3, $4, $5)
+ON CONFLICT (identity_id) DO UPDATE SET
+    password_hash = COALESCE(EXCLUDED.password_hash, credentials.password_hash),
+    totp_secret   = COALESCE(EXCLUDED.totp_secret,   credentials.totp_secret),
+    backup_codes  = EXCLUDED.backup_codes,
+    pin_hash      = COALESCE(EXCLUDED.pin_hash,       credentials.pin_hash),
+    updated_at    = now()
+RETURNING user_id, password_hash, totp_secret, backup_codes, pin_hash, pin_fails, pin_locked, updated_at, identity_id
+`
+
+type UpsertCredentialsByIdentityParams struct {
+	IdentityID   uuid.UUID
+	PasswordHash *string
+	TotpSecret   *string
+	BackupCodes  []string
+	PinHash      *string
+}
+
+func (q *Queries) UpsertCredentialsByIdentity(ctx context.Context, arg UpsertCredentialsByIdentityParams) (Credential, error) {
+	row := q.db.QueryRow(ctx, upsertCredentialsByIdentity,
+		arg.IdentityID,
+		arg.PasswordHash,
+		arg.TotpSecret,
+		arg.BackupCodes,
+		arg.PinHash,
+	)
+	var i Credential
+	err := row.Scan(
+		&i.UserID,
+		&i.PasswordHash,
+		&i.TotpSecret,
+		&i.BackupCodes,
+		&i.PinHash,
+		&i.PinFails,
+		&i.PinLocked,
+		&i.UpdatedAt,
+		&i.IdentityID,
 	)
 	return i, err
 }

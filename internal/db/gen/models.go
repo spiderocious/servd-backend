@@ -152,6 +152,7 @@ type Credential struct {
 	PinFails     int32
 	PinLocked    bool
 	UpdatedAt    time.Time
+	IdentityID   pgtype.UUID
 }
 
 type Currency struct {
@@ -214,6 +215,16 @@ type IdempotencyKey struct {
 	ResponseStatus *int32
 	ResponseBody   []byte
 	CreatedAt      time.Time
+}
+
+type Identity struct {
+	ID        uuid.UUID
+	Email     string
+	Name      string
+	Phone     *string
+	Status    string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 type Invoice struct {
@@ -809,6 +820,7 @@ type User struct {
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	LastSeenAt   *time.Time
+	IdentityID   uuid.UUID
 }
 
 type UserBranch struct {
