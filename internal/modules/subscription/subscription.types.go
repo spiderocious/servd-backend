@@ -49,6 +49,11 @@ const (
 	trialMonths                  = 1
 	maxPauseMonths               = 3
 	maxFailedChargesBeforeCancel = 4 // dunning: after this many failed renewals, cancel
+	// onboardingVerifyHoldMinor is the amount charged during the onboarding card-setup checkout so a card
+	// can be saved. Bachs has no zero-amount NGN card-save (min ₦100), so the trial takes a ₦100 verify
+	// hold and REFUNDS it once the card lands — the owner is left net ₦0 with a card on file for the first
+	// real charge at trial_ends_at (sprint 021 BUG-CRIT-01 fix).
+	onboardingVerifyHoldMinor int64 = 10000 // ₦100.00 in kobo
 )
 
 // --- wire requests ---

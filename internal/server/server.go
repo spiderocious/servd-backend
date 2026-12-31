@@ -128,6 +128,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	engine.Use(metrics.Middleware()) // request count + latency by route template
 	engine.Use(httpx.Recovery(ru, log))
 	engine.Use(httpx.CORS(cfg.AllowOrigins))
+	engine.Use(httpx.Harden(ru)) // body cap, NUL refusal, nosniff / no-store (QA, sprint 022)
 
 	s := &Server{Engine: engine, cfg: cfg, pg: pg, mongo: mc, redis: rc, log: log}
 
@@ -1697,8 +1698,21 @@ func (b onboardingBilling) ListPlans(ctx context.Context) ([]identity.Onboarding
 
 func (b onboardingBilling) StartSubscription(ctx context.Context, businessID uuid.UUID, planCode, cycle, email string) (string, error) {
 	// The onboarding trial: chosen plan, 1-month card-up-front trial, hosted add-card URL returned. The
-	// subscription service sets trial_ends_at = now + 1 month and opens the card session (ChargeNow = 0).
-	return b.sub.StartOnboardingTrial(ctx, businessID, planCode, cycle, email)
+	// subscription service sets trial_ends_at = now + 1 month and opens the card session with a ₦100
+	// verify hold (refunded once the card lands).
+	url, err := b.sub.StartOnboardingTrial(ctx, businessID, planCode, cycle, email)
+	if err != nil {
+		// Translate the subscription module's client-input sentinels onto identity's seam sentinel, so the
+		// identity module returns a 400 (BUG-04) without importing the subscription package.
+		if errors.Is(err, subscription.ErrUnknownPlan) || errors.Is(err, subscription.ErrInvalidCycle) || errors.Is(err, subscription.ErrCycleNotPriced) {
+			return "", fmt.Errorf("%w: %v", identity.ErrOnboardingInvalidInput, err)
+		}
+		if errors.Is(err, subscription.ErrBillingEmailUndeliverable) {
+			return "", fmt.Errorf("%w: %v", identity.ErrOnboardingBillingEmail, err)
+		}
+		return "", err
+	}
+	return url, nil
 }
 
 func (b onboardingBilling) HasPlatformPlan(ctx context.Context, businessID uuid.UUID) (bool, error) {

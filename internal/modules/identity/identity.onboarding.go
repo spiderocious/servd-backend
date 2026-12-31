@@ -2,10 +2,12 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"servd/backend/internal/cosmos/templates"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/codes"
@@ -26,6 +28,20 @@ import (
 
 // onboardingSteps is the ordered wizard. checkout ('plan') is the mandatory gate for entering the app.
 var onboardingSteps = []string{"profile", "location", "plan", "payout"}
+
+// maxBusinessNameLen caps a restaurant/business name (BUG-03) — long enough for any real name, short
+// enough to keep receipts, QR pages and the dashboard sane.
+const maxBusinessNameLen = 80
+
+// ErrOnboardingInvalidInput is a sentinel the BillingSeam returns for a client-fixable checkout input
+// (unknown plan, invalid/unpriced cycle). SubscribeOnboarding maps it to a 400 body-validation rather
+// than a 500 server-fault (sprint 021 BUG-04 fix). The server adapter translates the subscription
+// module's own sentinels onto this one so the identity module never imports subscription.
+var ErrOnboardingInvalidInput = errors.New("identity: invalid onboarding checkout input")
+
+// ErrOnboardingBillingEmail is a sentinel for a billing email the payment provider can't deliver to.
+// SubscribeOnboarding maps it to a 422 on the email field (BUG-05), not a 500.
+var ErrOnboardingBillingEmail = errors.New("identity: billing email undeliverable")
 
 func nextStep(step string) string {
 	for i, s := range onboardingSteps {
@@ -66,6 +82,11 @@ func (s *service) CreateBusinessForIdentity(ctx context.Context, in OnboardingCr
 	name := strings.TrimSpace(in.BusinessName)
 	if name == "" {
 		return failFields[OnboardingBusinessView](CodeValidation, map[string]string{"businessName": "required"})
+	}
+	// Cap the length (BUG-03). Count runes, not bytes, so a non-Latin name isn't unfairly short. React
+	// escapes on render so the raw string is not an XSS vector, but an 80-char cap keeps names sane.
+	if utf8.RuneCountInString(name) > maxBusinessNameLen {
+		return failFields[OnboardingBusinessView](CodeValidation, map[string]string{"businessName": "must be 80 characters or fewer"})
 	}
 	ident, found, err := s.repo.GetIdentity(ctx, identityID)
 	if err != nil {
@@ -369,6 +390,14 @@ func (s *service) SubscribeOnboarding(ctx context.Context, in OnboardingSubscrib
 	}
 	hostedURL, err := s.billing.StartSubscription(ctx, businessID, plan, cycle, email)
 	if err != nil {
+		// A client-fixable input (unknown plan, invalid/unpriced cycle) is a 400, not a 500 (BUG-04).
+		if errors.Is(err, ErrOnboardingInvalidInput) {
+			return failFields[OnboardingCheckoutView](CodeValidation, map[string]string{"planCode": "unknown plan or cycle not available for this plan"})
+		}
+		// An undeliverable billing email is a 422 on the email field, not a 500 (BUG-05).
+		if errors.Is(err, ErrOnboardingBillingEmail) {
+			return failFields[OnboardingCheckoutView](CodeValidation, map[string]string{"email": "this email can’t receive mail — use another"})
+		}
 		return httpx.Err[OnboardingCheckoutView](httpx.NewFailure(CodePersist).WithDiagnostic("start subscription: " + err.Error()))
 	}
 	// Mark the mandatory checkout step done.

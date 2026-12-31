@@ -20,6 +20,15 @@ import (
 	"github.com/google/uuid"
 )
 
+// Sentinel errors for client-fixable onboarding-checkout inputs. The identity onboarding seam maps these
+// to a 400 body-validation (BUG-04 fix), distinct from a 500 server-fault for a real provider/DB failure.
+var (
+	ErrUnknownPlan            = errors.New("subscription: unknown plan")
+	ErrInvalidCycle           = errors.New("subscription: invalid billing cycle")
+	ErrCycleNotPriced         = errors.New("subscription: plan is not priced for this cycle")
+	ErrBillingEmailUndeliverable = errors.New("subscription: billing email cannot receive mail")
+)
+
 type service struct {
 	repo     Repository
 	provider Provider
@@ -649,20 +658,52 @@ func (s *service) HasPlatformPlan(ctx context.Context, businessID uuid.UUID) (bo
 // for Bachs); the first real charge is at trial_ends_at. Idempotent-ish: a business that already has a
 // platform_plan sub is left as-is and its hosted URL is empty (nothing to add).
 func (s *service) StartOnboardingTrial(ctx context.Context, businessID uuid.UUID, planCode, cycle, email string) (string, error) {
-	if _, found, err := s.repo.GetForBusinessPurpose(ctx, businessID, PurposePlatformPlan); err != nil {
+	// Idempotency guard (BUG-06): only a USABLE existing platform-plan sub blocks a second one. An orphan
+	// pending_setup with NO card (a prior attempt where CreateCardSetup failed AFTER the row was created)
+	// must NOT strand the business — reuse that row and open a fresh card session on it instead of
+	// returning an empty URL forever. A cancelled sub never blocks.
+	if existing, found, err := s.repo.GetForBusinessPurpose(ctx, businessID, PurposePlatformPlan); err != nil {
 		return "", err
-	} else if found {
-		return "", nil // already has a platform-plan subscription — don't create a second
+	} else if found && existing.Status != StatusCancelled {
+		orphan := existing.Status == StatusPendingSetup && existing.CardCustomerRef == nil && existing.CardAuthRef == nil
+		if !orphan {
+			return "", nil // a real, usable platform-plan sub already exists — don't create a second
+		}
+		// Reuse the orphan: re-open a card session on it (validate inputs first, below).
+		if !validCycle(cycle) {
+			return "", ErrInvalidCycle
+		}
+		plan, ok, perr := s.repo.GetPlanByCode(ctx, strings.TrimSpace(planCode))
+		if perr != nil {
+			return "", perr
+		}
+		if !ok {
+			return "", ErrUnknownPlan
+		}
+		if priceForCycle(plan, cycle).Amount() <= 0 {
+			return "", ErrCycleNotPriced
+		}
+		prov, perr := s.provider.Payment(ctx)
+		if perr != nil {
+			return "", perr
+		}
+		return s.openCardSetup(ctx, businessID, existing.ID, prov, email)
 	}
+	// Validate cycle + plan up front and return sentinel errors so the caller maps them to a 400
+	// (BUG-04 fix). An invalid cycle is a client error, not a silent coerce-to-monthly.
 	if !validCycle(cycle) {
-		cycle = CycleMonthly
+		return "", ErrInvalidCycle
 	}
 	plan, found, err := s.repo.GetPlanByCode(ctx, strings.TrimSpace(planCode))
 	if err != nil {
 		return "", err
 	}
 	if !found {
-		return "", errors.New("unknown plan: " + planCode)
+		return "", ErrUnknownPlan
+	}
+	// The plan must be priced for this cycle (a plan may not offer every cycle).
+	if priceForCycle(plan, cycle).Amount() <= 0 {
+		return "", ErrCycleNotPriced
 	}
 	trialEnds := s.now().AddDate(0, trialMonths, 0)
 	prov, err := s.provider.Payment(ctx)
@@ -677,22 +718,46 @@ func (s *service) StartOnboardingTrial(ctx context.Context, businessID uuid.UUID
 	if err != nil {
 		return "", err
 	}
-	// Open the hosted add-card session (ChargeNow = 0 — the trial means no charge now).
+	return s.openCardSetup(ctx, businessID, created.ID, prov, email)
+}
+
+// openCardSetup opens the hosted add-card session for a pending_setup platform-plan sub and stores any
+// synchronously-returned card auth. Bachs has no zero-amount NGN card-save (min ₦100), so the trial takes
+// a ₦100 VERIFY HOLD as ChargeNow; it is REFUNDED once the card lands (HandleCardSetupWebhook), leaving
+// the owner net ₦0 with a card on file. The first real charge is at trial_ends_at. The `verifyHold`
+// metadata flag tells the card-setup handler to refund (not book) this charge. Used by both the
+// fresh-create and the orphan-reuse paths (BUG-06).
+func (s *service) openCardSetup(ctx context.Context, businessID, subID uuid.UUID, prov providers.PaymentProvider, email string) (string, error) {
 	setup, err := prov.CreateCardSetup(ctx, providers.CardSetupReq{
-		Reference: created.ID.String(), Email: strings.TrimSpace(email), ChargeNow: money.Zero(money.NGN),
-		Metadata: map[string]string{"businessId": businessID.String(), "subscriptionId": created.ID.String(), "purpose": PurposePlatformPlan},
+		Reference: subID.String(), Email: strings.TrimSpace(email),
+		ChargeNow: money.New(onboardingVerifyHoldMinor, money.NGN),
+		Metadata: map[string]string{
+			"businessId": businessID.String(), "subscriptionId": subID.String(),
+			"purpose": PurposePlatformPlan, "verifyHold": "true",
+		},
 	})
 	if err != nil {
+		// Surface a known, client-fixable provider error (an undeliverable billing email) as a sentinel so
+		// the onboarding caller returns a clean 422 on the email field, not a 500 (BUG-05).
+		if providers.ProviderErrorCode(err) == "EMAIL_NOT_DELIVERABLE" {
+			return "", ErrBillingEmailUndeliverable
+		}
 		return "", errors.New("card setup: " + err.Error())
+	}
+	// Park the hosted checkout id (chk_...) so the card-setup webhook can look the charge up and refund the
+	// ₦100 verify hold (BUG-06b: the payment_method.saved event carries only cust_/pm_, NOT the ch_ refund
+	// key — the refund key is resolved via VerifyCharge(chk_) → charge.payment_id).
+	if setup.Reference != "" {
+		_ = s.repo.SetPendingCharge(ctx, subID, setup.Reference)
 	}
 	// A synchronous provider (mock) returns an AuthRef now → store the card-on-file so the trial sub has a
 	// card for the first charge at trial_ends_at. It stays pending_setup (the grace window is the trial).
 	if setup.AuthRef != "" {
-		if _, err := s.repo.SetCardAuth(ctx, businessID, created.ID, setup.AuthRef, setup.CustomerRef, prov.Name()); err != nil {
+		if _, err := s.repo.SetCardAuth(ctx, businessID, subID, setup.AuthRef, setup.CustomerRef, prov.Name()); err != nil {
 			return "", err
 		}
 	} else if setup.CustomerRef != "" {
-		if _, err := s.repo.SetCardAuth(ctx, businessID, created.ID, "", setup.CustomerRef, prov.Name()); err != nil {
+		if _, err := s.repo.SetCardAuth(ctx, businessID, subID, "", setup.CustomerRef, prov.Name()); err != nil {
 			return "", err
 		}
 	}
@@ -872,6 +937,41 @@ func (s *service) HandleCardSetupWebhook(ctx context.Context, ev providers.Webho
 	if sub.CardCustomerRef != nil {
 		custRef = *sub.CardCustomerRef // stashed synchronously at Start
 	}
+
+	// Onboarding TRIAL path (sprint 021): the card-setup charge was a ₦100 VERIFY HOLD, not the first
+	// payment. The sub must STAY in its trial grace window (pending_setup + trial_ends_at), the card is
+	// saved for the first real charge at trial_ends_at, and the hold is REFUNDED so the owner is net ₦0.
+	if sub.TrialEndsAt != nil && s.now().Before(*sub.TrialEndsAt) {
+		if _, err := s.repo.SetCardAuth(ctx, sub.BusinessID, sub.ID, authRef, custRef, sub.Provider); err != nil {
+			return err
+		}
+		// Refund the ₦100 verify hold so the trial is net ₦0. The payment_method.saved event carries only
+		// cust_/pm_ (NOT the ch_ refund key), so resolve the real charge id from the parked checkout id
+		// (chk_, stored at openCardSetup) via VerifyCharge → charge.payment_id. Best-effort + idempotent
+		// (a stable per-sub reference); a refund failure must never strand the saved card.
+		if prov, perr := s.provider.Payment(ctx); perr == nil && sub.PendingChargeRef != nil {
+			chk := strings.TrimSpace(*sub.PendingChargeRef)
+			chargeID := strings.TrimSpace(ev.ChargeID) // some providers do carry the ch_ directly
+			if chk != "" && (chargeID == "" || !strings.HasPrefix(chargeID, "ch_")) {
+				if cr, verr := prov.VerifyCharge(ctx, chk); verr == nil && strings.HasPrefix(cr.ChargeID, "ch_") {
+					chargeID = cr.ChargeID
+				}
+			}
+			if strings.HasPrefix(chargeID, "ch_") {
+				if _, rerr := prov.Refund(ctx, providers.RefundReq{
+					ProviderRef: chargeID,
+					Amount:      money.New(onboardingVerifyHoldMinor, money.NGN),
+					Reference:   "verifyhold-refund:" + sub.ID.String(),
+				}); rerr != nil {
+					s.log.Warn("onboarding verify-hold refund failed (card still saved)", "subscription", sub.ID, "charge", chargeID, "err", rerr.Error())
+				} else {
+					_ = s.repo.SetPendingCharge(ctx, sub.ID, "") // refunded — clear the parked checkout id
+				}
+			}
+		}
+		return nil // trial stays pending_setup; first real charge is at trial_ends_at
+	}
+
 	plan, _, _ := s.repo.GetPlan(ctx, sub.PlanID)
 	// The setup charge already happened at the provider (the hosted checkout); here we record it in the
 	// books + activate. ChargeNow = what the hosted checkout collected. The event carries it when

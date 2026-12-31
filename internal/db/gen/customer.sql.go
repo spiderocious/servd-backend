@@ -57,8 +57,8 @@ func (q *Queries) CountCustomers(ctx context.Context, arg CountCustomersParams) 
 
 const customerUsualTable = `-- name: CustomerUsualTable :one
 SELECT
-  ((ARRAY_AGG(t.label ORDER BY cnt DESC))[1])::text         AS usual_table,
-  ((ARRAY_AGG(cnt ORDER BY cnt DESC))[1])::bigint           AS usual_table_visits,
+  (COALESCE(((ARRAY_AGG(t.label ORDER BY cnt DESC))[1])::text, ''))::text   AS usual_table,
+  (COALESCE(((ARRAY_AGG(cnt ORDER BY cnt DESC))[1])::bigint, 0))::bigint     AS usual_table_visits,
   COALESCE(SUM(CASE WHEN t.label IS NULL THEN cnt ELSE 0 END), 0)::bigint AS takeaway_visits
 FROM (
   SELECT o.table_id, t.label, COUNT(*)::bigint AS cnt

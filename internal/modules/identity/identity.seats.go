@@ -43,6 +43,24 @@ func (s *service) prospectiveSet(ctx context.Context, businessID uuid.UUID, role
 	return access.Resolve(asg, access.ResolveOpts{Owner: owner}), owner, nil
 }
 
+// seatLimitMap reads every seat limit up front, OUTSIDE any transaction. The plan lookup uses its own database
+// connection; doing it while a transaction holds one starves the pool under load (QA found 20 parallel
+// invites deadlocking for 20 s each).
+func (s *service) seatLimitMap(ctx context.Context, businessID uuid.UUID) map[string]int64 {
+	out := map[string]int64{}
+	if s.seats == nil {
+		return out
+	}
+	for _, key := range seatKey {
+		if l, err := s.seats.LimitFor(ctx, businessID, key); err == nil {
+			out[key] = l
+		} else {
+			out[key] = -1 // plan unreadable: do not block on a read error
+		}
+	}
+	return out
+}
+
 // checkSeats refuses a change that would give someone a seat the plan has no room for. Only NEW seats are
 // checked: people who already hold one keep it when a plan shrinks (D22-10: block new, keep existing). The
 // owner never takes a seat (D22-35).
@@ -55,9 +73,16 @@ func (s *service) checkSeats(ctx context.Context, businessID, userID uuid.UUID, 
 		if !want.Has(perm) || have.Has(perm) {
 			continue
 		}
-		limit, err := s.seats.LimitFor(ctx, businessID, key)
-		if err != nil || limit < 0 {
-			continue // unlimited, or the plan could not be read: do not block on a read error
+		limit, known := s.seatLim[key]
+		if !known {
+			l, err := s.seats.LimitFor(ctx, businessID, key)
+			if err != nil {
+				continue
+			}
+			limit = l
+		}
+		if limit < 0 {
+			continue // unlimited (or the plan could not be read: do not block on a read error)
 		}
 		users, err := s.repo.ListUsers(ctx, businessID)
 		if err != nil {

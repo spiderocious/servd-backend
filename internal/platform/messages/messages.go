@@ -18,6 +18,8 @@ var (
 			// platform / request
 			"request.ok":                   "OK",
 			"request.malformed":            "We couldn't read that request.",
+			"request.too_large":            "That request is too large.",
+			"request.unstorable":           "That contains a character we can't store.",
 			"request.validation":           "Some fields need another look.",
 			"request.not_found":            "Not found.",
 			"request.rate_limited":         "Too many requests. Please wait a moment and try again.",

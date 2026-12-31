@@ -68,6 +68,8 @@ type service struct {
 	billing BillingSeam
 	// seats caps how many people may open the Kitchen/Waiter apps (plan limits, D22-10/16). nil ⇒ unlimited.
 	seats SeatLimits
+	// seatLim holds seat limits fetched before a transaction began (see seatLimitMap); nil = look them up.
+	seatLim map[string]int64
 	// geo resolves a login IP to a human location for the signed-in-devices list (owner gap d). It
 	// defaults to a no-op (location stays null); a real provider is opt-in and never blocks login.
 	geo geoip.Resolver
@@ -1480,13 +1482,22 @@ func (s *service) CreateStaff(ctx context.Context, businessID uuid.UUID, in Staf
 		created        UserRow
 		identityLinked bool // true ⇒ the email already had an identity (send a "you were added" notice, D13)
 	)
+	var seatLim map[string]int64
+	if s.seats != nil {
+		seatLim = s.seatLimitMap(ctx, businessID)
+	}
 	err = s.repo.Tx(ctx, func(r Repository) error {
 		if s.seats != nil {
 			if lerr := r.LockSeats(ctx, businessID); lerr != nil {
 				return fmt.Errorf("lock seats: %w", lerr)
 			}
-			if want, wantOwner, perr := s.prospectiveSet(ctx, businessID, seatIDs, nil, nil); perr == nil {
-				if f := s.checkSeats(ctx, businessID, uuid.Nil, want, wantOwner); f != nil {
+			// The checks run on THIS transaction's connection: opening a second pool connection while the lock is
+			// held starves the pool under load (QA found 20 parallel invites hanging for 20 s each).
+			s2 := *s
+			s2.repo = r
+			s2.seatLim = seatLim
+			if want, wantOwner, perr := s2.prospectiveSet(ctx, businessID, seatIDs, nil, nil); perr == nil {
+				if f := s2.checkSeats(ctx, businessID, uuid.Nil, want, wantOwner); f != nil {
 					return &seatRefusal{f: *f}
 				}
 			}
@@ -1570,12 +1581,14 @@ func (s *service) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID,
 	// and the write are one serialized step (two parallel edits cannot both take the last seat).
 	if s.seats != nil && (in.RoleID != nil || in.RoleIDs != nil || in.Extras != nil || in.Removals != nil) {
 		var out httpx.ServiceResult[UserView]
+		lim := s.seatLimitMap(ctx, businessID)
 		if err := s.repo.Tx(ctx, func(r Repository) error {
 			if lerr := r.LockSeats(ctx, businessID); lerr != nil {
 				return lerr
 			}
 			s2 := *s
 			s2.repo = r
+			s2.seatLim = lim
 			out = s2.updateStaff(ctx, businessID, userID, in)
 			return nil
 		}); err != nil {

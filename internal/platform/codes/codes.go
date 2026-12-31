@@ -128,6 +128,10 @@ var (
 	// ReqMalformed — malformed JSON / unparseable body is a client 400, never a 500 (RFC §4a-env, §12f.iii).
 	ReqMalformed = New("SV-REQ-ERR-0001", "request.malformed", SevBodyValidation, http.StatusBadRequest)
 	// ReqValidation — a well-formed body that fails field validation.
+	// ReqTooLarge — a request body over the cap (QA, sprint 022: a 12 MB JSON body used to be accepted whole).
+	ReqTooLarge = New("SV-REQ-ERR-0013", "request.too_large", SevBodyValidation, http.StatusRequestEntityTooLarge)
+	// ReqUnstorable — the request carries a NUL character, which no text column can store (it used to be a 500).
+	ReqUnstorable = New("SV-REQ-ERR-0014", "request.unstorable", SevBodyValidation, http.StatusUnprocessableEntity)
 	ReqValidation = New("SV-REQ-ERR-0002", "request.validation", SevBodyValidation, http.StatusUnprocessableEntity)
 	// NotFound — generic route/resource not found.
 	NotFound = New("SV-REQ-ERR-0404", "request.not_found", SevNotFound, http.StatusNotFound)
