@@ -568,3 +568,11 @@ func TestVariationSetValidation(t *testing.T) {
 		t.Fatal("creating a set under a foreign/unknown group should fail (tenant scope)")
 	}
 }
+
+func (f *fakeRepo) ItemRefsOK(ctx context.Context, b, g uuid.UUID, in ItemInput) (bool, error) {
+	return true, nil
+}
+
+func (f *fakeRepo) BranchInBusiness(ctx context.Context, b, br uuid.UUID) (bool, error) {
+	return true, nil
+}

@@ -62,6 +62,7 @@ var (
 	CodeSessionNotFound = codes.New("SV-ORD-ERR-0012", "order.session_not_found", codes.SevNotFound, http.StatusNotFound)
 	CodeLineNotFound    = codes.New("SV-ORD-ERR-0013", "order.line_not_found", codes.SevNotFound, http.StatusNotFound)
 	CodeStationNotFound = codes.New("SV-ORD-ERR-0014", "order.station_not_found", codes.SevNotFound, http.StatusNotFound)
+	CodeTablePaused     = codes.New("SV-ORD-ERR-0051", "order.table_paused", codes.SevBusinessRule, http.StatusConflict)
 	CodeTableNotFound   = codes.New("SV-ORD-ERR-0015", "order.table_not_found", codes.SevNotFound, http.StatusNotFound)
 
 	// ---- failures: capability not wired ----
@@ -110,6 +111,7 @@ func init() {
 		"order.staff_placed":            "Order added.",
 		"order.station_not_found":       "We couldn't find that station.",
 		"order.table_not_found":         "We couldn't find that table.",
+		"order.table_paused":            "This table isn't taking orders right now. Please ask a member of staff.",
 		"order.staff_order_unavailable": "Taking orders on behalf of a table isn't available right now.",
 		"order.ticket_list":             "OK",
 		"order.ticket_detail":           "OK",
@@ -149,7 +151,7 @@ func requiredMessageKeys() []string {
 		"order.session_opened", "order.session_detail", "order.session_closed",
 		"order.floor", "order.session_updated",
 		"order.station_list", "order.station_saved", "order.station_updated", "order.station_removed",
-		"order.ticket_routed", "order.staff_placed", "order.station_not_found", "order.table_not_found",
+		"order.ticket_routed", "order.staff_placed", "order.station_not_found", "order.table_not_found", "order.table_paused",
 		"order.staff_order_unavailable",
 		"order.ticket_list", "order.ticket_detail", "order.ticket_started", "order.ticket_ready", "order.line_done",
 		"order.validation", "order.empty", "order.bad_qty",

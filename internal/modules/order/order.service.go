@@ -269,6 +269,10 @@ func (s *service) placeInScope(ctx context.Context, scope GuestScope, req PlaceO
 		return failFields[OrderView](CodeValidation, map[string]string{"guestEmail": "must be a valid email address"})
 	}
 
+	// QA (sprint 022): a paused or inactive table does not take new orders.
+	if st, serr := s.repo.TableStatus(ctx, scope.BusinessID, scope.TableID); serr == nil && st != "" && st != "active" {
+		return fail[OrderView](CodeTablePaused)
+	}
 	// Sprint 019 S1: the order's payment mode follows the table's pay_timing ("before" ⇒ prepaid via
 	// the existing hosted_url checkout; "after" ⇒ today's dine-in default). A read failure falls back
 	// to "after" so placement never breaks on this.
@@ -1014,6 +1018,11 @@ func (s *service) OpenSession(ctx context.Context, businessID, branchID uuid.UUI
 	tableID, err := uuid.Parse(strings.TrimSpace(req.TableID))
 	if err != nil {
 		return failFields[SessionView](CodeValidation, map[string]string{"tableId": "invalid"})
+	}
+	if ok, cerr := s.repo.TableInBranch(ctx, businessID, branchID, tableID); cerr != nil {
+		return persist[SessionView]("check table", cerr)
+	} else if !ok {
+		return failFields[SessionView](CodeValidation, map[string]string{"tableId": "unknown table"})
 	}
 	// reuse an already-open session for the table rather than stacking a second one.
 	if existing, found, err := s.repo.GetOpenSessionForTable(ctx, tableID); err == nil && found {

@@ -420,6 +420,9 @@ const (
 	PermWaiterNotificationsToggle      Perm = "waiter.notifications.toggle"
 	PermWaiterOrdersFilter             Perm = "waiter.orders.filter"
 	PermWaiterSeatWalkIn               Perm = "waiter.seat-walk-in"
+	PermAdminRolesCreate               Perm = "admin.roles.create"
+	PermAdminRolesList                 Perm = "admin.roles.list"
+	PermAdminRolesUpdate               Perm = "admin.roles.update"
 )
 
 var all = []Permission{
@@ -840,4 +843,7 @@ var all = []Permission{
 	{Key: "waiter.notifications.toggle", Label: "Turn notifications on / off", Kind: "self", Domain: "waiter", Apps: []string{"waiter"}, Effect: "lock", CodeNo: 415, Server: false, Grantable: true, Baseline: false, Revocable: true, Protected: false, Requires: ""},
 	{Key: "waiter.orders.filter", Label: "Filter orders (In kitchen / Ready to serve / Served)", Kind: "query", Domain: "waiter", Apps: []string{"waiter"}, Effect: "hide", CodeNo: 416, Server: false, Grantable: false, Baseline: false, Revocable: true, Protected: false, Requires: ""},
 	{Key: "waiter.seat-walk-in", Label: "Seat a walk-in (note guests, ask a manager to open the table)", Kind: "act", Domain: "waiter", Apps: []string{"waiter"}, Effect: "lock", CodeNo: 417, Server: false, Grantable: true, Baseline: false, Revocable: true, Protected: false, Requires: ""},
+	{Key: "admin.roles.create", Label: "Create an operator role", Kind: "act", Domain: "admin", Apps: []string{"admin"}, Effect: "lock", CodeNo: 418, Server: true, Grantable: true, Baseline: false, Revocable: true, Protected: false, Requires: ""},
+	{Key: "admin.roles.list", Label: "See operator roles", Kind: "view", Domain: "admin", Apps: []string{"admin"}, Effect: "hide", CodeNo: 419, Server: true, Grantable: true, Baseline: false, Revocable: true, Protected: false, Requires: ""},
+	{Key: "admin.roles.update", Label: "Edit or reset an operator role", Kind: "act", Domain: "admin", Apps: []string{"admin"}, Effect: "lock", CodeNo: 420, Server: true, Grantable: true, Baseline: false, Revocable: true, Protected: false, Requires: ""},
 }

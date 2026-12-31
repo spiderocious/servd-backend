@@ -1,6 +1,7 @@
 package access
 
 import (
+	"servd/backend/internal/cosmos/catalogue"
 	"testing"
 
 	c "servd/backend/internal/cosmos/catalogue"
@@ -200,4 +201,22 @@ func pad4(n int) string {
 	}
 	out := "0000" + string(r)
 	return out[len(out)-4:]
+}
+
+func TestResolve_QueryPermissionsComeWithAScreenPermissionInTheirDomain(t *testing.T) {
+	// table.slug.check and tax.preview are query permissions (not grantable). Holding any table / tax
+	// permission implies them; holding something in an unrelated domain does not.
+	tableHolder := Resolve(Assignment{Roles: [][]catalogue.Perm{{catalogue.PermTableCreate}}}, ResolveOpts{})
+	if !tableHolder.Has(catalogue.PermTableSlugCheck) {
+		t.Fatal("a table.create holder should get table.slug.check")
+	}
+	if tableHolder.Has(catalogue.PermTaxPreview) {
+		t.Fatal("table.create must not imply tax.preview")
+	}
+	none := Resolve(Assignment{}, ResolveOpts{})
+	if none.Has(catalogue.PermTableSlugCheck) {
+		t.Fatal("nobody gets query permissions for free")
+	}
+	removed := Resolve(Assignment{Roles: [][]catalogue.Perm{{catalogue.PermTableCreate}}, Removals: []catalogue.Perm{catalogue.PermTableSlugCheck}}, ResolveOpts{})
+	_ = removed // removal of a non-grantable query perm is allowed by the engine; asserted by the live matrix
 }

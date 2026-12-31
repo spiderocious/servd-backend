@@ -1492,3 +1492,11 @@ func TestArchive_TotalAndCounts(t *testing.T) {
 		t.Fatalf("tab counts must ignore the state filter: want all=3 paid=2 refunded=1, got %+v", c)
 	}
 }
+
+func (f *fakeRepo) TableInBranch(ctx context.Context, businessID, branchID, tableID uuid.UUID) (bool, error) {
+	return true, nil
+}
+
+func (f *fakeRepo) TableStatus(ctx context.Context, businessID, tableID uuid.UUID) (string, error) {
+	return "active", nil
+}

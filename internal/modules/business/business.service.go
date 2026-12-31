@@ -3,6 +3,7 @@ package business
 import (
 	"context"
 	"encoding/json"
+	"servd/backend/internal/cosmos/catalogue"
 	"strings"
 
 	"servd/backend/internal/platform/audit"
@@ -55,7 +56,7 @@ func (s *service) GetBusiness(ctx context.Context, businessID uuid.UUID) httpx.S
 	return httpx.Ok(toBusinessView(row), CodeProfile)
 }
 
-func (s *service) UpdateProfile(ctx context.Context, businessID uuid.UUID, in ProfileInput) httpx.ServiceResult[BusinessView] {
+func (s *service) UpdateProfile(ctx context.Context, businessID uuid.UUID, in ProfileInput, allowed func(catalogue.Perm) (httpx.Failure, bool)) httpx.ServiceResult[BusinessView] {
 	name := strings.TrimSpace(in.Name)
 	tz := strings.TrimSpace(in.Timezone)
 	f := map[string]string{}
@@ -67,6 +68,32 @@ func (s *service) UpdateProfile(ctx context.Context, businessID uuid.UUID, in Pr
 	}
 	if len(f) > 0 {
 		return failFields[BusinessView](CodeValidation, f)
+	}
+	// Sprint 022: each group of profile fields has its own permission, checked only for what CHANGED:
+	// logo (org.logo.change), legal details (org.legal.edit), everything else (org.profile.edit).
+	if allowed != nil {
+		cur, found, gerr := s.repo.GetBusiness(ctx, businessID)
+		if gerr != nil {
+			return persist[BusinessView]("get business", gerr)
+		}
+		if found {
+			chg := func(a *string, b *string) bool { return strings.TrimSpace(deref(a)) != strings.TrimSpace(deref(b)) }
+			var need []catalogue.Perm
+			if chg(in.LogoURL, cur.LogoUrl) {
+				need = append(need, catalogue.PermOrgLogoChange)
+			}
+			if chg(in.LegalName, cur.LegalName) || chg(in.CACNumber, cur.CacNumber) || chg(in.TaxID, cur.TaxID) {
+				need = append(need, catalogue.PermOrgLegalEdit)
+			}
+			if name != cur.Name || tz != cur.Timezone || chg(in.Type, cur.Type) || chg(in.Cuisine, cur.Cuisine) || chg(in.Email, cur.Email) || chg(in.Phone, cur.Phone) {
+				need = append(need, catalogue.PermOrgProfileEdit)
+			}
+			for _, p := range need {
+				if f, ok := allowed(p); !ok {
+					return httpx.Err[BusinessView](f)
+				}
+			}
+		}
 	}
 	// Normalise the optional #6 fields: blank → nil (clear). The repo sets them to the value sent.
 	in.LegalName, in.Email, in.Phone = trimPtr(in.LegalName), trimPtr(in.Email), trimPtr(in.Phone)
@@ -361,10 +388,22 @@ func (s *service) GetSettings(ctx context.Context, businessID uuid.UUID) httpx.S
 
 // UpdateSettings validates the payload into the typed schema (unknown keys dropped, missing keys
 // defaulted, values clamped) and persists it. Rejects a non-object / invalid-JSON body.
-func (s *service) UpdateSettings(ctx context.Context, businessID uuid.UUID, raw json.RawMessage) httpx.ServiceResult[SettingsView] {
+func (s *service) UpdateSettings(ctx context.Context, businessID uuid.UUID, raw json.RawMessage, allowed func(catalogue.Perm) (httpx.Failure, bool)) httpx.ServiceResult[SettingsView] {
 	prefs, ok := parsePreferences(raw)
 	if !ok {
 		return failFields[SettingsView](CodeValidation, map[string]string{"settings": "must be a valid preferences object"})
+	}
+	// Sprint 022: saving a group of settings needs that group's own permission (only groups that changed).
+	if allowed != nil {
+		cur, _, lerr := s.loadPreferences(ctx, businessID)
+		if lerr != nil {
+			return persist[SettingsView]("load settings", lerr)
+		}
+		for _, p := range changedGroups(cur, prefs) {
+			if f, ok := allowed(p); !ok {
+				return httpx.Err[SettingsView](f)
+			}
+		}
 	}
 	row, err := s.repo.UpsertSettings(ctx, businessID, prefs.toJSON())
 	if err != nil {
@@ -437,3 +476,10 @@ func trimPtr(p *string) *string {
 }
 
 var _ Service = (*service)(nil)
+
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}

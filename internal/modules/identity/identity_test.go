@@ -18,24 +18,25 @@ import (
 // ---- fakes: an in-memory Repository, a scriptable OTP store, a stub provider resolver ----
 
 type fakeRepo struct {
-	users     map[uuid.UUID]UserRow
-	emails    map[string]uuid.UUID // lower(email) -> user id
-	roles     map[uuid.UUID]RoleRow
-	branches  map[uuid.UUID]BranchRow
-	creds     map[uuid.UUID]CredentialRow
-	sessions  map[uuid.UUID]SessionRow
-	byRefresh map[string]uuid.UUID
-	tokens    map[string]TableTokenRow
-	userBranches map[uuid.UUID][]uuid.UUID // #11 staff branch sets
-	identities map[uuid.UUID]IdentityRow        // sprint 021: the person
-	identEmail map[string]uuid.UUID             // lower(email) -> identity id
-	identCreds map[uuid.UUID]CredentialRow      // identity-keyed credentials
-	onboarding map[uuid.UUID]OnboardingProgressRow // sprint 021 wizard progress
-	customN   int64
-	mroles    map[uuid.UUID][]uuid.UUID
-	grants    map[uuid.UUID][]GrantRow
-	failPersist bool
-	events    []string // outbox event kinds enqueued (for assertions)
+	byPrev       map[string]uuid.UUID // replaced refresh hash -> session (reuse detection)
+	users        map[uuid.UUID]UserRow
+	emails       map[string]uuid.UUID // lower(email) -> user id
+	roles        map[uuid.UUID]RoleRow
+	branches     map[uuid.UUID]BranchRow
+	creds        map[uuid.UUID]CredentialRow
+	sessions     map[uuid.UUID]SessionRow
+	byRefresh    map[string]uuid.UUID
+	tokens       map[string]TableTokenRow
+	userBranches map[uuid.UUID][]uuid.UUID           // #11 staff branch sets
+	identities   map[uuid.UUID]IdentityRow           // sprint 021: the person
+	identEmail   map[string]uuid.UUID                // lower(email) -> identity id
+	identCreds   map[uuid.UUID]CredentialRow         // identity-keyed credentials
+	onboarding   map[uuid.UUID]OnboardingProgressRow // sprint 021 wizard progress
+	customN      int64
+	mroles       map[uuid.UUID][]uuid.UUID
+	grants       map[uuid.UUID][]GrantRow
+	failPersist  bool
+	events       []string // outbox event kinds enqueued (for assertions)
 }
 
 func newFakeRepo() *fakeRepo {
@@ -44,9 +45,9 @@ func newFakeRepo() *fakeRepo {
 		roles: map[uuid.UUID]RoleRow{}, creds: map[uuid.UUID]CredentialRow{},
 		branches: map[uuid.UUID]BranchRow{},
 		sessions: map[uuid.UUID]SessionRow{}, byRefresh: map[string]uuid.UUID{},
-		tokens: map[string]TableTokenRow{},
+		tokens:       map[string]TableTokenRow{},
 		userBranches: map[uuid.UUID][]uuid.UUID{},
-		identities: map[uuid.UUID]IdentityRow{}, identEmail: map[string]uuid.UUID{},
+		identities:   map[uuid.UUID]IdentityRow{}, identEmail: map[string]uuid.UUID{},
 		identCreds: map[uuid.UUID]CredentialRow{},
 	}
 }
@@ -123,6 +124,13 @@ func (f *fakeRepo) SetMembershipRoles(ctx context.Context, userID uuid.UUID, rol
 		f.mroles = map[uuid.UUID][]uuid.UUID{}
 	}
 	f.mroles[userID] = append([]uuid.UUID(nil), roleIDs...)
+	if u, ok := f.users[userID]; ok { // the primary-role pointer follows the first role (or clears)
+		u.RoleID = pgtype.UUID{}
+		if len(roleIDs) > 0 {
+			u.RoleID = pgtype.UUID{Bytes: roleIDs[0], Valid: true}
+		}
+		f.users[userID] = u
+	}
 	return nil
 }
 func (f *fakeRepo) MembershipGrants(ctx context.Context, userID uuid.UUID) ([]GrantRow, error) {
@@ -154,7 +162,9 @@ func (f *fakeRepo) DeleteMembershipGrant(ctx context.Context, userID uuid.UUID, 
 	f.grants[userID] = out
 	return nil
 }
-func (f *fakeRepo) SetStatusNote(ctx context.Context, userID uuid.UUID, note *string) error { return nil }
+func (f *fakeRepo) SetStatusNote(ctx context.Context, userID uuid.UUID, note *string) error {
+	return nil
+}
 func (f *fakeRepo) CountMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) (int64, error) {
 	var n int64
 	for _, u := range f.users {
@@ -281,6 +291,10 @@ func (f *fakeRepo) CreateUser(ctx context.Context, p NewUser) (UserRow, error) {
 	u := UserRow{ID: uuid.New(), BusinessID: p.BusinessID, IdentityID: p.IdentityID, Name: p.Name, Email: p.Email, Phone: p.Phone, Status: "active"}
 	if p.RoleID != nil {
 		u.RoleID = pgtype.UUID{Bytes: *p.RoleID, Valid: true}
+		if f.mroles == nil {
+			f.mroles = map[uuid.UUID][]uuid.UUID{}
+		}
+		f.mroles[u.ID] = []uuid.UUID{*p.RoleID} // CreateUser writes the membership_roles row too
 	}
 	if p.HomeBranchID != nil {
 		u.HomeBranchID = pgtype.UUID{Bytes: *p.HomeBranchID, Valid: true}
@@ -437,14 +451,33 @@ func (f *fakeRepo) GetSessionByRefresh(ctx context.Context, refreshHash string) 
 	}
 	return f.sessions[id], true, nil
 }
-func (f *fakeRepo) RotateSession(ctx context.Context, id uuid.UUID, newHash string, expiresAt time.Time) (SessionRow, error) {
+func (f *fakeRepo) RotateSession(ctx context.Context, id uuid.UUID, oldHash, newHash string, expiresAt time.Time) (SessionRow, bool, error) {
 	s := f.sessions[id]
+	if s.RefreshHash != oldHash { // compare-and-swap lost
+		return SessionRow{}, false, nil
+	}
 	delete(f.byRefresh, s.RefreshHash)
+	if f.byPrev == nil {
+		f.byPrev = map[string]uuid.UUID{}
+	}
+	f.byPrev[oldHash] = id
 	s.RefreshHash = newHash
 	s.ExpiresAt = expiresAt
 	f.sessions[id] = s
 	f.byRefresh[newHash] = id
-	return s, nil
+	return s, true, nil
+}
+func (f *fakeRepo) SessionByPrevRefresh(ctx context.Context, prevHash string) (SessionRow, bool, error) {
+	id, ok := f.byPrev[prevHash]
+	if !ok {
+		return SessionRow{}, false, nil
+	}
+	s, live := f.sessions[id]
+	return s, live, nil
+}
+func (f *fakeRepo) RevokeSessionByID(ctx context.Context, id uuid.UUID) error {
+	delete(f.sessions, id)
+	return nil
 }
 func (f *fakeRepo) RevokeSession(ctx context.Context, id, userID uuid.UUID) error {
 	if s, ok := f.sessions[id]; ok && s.UserID == userID {
@@ -1435,3 +1468,28 @@ func (f *fakeRepo) SetRoleTemplate(ctx context.Context, businessID, roleID uuid.
 	}
 	return nil
 }
+
+// QA (sprint 022): replaying an already-rotated refresh token is token reuse: it fails AND kills the session,
+// so the token the legitimate client holds stops working too.
+func TestRefresh_ReuseOfARotatedTokenRevokesTheSession(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(repo, &fakeOTP{code: "111111"}, stubProviders{})
+	su := svc.Signup(context.Background(), SignupInputWithCode{SignupInput: SignupInput{OwnerName: "Ada", Email: "ada@shop.com", BusinessName: "Shop"}, Code: "111111"})
+	if !su.IsOk() {
+		t.Fatalf("signup: %s", su.Failure().Code.Identity)
+	}
+	first := su.Value().Tokens.Refresh
+	r1 := svc.Refresh(context.Background(), RefreshInput{RefreshToken: first})
+	if !r1.IsOk() {
+		t.Fatalf("first refresh must work: %v", r1.Failure())
+	}
+	second := r1.Value().Tokens.Refresh
+	if replay := svc.Refresh(context.Background(), RefreshInput{RefreshToken: first}); replay.IsOk() {
+		t.Fatalf("replaying the old token must fail")
+	}
+	if after := svc.Refresh(context.Background(), RefreshInput{RefreshToken: second}); after.IsOk() {
+		t.Fatalf("the session must be revoked by the replay, so the newer token fails too")
+	}
+}
+
+func (f *fakeRepo) LockSeats(ctx context.Context, businessID uuid.UUID) error { return nil }

@@ -2,6 +2,8 @@ package business
 
 import (
 	"io"
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"strconv"
 	"time"
 
@@ -71,7 +73,13 @@ func (ct *controller) updateProfile(c *gin.Context) {
 		return
 	}
 	id, _ := parseID(bizID)
-	httpx.Result(ct.ru, c, ct.svc.UpdateProfile(c.Request.Context(), id, in))
+	httpx.Result(ct.ru, c, ct.svc.UpdateProfile(c.Request.Context(), id, in, func(p catalogue.Perm) (httpx.Failure, bool) {
+		if cosmos.Allowed(c, p) {
+			return httpx.Failure{}, true
+		}
+		_, dec, _ := cosmos.Decide(c, p)
+		return httpx.NewFailure(dec.Code), false
+	}))
 }
 
 // deleteAccount soft-deletes the restaurant account (gap c, danger zone). Owner-gated at the route;
@@ -360,5 +368,11 @@ func (ct *controller) updateSettings(c *gin.Context) {
 		return
 	}
 	id, _ := parseID(bizID)
-	httpx.Result(ct.ru, c, ct.svc.UpdateSettings(c.Request.Context(), id, raw))
+	httpx.Result(ct.ru, c, ct.svc.UpdateSettings(c.Request.Context(), id, raw, func(p catalogue.Perm) (httpx.Failure, bool) {
+		if cosmos.Allowed(c, p) {
+			return httpx.Failure{}, true
+		}
+		_, dec, _ := cosmos.Decide(c, p)
+		return httpx.NewFailure(dec.Code), false
+	}))
 }

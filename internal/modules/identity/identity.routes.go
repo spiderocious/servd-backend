@@ -1,10 +1,10 @@
 package identity
 
 import (
-	"servd/backend/internal/cosmos"
-	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"log/slog"
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 
 	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/geoip"
@@ -89,6 +89,13 @@ func New(d Deps) *Module {
 func (m *Module) SetOnboardingHook(h func(ctx context.Context, businessID uuid.UUID) error) {
 	if s, ok := m.Service.(*service); ok {
 		s.onboarding = h
+	}
+}
+
+// SetSeatLimits wires the plan's seat limits (Kitchen/Waiter app seats) after construction.
+func (m *Module) SetSeatLimits(l SeatLimits) {
+	if sv, ok := m.Service.(*service); ok && l != nil {
+		sv.seats = l
 	}
 }
 

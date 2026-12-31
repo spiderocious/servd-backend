@@ -56,7 +56,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 
 	// GAP 10: the colleague roster for a branch — who else is on shift right now — for the break-cover
 	// and end-of-shift hand-off pickers. Any signed-in staff may read it (same as their own Me shift).
-	r.GET("/staff/branches/:branchId/roster", cosmos.Require(catalogue.PermShiftRosterView), m.auth, m.controller.roster)
+	r.GET("/staff/branches/:branchId/roster", m.auth, cosmos.Require(catalogue.PermShiftRosterView), m.controller.roster)
 
 	// owner schedule — auth + manage-staff
 	sched := r.Group("/owner/schedule")
@@ -66,5 +66,5 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		sched.PATCH("/:id", cosmos.Require(catalogue.PermTeamScheduleUpdate), m.controller.updateSchedule)
 		sched.DELETE("/:id", cosmos.Require(catalogue.PermTeamScheduleDelete), m.controller.deleteSchedule)
 	}
-	r.GET("/owner/branches/:branchId/schedule", cosmos.Require(catalogue.PermTeamScheduleList), m.auth, m.requireManageStaff, m.controller.listSchedule)
+	r.GET("/owner/branches/:branchId/schedule", m.auth, cosmos.Require(catalogue.PermTeamScheduleList), m.requireManageStaff, m.controller.listSchedule)
 }

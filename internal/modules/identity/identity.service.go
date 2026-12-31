@@ -1,14 +1,14 @@
 package identity
 
 import (
-	"servd/backend/internal/cosmos/access"
-	"servd/backend/internal/cosmos/catalogue"
-	"servd/backend/internal/cosmos/templates"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
+	"servd/backend/internal/cosmos/access"
+	"servd/backend/internal/cosmos/catalogue"
+	"servd/backend/internal/cosmos/templates"
 	"strings"
 	"time"
 
@@ -66,6 +66,8 @@ type service struct {
 	// billing is the subscription seam for onboarding checkout (F7). nil ⇒ onboarding billing endpoints
 	// fail closed. Wired at the composition root to the subscription module.
 	billing BillingSeam
+	// seats caps how many people may open the Kitchen/Waiter apps (plan limits, D22-10/16). nil ⇒ unlimited.
+	seats SeatLimits
 	// geo resolves a login IP to a human location for the signed-in-devices list (owner gap d). It
 	// defaults to a no-op (location stays null); a real provider is opt-in and never blocks login.
 	geo geoip.Resolver
@@ -1159,7 +1161,15 @@ func (s *service) Refresh(ctx context.Context, in RefreshInput) httpx.ServiceRes
 	if err != nil {
 		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("session lookup: " + err.Error()))
 	}
-	if !found || time.Now().After(sess.ExpiresAt) {
+	if !found {
+		// Reuse detection: this token was already rotated away. Someone is replaying an old refresh token
+		// (stolen, or a stale client), so the session it belonged to is revoked outright.
+		if prev, ok, perr := s.repo.SessionByPrevRefresh(ctx, hash); perr == nil && ok {
+			_ = s.repo.RevokeSessionByID(ctx, prev.ID)
+		}
+		return fail[TokenView](CodeInvalidRefresh)
+	}
+	if time.Now().After(sess.ExpiresAt) {
 		return fail[TokenView](CodeInvalidRefresh)
 	}
 	user, found, err := s.repo.GetUser(ctx, sess.BusinessID, sess.UserID)
@@ -1176,8 +1186,11 @@ func (s *service) Refresh(ctx context.Context, in RefreshInput) httpx.ServiceRes
 
 	newRaw, newHash := auth.NewRefreshToken()
 	newExp := time.Now().Add(s.issuer.RefreshTTL())
-	if _, err := s.repo.RotateSession(ctx, sess.ID, newHash, newExp); err != nil {
+	if _, won, err := s.repo.RotateSession(ctx, sess.ID, hash, newHash, newExp); err != nil {
 		return httpx.Err[TokenView](httpx.NewFailure(CodePersist).WithDiagnostic("rotate: " + err.Error()))
+	} else if !won { // two requests raced with the same token: only one may win; treat the loser as reuse
+		_ = s.repo.RevokeSessionByID(ctx, sess.ID)
+		return fail[TokenView](CodeInvalidRefresh)
 	}
 
 	aud := s.audienceFor(ctx, user)
@@ -1311,6 +1324,12 @@ func (s *service) CreateRole(ctx context.Context, businessID uuid.UUID, in RoleI
 	if int(count) >= s.maxRoles {
 		return fail[RoleView](CodeRoleLimit)
 	}
+	// Plan limit (D22-10, F-012): a plan with room for N custom roles blocks the N+1th. Existing roles stay.
+	if s.seats != nil {
+		if limit, lerr := s.seats.LimitFor(ctx, businessID, "custom_roles"); lerr == nil && limit >= 0 && count >= limit {
+			return httpx.Err[RoleView](httpx.NewFailure(access.CodeSeatLimit))
+		}
+	}
 	row, err := s.repo.CreateRole(ctx, businessID, name, "custom", perms, in.BranchOnly, trimPtr(in.Description), apps)
 	if err != nil {
 		return httpx.Err[RoleView](httpx.NewFailure(CodePersist).WithDiagnostic("create role: " + err.Error()))
@@ -1410,6 +1429,13 @@ func (s *service) CreateStaff(ctx context.Context, businessID uuid.UUID, in Staf
 	if role.Kind == "owner" {
 		return fail[UserView](CodeCannotAssignOwner)
 	}
+	// Plan seats (D22-10/16): computed here, enforced INSIDE the transaction under a per-restaurant lock.
+	seatIDs := []uuid.UUID{roleID}
+	for _, v := range in.RoleIDs {
+		if id, perr := uuid.Parse(strings.TrimSpace(v)); perr == nil {
+			seatIDs = append(seatIDs, id)
+		}
+	}
 
 	// Home branch. Parsed if given; the users.home_branch_id FK (REFERENCES branches) enforces that
 	// it is a real branch at write time, so a bad id surfaces as a persist failure from the FK.
@@ -1455,6 +1481,16 @@ func (s *service) CreateStaff(ctx context.Context, businessID uuid.UUID, in Staf
 		identityLinked bool // true ⇒ the email already had an identity (send a "you were added" notice, D13)
 	)
 	err = s.repo.Tx(ctx, func(r Repository) error {
+		if s.seats != nil {
+			if lerr := r.LockSeats(ctx, businessID); lerr != nil {
+				return fmt.Errorf("lock seats: %w", lerr)
+			}
+			if want, wantOwner, perr := s.prospectiveSet(ctx, businessID, seatIDs, nil, nil); perr == nil {
+				if f := s.checkSeats(ctx, businessID, uuid.Nil, want, wantOwner); f != nil {
+					return &seatRefusal{f: *f}
+				}
+			}
+		}
 		// Find-or-link the person. created=false means an existing identity was linked.
 		ident, createdIdentity, ierr := r.FindOrCreateIdentity(ctx, email, name, phone)
 		if ierr != nil {
@@ -1510,6 +1546,10 @@ func (s *service) CreateStaff(ctx context.Context, businessID uuid.UUID, in Staf
 		if errors.Is(err, errDuplicateMembership) {
 			return fail[UserView](CodeStaffAlreadyInRole)
 		}
+		var sr *seatRefusal
+		if errors.As(err, &sr) {
+			return httpx.Err[UserView](sr.f)
+		}
 		return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic(err.Error()))
 	}
 
@@ -1526,6 +1566,27 @@ func (s *service) CreateStaff(ctx context.Context, businessID uuid.UUID, in Staf
 // non-owner user in this business; a role, if given, must belong to the business and not be the owner
 // role (staff are never owners).
 func (s *service) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID, in StaffUpdateInput) httpx.ServiceResult[UserView] {
+	// A change that can add a Kitchen/Waiter seat runs under the per-restaurant seat lock, so the seat check
+	// and the write are one serialized step (two parallel edits cannot both take the last seat).
+	if s.seats != nil && (in.RoleID != nil || in.RoleIDs != nil || in.Extras != nil || in.Removals != nil) {
+		var out httpx.ServiceResult[UserView]
+		if err := s.repo.Tx(ctx, func(r Repository) error {
+			if lerr := r.LockSeats(ctx, businessID); lerr != nil {
+				return lerr
+			}
+			s2 := *s
+			s2.repo = r
+			out = s2.updateStaff(ctx, businessID, userID, in)
+			return nil
+		}); err != nil {
+			return httpx.Err[UserView](httpx.NewFailure(CodePersist).WithDiagnostic("seat lock: " + err.Error()))
+		}
+		return out
+	}
+	return s.updateStaff(ctx, businessID, userID, in)
+}
+
+func (s *service) updateStaff(ctx context.Context, businessID, userID uuid.UUID, in StaffUpdateInput) httpx.ServiceResult[UserView] {
 	// Target must exist, be in this business, and not be the owner.
 	target, found, err := s.repo.GetUser(ctx, businessID, userID)
 	if err != nil {
@@ -1541,6 +1602,9 @@ func (s *service) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID,
 	}
 
 	if f := s.authorizeAccessChange(ctx, businessID, target, in); f != nil {
+		return httpx.Err[UserView](*f)
+	}
+	if f := s.checkSeatsOnUpdate(ctx, businessID, target, in); f != nil {
 		return httpx.Err[UserView](*f)
 	}
 	patch := StaffPatch{}
@@ -1800,7 +1864,7 @@ func (s *service) PermissionsFor(ctx context.Context, businessID, userID uuid.UU
 
 // ResolveAccess computes the membership's permission set and whether it is an Owner.
 func (s *service) ResolveAccess(ctx context.Context, businessID, userID uuid.UUID) (access.Set, bool, error) {
-	user, found, err := s.repo.GetUser(ctx, businessID, userID)
+	_, found, err := s.repo.GetUser(ctx, businessID, userID)
 	if err != nil {
 		return access.Set{}, false, err
 	}
@@ -1810,9 +1874,6 @@ func (s *service) ResolveAccess(ctx context.Context, businessID, userID uuid.UUI
 	ids, err := s.repo.MembershipRoleIDs(ctx, userID)
 	if err != nil {
 		return access.Set{}, false, err
-	}
-	if len(ids) == 0 && user.RoleID.Valid {
-		ids = []uuid.UUID{uuid.UUID(user.RoleID.Bytes)}
 	}
 	var (
 		asg   access.Assignment
@@ -1990,7 +2051,9 @@ func sanitizePerms(in []string) []string {
 // businessRealm reports whether a catalogue permission belongs to the restaurant realm (operator and
 // partner permissions are never stored on a restaurant role).
 func businessRealm(cp catalogue.Permission) bool {
-	if cp.Domain == "admin" || cp.Domain == "partner" || cp.Domain == "plat" {
+	switch cp.Domain {
+	case "admin", "partner", "plat", // other realms
+		"guest", "public", "system", "onboarding": // not held by anyone inside a restaurant (guests, the public, webhooks, sign-up wizard)
 		return false
 	}
 	return true
@@ -2007,3 +2070,8 @@ func encodePerms(perms []string) string {
 	}
 	return access.NewSet(ps...).Encode()
 }
+
+// seatRefusal carries a plan-seat refusal out of a transaction callback.
+type seatRefusal struct{ f httpx.Failure }
+
+func (e *seatRefusal) Error() string { return "seat limit: " + e.f.Code.Identity }

@@ -759,3 +759,34 @@ func TestUpdateAdmin_SuperMayManageOthers(t *testing.T) {
 		t.Fatalf("a super admin demoting another (two supers exist) should work, got %v", code(r))
 	}
 }
+
+var opRoles = map[*fakeRepo]map[string]db.OperatorRole{}
+
+func (f *fakeRepo) roles() map[string]db.OperatorRole {
+	if opRoles[f] == nil {
+		opRoles[f] = map[string]db.OperatorRole{}
+	}
+	return opRoles[f]
+}
+func (f *fakeRepo) ListOperatorRoles(_ context.Context) ([]db.OperatorRole, error) {
+	var out []db.OperatorRole
+	for _, r := range f.roles() {
+		out = append(out, r)
+	}
+	return out, nil
+}
+func (f *fakeRepo) GetOperatorRole(_ context.Context, key string) (db.OperatorRole, bool, error) {
+	r, ok := f.roles()[key]
+	return r, ok, nil
+}
+func (f *fakeRepo) UpsertOperatorRole(_ context.Context, p db.UpsertOperatorRoleParams) (db.OperatorRole, error) {
+	r := db.OperatorRole{Key: p.Key, Name: p.Name, Permissions: p.Permissions, Builtin: p.Builtin, TemplateVersion: p.TemplateVersion}
+	f.roles()[p.Key] = r
+	return r, nil
+}
+func (f *fakeRepo) InsertOperatorRoleIfMissing(_ context.Context, key, name string, perms []string, _ int) error {
+	if _, ok := f.roles()[key]; !ok {
+		f.roles()[key] = db.OperatorRole{Key: key, Name: name, Permissions: perms, Builtin: true}
+	}
+	return nil
+}

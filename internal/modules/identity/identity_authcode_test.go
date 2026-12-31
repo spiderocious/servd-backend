@@ -16,10 +16,10 @@ import (
 // missing/already-used code. It lets the service's Authorize/Exchange logic be exercised without
 // Redis; the real GETDEL/TTL/IP-bind-over-the-wire paths are covered by the integration test.
 type fakeAuthCodes struct {
-	store     map[string]auth.AuthCodePayload
-	seq       int
-	issueErr  error
-	nextCode  string // if set, the next Issue returns this code (lets a test craft a known code)
+	store    map[string]auth.AuthCodePayload
+	seq      int
+	issueErr error
+	nextCode string // if set, the next Issue returns this code (lets a test craft a known code)
 }
 
 func newFakeAuthCodes() *fakeAuthCodes {
@@ -88,14 +88,14 @@ func TestNormalizeOrigin(t *testing.T) {
 	}{
 		{"https://owner.getservd.io/auth/callback", "https://owner.getservd.io", true},
 		{"https://owner.getservd.io", "https://owner.getservd.io", true},
-		{"https://Owner.GetServd.io/x", "https://owner.getservd.io", true}, // host lower-cased
+		{"https://Owner.GetServd.io/x", "https://owner.getservd.io", true},     // host lower-cased
 		{"https://owner.getservd.io:443/x", "https://owner.getservd.io", true}, // default port dropped
 		{"http://localhost:5173/auth/callback", "http://localhost:5173", true},
 		{"https://owner.getservd.io:8443/x", "https://owner.getservd.io:8443", true}, // non-default port kept
-		{"/auth/callback", "", false},       // relative — no scheme/host
-		{"not a url", "", false},            // junk
-		{"", "", false},                     // empty
-		{"ftp://host", "ftp://host", true},  // any scheme normalizes (allow-list still gates membership)
+		{"/auth/callback", "", false},                                                // relative — no scheme/host
+		{"not a url", "", false},                                                     // junk
+		{"", "", false},                                                              // empty
+		{"ftp://host", "ftp://host", true},                                           // any scheme normalizes (allow-list still gates membership)
 	}
 	for _, c := range cases {
 		got, ok := normalizeOrigin(c.in)
@@ -558,7 +558,7 @@ func TestAuthorize_RoleApps_DecideTheApp(t *testing.T) {
 		})
 	}
 
-	mk("Floor lead", "both@shop.com", []string{AppKitchen, AppWaiter}) // multi-app, name maps to neither app
+	mk("Floor lead", "both@shop.com", []string{AppKitchen, AppWaiter})  // multi-app, name maps to neither app
 	mk("Kitchen", "kitchen-named-waiter@shop.com", []string{AppWaiter}) // NAME says kitchen, apps say waiter
 	mk("Expo", "kitchen-only@shop.com", []string{AppKitchen})
 

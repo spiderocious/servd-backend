@@ -48,14 +48,14 @@ var (
 	// CodeStaffRemoved — a staff member was hard-deleted (#7, DELETE /owner/staff/:id). 200.
 	CodeStaffRemoved = codes.New("SV-AUTH-OK-0013", "auth.staff_removed", codes.SevOK, http.StatusOK)
 	// account-security success codes (#1/#2/#4).
-	CodePasswordChanged = codes.New("SV-AUTH-OK-0014", "auth.password_changed", codes.SevOK, http.StatusOK)
-	CodeTotpEnrolled    = codes.New("SV-AUTH-OK-0015", "auth.totp_enrolled", codes.SevOK, http.StatusOK)
-	CodeTotpEnabled     = codes.New("SV-AUTH-OK-0016", "auth.totp_enabled", codes.SevOK, http.StatusOK)
-	CodeTotpDisabled    = codes.New("SV-AUTH-OK-0017", "auth.totp_disabled", codes.SevOK, http.StatusOK)
-	CodeTwoFactorStatus = codes.New("SV-AUTH-OK-0018", "auth.two_factor_status", codes.SevOK, http.StatusOK)
+	CodePasswordChanged   = codes.New("SV-AUTH-OK-0014", "auth.password_changed", codes.SevOK, http.StatusOK)
+	CodeTotpEnrolled      = codes.New("SV-AUTH-OK-0015", "auth.totp_enrolled", codes.SevOK, http.StatusOK)
+	CodeTotpEnabled       = codes.New("SV-AUTH-OK-0016", "auth.totp_enabled", codes.SevOK, http.StatusOK)
+	CodeTotpDisabled      = codes.New("SV-AUTH-OK-0017", "auth.totp_disabled", codes.SevOK, http.StatusOK)
+	CodeTwoFactorStatus   = codes.New("SV-AUTH-OK-0018", "auth.two_factor_status", codes.SevOK, http.StatusOK)
 	CodeBackupRegenerated = codes.New("SV-AUTH-OK-0019", "auth.backup_codes_regenerated", codes.SevOK, http.StatusOK)
-	CodeSessions        = codes.New("SV-AUTH-OK-0020", "auth.sessions", codes.SevOK, http.StatusOK)
-	CodeSessionRevoked  = codes.New("SV-AUTH-OK-0021", "auth.session_revoked", codes.SevOK, http.StatusOK)
+	CodeSessions          = codes.New("SV-AUTH-OK-0020", "auth.sessions", codes.SevOK, http.StatusOK)
+	CodeSessionRevoked    = codes.New("SV-AUTH-OK-0021", "auth.session_revoked", codes.SevOK, http.StatusOK)
 	// cross-app login handoff (sprint 011). CodeCodeIssued — /auth/authorize minted a one-time code
 	// for a validated target+redirect; carries {code, redirectUri}, 200. CodeCodeExchanged —
 	// /auth/exchange burned a valid code and returned the token pair; carries the usual TokenView, 200.
@@ -77,7 +77,7 @@ var (
 	CodeOTPSendFailed    = codes.New("SV-AUTH-ERR-0111", "auth.otp_send_failed", codes.SevUpstream, http.StatusBadGateway)
 	CodePersist          = codes.New("SV-AUTH-ERR-0112", "auth.persist", codes.SevServerFault, http.StatusInternalServerError)
 	// staff-create (FLAG-01) branches.
-	CodeRoleNotFound     = codes.New("SV-AUTH-ERR-0113", "auth.role_not_found", codes.SevNotFound, http.StatusNotFound)
+	CodeRoleNotFound      = codes.New("SV-AUTH-ERR-0113", "auth.role_not_found", codes.SevNotFound, http.StatusNotFound)
 	CodeCannotAssignOwner = codes.New("SV-AUTH-ERR-0114", "auth.cannot_assign_owner_role", codes.SevBusinessRule, http.StatusConflict)
 	// CodeStaffAlreadyInRole — sprint 021 (D13): the invited identity already holds this exact role in
 	// this business (a duplicate membership). An identity may hold OTHER roles here or be staff elsewhere;
@@ -87,14 +87,14 @@ var (
 
 	CodeStaffAlreadyInRole = codes.New("SV-AUTH-ERR-0126", "auth.staff_already_in_role", codes.SevBusinessRule, http.StatusConflict)
 	// account-security failures (#1/#2/#4).
-	CodeWrongPassword    = codes.New("SV-AUTH-ERR-0115", "auth.wrong_password", codes.SevAuth, http.StatusUnauthorized)      // current password incorrect
+	CodeWrongPassword    = codes.New("SV-AUTH-ERR-0115", "auth.wrong_password", codes.SevAuth, http.StatusUnauthorized) // current password incorrect
 	CodeWeakPassword     = codes.New("SV-AUTH-ERR-0116", "auth.weak_password", codes.SevBodyValidation, http.StatusUnprocessableEntity)
 	CodeTotpNotEnrolling = codes.New("SV-AUTH-ERR-0117", "auth.totp_not_enrolling", codes.SevBusinessRule, http.StatusConflict) // verify/enable with no staged secret
-	CodeTotpWrong        = codes.New("SV-AUTH-ERR-0118", "auth.totp_wrong", codes.SevAuth, http.StatusUnauthorized)         // bad TOTP code
-	CodeTotpNotEnabled   = codes.New("SV-AUTH-ERR-0119", "auth.totp_not_enabled", codes.SevBusinessRule, http.StatusConflict)  // disable/regen when 2FA off
+	CodeTotpWrong        = codes.New("SV-AUTH-ERR-0118", "auth.totp_wrong", codes.SevAuth, http.StatusUnauthorized)             // bad TOTP code
+	CodeTotpNotEnabled   = codes.New("SV-AUTH-ERR-0119", "auth.totp_not_enabled", codes.SevBusinessRule, http.StatusConflict)   // disable/regen when 2FA off
 	CodeSessionNotFound  = codes.New("SV-AUTH-ERR-0120", "auth.session_not_found", codes.SevNotFound, http.StatusNotFound)
 
-	CodeBranchNotFound   = codes.New("SV-AUTH-ERR-0121", "auth.branch_not_found", codes.SevBodyValidation, http.StatusUnprocessableEntity) // #11: a branchId isn't a branch of this business
+	CodeBranchNotFound = codes.New("SV-AUTH-ERR-0121", "auth.branch_not_found", codes.SevBodyValidation, http.StatusUnprocessableEntity) // #11: a branchId isn't a branch of this business
 
 	// cross-app login handoff (sprint 011) failures — each its own branch.
 	// CodeRedirectNotAllowed — the authorize redirectUri's origin (or the target slug) isn't permitted;
@@ -112,63 +112,63 @@ var (
 
 func init() {
 	for k, v := range map[string]string{
-		"auth.signed_up":            "Your account is ready.",
-		"auth.otp_sent":             "We've sent you a code.",
-		"auth.logged_in":            "Welcome back.",
-		"auth.refreshed":            "Session refreshed.",
-		"auth.pin_ok":               "Unlocked.",
-		"auth.signed_out":           "Signed out.",
-		"auth.me":                   "OK",
-		"auth.role_saved":           "Role saved.",
-		"auth.staff_saved":          "Staff member saved.",
-		"auth.staff_updated":        "Staff member updated.",
-		"auth.staff_removed":        "Staff member removed.",
-		"auth.staff_list":           "OK",
-		"auth.accesses_listed":      "OK",
-		"auth.onboarding_business_created": "Restaurant created.",
-		"auth.onboarding_progress":         "OK",
-		"auth.onboarding_complete":         "You’re all set.",
+		"auth.signed_up":                    "Your account is ready.",
+		"auth.otp_sent":                     "We've sent you a code.",
+		"auth.logged_in":                    "Welcome back.",
+		"auth.refreshed":                    "Session refreshed.",
+		"auth.pin_ok":                       "Unlocked.",
+		"auth.signed_out":                   "Signed out.",
+		"auth.me":                           "OK",
+		"auth.role_saved":                   "Role saved.",
+		"auth.staff_saved":                  "Staff member saved.",
+		"auth.staff_updated":                "Staff member updated.",
+		"auth.staff_removed":                "Staff member removed.",
+		"auth.staff_list":                   "OK",
+		"auth.accesses_listed":              "OK",
+		"auth.onboarding_business_created":  "Restaurant created.",
+		"auth.onboarding_progress":          "OK",
+		"auth.onboarding_complete":          "You’re all set.",
 		"auth.onboarding_checkout_required": "Add a payment method to finish setting up.",
 		"auth.signed_up_identity":           "Account created.",
-		"auth.password_changed":     "Your password has been changed.",
-		"auth.totp_enrolled":        "Scan the code with your authenticator app, then enter a code to turn on two-step verification.",
-		"auth.totp_enabled":         "Two-step verification is on. Save your backup codes.",
-		"auth.totp_disabled":        "Two-step verification is off.",
-		"auth.two_factor_status":    "OK",
-		"auth.backup_codes_regenerated": "New backup codes generated. Save them — the old ones no longer work.",
-		"auth.sessions":             "OK",
-		"auth.session_revoked":      "Signed out of that device.",
-		"auth.wrong_password":       "That current password isn't right.",
-		"auth.weak_password":        "Your new password is too short.",
-		"auth.totp_not_enrolling":   "Start two-step setup again — there's nothing to verify.",
-		"auth.totp_wrong":           "That code isn't right. Try again.",
-		"auth.totp_not_enabled":     "Two-step verification isn't on.",
-		"auth.session_not_found":    "We couldn't find that device session.",
-		"auth.branch_not_found":     "One of the selected branches isn't part of this business.",
-		"auth.challenge_issued":     "We've sent you a code.",
-		"auth.role_not_found":       "We couldn't find that role.",
-		"auth.cannot_assign_owner_role": "You can't assign the owner role to a staff member.",
-		"auth.staff_already_in_role": "That person already has this role in this restaurant.",
-		"auth.otp_resend_too_soon":  "Please wait a moment before requesting another code.",
-		"auth.otp_no_challenge":     "That code has expired. Request a new one.",
-		"auth.otp_wrong":            "That code isn't right. Try again.",
-		"auth.otp_too_many":         "Too many attempts. Request a new code.",
-		"auth.invalid_refresh":      "Your session has expired. Please sign in again.",
-		"auth.pin_wrong":            "That PIN isn't right.",
-		"auth.pin_locked":           "This device is locked. A manager must unlock it.",
-		"auth.user_not_found":       "We couldn't find that account.",
-		"auth.email_taken":          "An account with that email already exists.",
-		"auth.validation":           "Please check the details you entered.",
-		"auth.role_limit":           "You've reached your plan's limit for custom roles.",
-		"auth.otp_send_failed":      "We couldn't send your code right now. Please try again.",
-		"auth.persist":              "Something went wrong saving that. Please try again.",
-		"auth.code_issued":          "OK",
-		"auth.code_exchanged":       "Signed in.",
-		"auth.redirect_not_allowed": "That sign-in destination isn't allowed.",
-		"auth.code_invalid_or_expired": "This sign-in link has expired. Please sign in again.",
-		"auth.code_ip_mismatch":     "This sign-in link can't be used from here. Please sign in again.",
-		"auth.code_audience_mismatch": "This sign-in link is for a different app.",
-		"auth.access_disabled":        "Your access to this restaurant has been paused. Ask the owner to restore it.",
+		"auth.password_changed":             "Your password has been changed.",
+		"auth.totp_enrolled":                "Scan the code with your authenticator app, then enter a code to turn on two-step verification.",
+		"auth.totp_enabled":                 "Two-step verification is on. Save your backup codes.",
+		"auth.totp_disabled":                "Two-step verification is off.",
+		"auth.two_factor_status":            "OK",
+		"auth.backup_codes_regenerated":     "New backup codes generated. Save them — the old ones no longer work.",
+		"auth.sessions":                     "OK",
+		"auth.session_revoked":              "Signed out of that device.",
+		"auth.wrong_password":               "That current password isn't right.",
+		"auth.weak_password":                "Your new password is too short.",
+		"auth.totp_not_enrolling":           "Start two-step setup again — there's nothing to verify.",
+		"auth.totp_wrong":                   "That code isn't right. Try again.",
+		"auth.totp_not_enabled":             "Two-step verification isn't on.",
+		"auth.session_not_found":            "We couldn't find that device session.",
+		"auth.branch_not_found":             "One of the selected branches isn't part of this business.",
+		"auth.challenge_issued":             "We've sent you a code.",
+		"auth.role_not_found":               "We couldn't find that role.",
+		"auth.cannot_assign_owner_role":     "You can't assign the owner role to a staff member.",
+		"auth.staff_already_in_role":        "That person already has this role in this restaurant.",
+		"auth.otp_resend_too_soon":          "Please wait a moment before requesting another code.",
+		"auth.otp_no_challenge":             "That code has expired. Request a new one.",
+		"auth.otp_wrong":                    "That code isn't right. Try again.",
+		"auth.otp_too_many":                 "Too many attempts. Request a new code.",
+		"auth.invalid_refresh":              "Your session has expired. Please sign in again.",
+		"auth.pin_wrong":                    "That PIN isn't right.",
+		"auth.pin_locked":                   "This device is locked. A manager must unlock it.",
+		"auth.user_not_found":               "We couldn't find that account.",
+		"auth.email_taken":                  "An account with that email already exists.",
+		"auth.validation":                   "Please check the details you entered.",
+		"auth.role_limit":                   "You've reached your plan's limit for custom roles.",
+		"auth.otp_send_failed":              "We couldn't send your code right now. Please try again.",
+		"auth.persist":                      "Something went wrong saving that. Please try again.",
+		"auth.code_issued":                  "OK",
+		"auth.code_exchanged":               "Signed in.",
+		"auth.redirect_not_allowed":         "That sign-in destination isn't allowed.",
+		"auth.code_invalid_or_expired":      "This sign-in link has expired. Please sign in again.",
+		"auth.code_ip_mismatch":             "This sign-in link can't be used from here. Please sign in again.",
+		"auth.code_audience_mismatch":       "This sign-in link is for a different app.",
+		"auth.access_disabled":              "Your access to this restaurant has been paused. Ask the owner to restore it.",
 	} {
 		messages.Register(messages.DefaultLocale, k, v)
 	}

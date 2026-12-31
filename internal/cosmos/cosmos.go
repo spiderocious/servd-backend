@@ -21,6 +21,7 @@ import (
 type Subject struct {
 	UserID, BusinessID uuid.UUID
 	Audience           string
+	Realm              string // "" = restaurant, "platform" = operators, "partner", "guest"
 	SessionID          string
 	Held               access.Set
 }
@@ -35,7 +36,10 @@ type Deps struct {
 	Feature func(ctx context.Context, businessID uuid.UUID, feature string) (bool, error)
 	// Fail writes the refusal envelope (code + trace id) and the HTTP status.
 	Fail func(c *gin.Context, code codes.Code, note string)
-	Log  *slog.Logger
+	// BranchInTenant reports whether a branch id belongs to the caller's restaurant. Used for every route with a
+	// :branchId path parameter: a branch of another restaurant is refused (403, never 404) before any handler runs.
+	BranchInTenant func(ctx context.Context, businessID, branchID uuid.UUID) (bool, error)
+	Log            *slog.Logger
 }
 
 var engine atomic.Pointer[Deps]
@@ -93,16 +97,37 @@ func unauthorized(c *gin.Context) {
 	c.Abort()
 }
 
+// tenantScoped refuses a request whose :branchId path parameter is not one of the caller's own branches.
+// It runs after the permission is allowed. Operators and partners have no restaurant and are not checked.
+func tenantScoped(c *gin.Context, sub Subject) bool {
+	d := deps()
+	bid := c.Param("branchId")
+	if bid == "" || d == nil || d.BranchInTenant == nil || sub.Realm != "" {
+		return true
+	}
+	id, err := uuid.Parse(bid)
+	if err == nil {
+		if ok, derr := d.BranchInTenant(c.Request.Context(), sub.BusinessID, id); derr == nil && ok {
+			return true
+		}
+	}
+	refuse(c, access.Decision{Perm: "", Reason: access.ReasonOutsideTenant, Code: access.CodeOutsideTenant})
+	return false
+}
+
 // Require lets the request through only if the caller may use the permission right now.
 func Require(perm catalogue.Perm) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		_, dec, ok := Decide(c, perm)
+		sub, dec, ok := Decide(c, perm)
 		if !ok {
 			unauthorized(c)
 			return
 		}
 		if !dec.Allowed {
 			refuse(c, dec)
+			return
+		}
+		if !tenantScoped(c, sub) {
 			return
 		}
 		c.Next()
@@ -115,12 +140,15 @@ func RequireAny(perms ...catalogue.Perm) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var last access.Decision
 		for _, p := range perms {
-			_, dec, ok := Decide(c, p)
+			sub, dec, ok := Decide(c, p)
 			if !ok {
 				unauthorized(c)
 				return
 			}
 			if dec.Allowed {
+				if !tenantScoped(c, sub) {
+					return
+				}
 				c.Next()
 				return
 			}
@@ -154,4 +182,24 @@ func Self() gin.HandlerFunc {
 // phone hand-off). The handler verifies the token; the kind is recorded for the manifest and the logs.
 func Capability(kind string) gin.HandlerFunc {
 	return func(c *gin.Context) { c.Set("cosmos.capability", kind); c.Next() }
+}
+
+// Allowed reports whether the caller on this request may use a permission right now (plan, standing and
+// what they hold). Handlers use it for the parts of a multi-purpose route that need their own permission
+// (one settings route saving four different groups of settings, one bulk route with five actions, ...).
+func Allowed(c *gin.Context, perm catalogue.Perm) bool {
+	_, dec, ok := Decide(c, perm)
+	return ok && dec.Allowed
+}
+
+// Refuse writes the coded refusal for a permission the caller lacks and aborts the request.
+func Refuse(c *gin.Context, perm catalogue.Perm) {
+	_, dec, ok := Decide(c, perm)
+	if !ok {
+		unauthorized(c)
+		return
+	}
+	if !dec.Allowed {
+		refuse(c, dec)
+	}
 }

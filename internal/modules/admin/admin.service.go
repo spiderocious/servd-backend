@@ -125,7 +125,7 @@ func (s *service) VerifyOTP(ctx context.Context, req LoginVerifyReq) httpx.Servi
 			return failDiag[SessionView](CodePersist, "otp verify: "+err.Error())
 		}
 	}
-	perms := auth.AdminRolePerms(admin.Role)
+	perms := s.permsForView(ctx, admin.Role)
 	tok, expUnix, err := s.tokens.MintAdmin(admin.ID, admin.Role, perms)
 	if err != nil {
 		return failDiag[SessionView](CodePersist, "mint: "+err.Error())
@@ -147,7 +147,7 @@ func (s *service) Me(ctx context.Context, p Principal) httpx.ServiceResult[Admin
 	if !found {
 		return fail[AdminView](CodeAdminNotFound)
 	}
-	return httpx.Ok(adminView(a, auth.AdminRolePerms(a.Role)), CodeMe)
+	return httpx.Ok(adminView(a, s.permsForView(ctx, a.Role)), CodeMe)
 }
 
 // --- config / flags ---
@@ -412,17 +412,17 @@ func (s *service) ListAdmins(ctx context.Context) httpx.ServiceResult[[]AdminVie
 	}
 	out := make([]AdminView, 0, len(rows))
 	for _, a := range rows {
-		out = append(out, adminView(a, auth.AdminRolePerms(a.Role)))
+		out = append(out, adminView(a, s.permsForView(ctx, a.Role)))
 	}
 	return httpx.Ok(out, CodeAdminList)
 }
 
 func (s *service) CreateAdmin(ctx context.Context, p Principal, req CreateAdminReq) httpx.ServiceResult[AdminView] {
-	if !validRole(req.Role) {
+	if !s.roleExists(ctx, req.Role) {
 		return fail[AdminView](CodeBadRole)
 	}
 	// F-031: you can only hand out a role whose permissions you hold yourself.
-	if !holdsAllOf(p.Perms, req.Role) {
+	if !s.canGrantRole(ctx, p, req.Role) {
 		return fail[AdminView](CodeCannotGrant)
 	}
 	a, err := s.repo.CreateAdmin(ctx, db.CreateAdminUserParams{
@@ -433,7 +433,7 @@ func (s *service) CreateAdmin(ctx context.Context, p Principal, req CreateAdminR
 		return failDiag[AdminView](CodePersist, "create admin: "+err.Error())
 	}
 	s.writeAudit(ctx, "", p.AdminID, p.Role, audit.ActionRoleChanged, map[string]any{"invited": a.Email, "role": a.Role})
-	return httpx.Ok(adminView(a, auth.AdminRolePerms(a.Role)), CodeAdminCreated)
+	return httpx.Ok(adminView(a, s.permsForView(ctx, a.Role)), CodeAdminCreated)
 }
 
 func (s *service) UpdateAdmin(ctx context.Context, p Principal, id uuid.UUID, req UpdateAdminReq) httpx.ServiceResult[AdminView] {
@@ -452,14 +452,14 @@ func (s *service) UpdateAdmin(ctx context.Context, p Principal, id uuid.UUID, re
 	}
 	// ...nor changes someone more powerful than themselves (that would let a support operator demote or
 	// lock out a super admin).
-	if !holdsAllOf(p.Perms, a.Role) {
+	if !s.canGrantRole(ctx, p, a.Role) {
 		return fail[AdminView](CodeCannotGrant)
 	}
 	if req.Role != nil {
-		if !validRole(*req.Role) {
+		if !s.roleExists(ctx, *req.Role) {
 			return fail[AdminView](CodeBadRole)
 		}
-		if !holdsAllOf(p.Perms, *req.Role) {
+		if !s.canGrantRole(ctx, p, *req.Role) {
 			return fail[AdminView](CodeCannotGrant)
 		}
 	}
@@ -492,7 +492,7 @@ func (s *service) UpdateAdmin(ctx context.Context, p Principal, id uuid.UUID, re
 		a.Active = *req.Active
 	}
 	s.writeAudit(ctx, "", p.AdminID, p.Role, audit.ActionRoleChanged, map[string]any{"target": a.Email, "role": a.Role, "active": a.Active})
-	return httpx.Ok(adminView(a, auth.AdminRolePerms(a.Role)), CodeAdminUpdated)
+	return httpx.Ok(adminView(a, s.permsForView(ctx, a.Role)), CodeAdminUpdated)
 }
 
 // EnsureBootstrap upserts the env-provided super_admin so the console is reachable on a fresh
@@ -523,23 +523,3 @@ func (s *service) writeAudit(ctx context.Context, businessID string, actorID uui
 }
 
 func otpID(adminID uuid.UUID) string { return "admin:" + adminID.String() }
-
-// holdsAllOf reports whether a permission set contains every permission of an admin role (the no-escalation
-// rule: you may only grant what you hold).
-func holdsAllOf(have []string, role string) bool {
-	for _, p := range auth.AdminRolePerms(role) {
-		if !auth.HasPerm(have, p) {
-			return false
-		}
-	}
-	return true
-}
-
-func validRole(r string) bool {
-	switch r {
-	case auth.AdminRoleSuper, auth.AdminRoleSupport, auth.AdminRoleFinanceOps, auth.AdminRoleReadOnly:
-		return true
-	default:
-		return false
-	}
-}

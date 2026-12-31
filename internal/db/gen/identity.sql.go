@@ -317,7 +317,7 @@ func (q *Queries) CreateRole(ctx context.Context, arg CreateRoleParams) (Role, e
 const createSession = `-- name: CreateSession :one
 INSERT INTO sessions (user_id, business_id, device_label, ip, location, refresh_hash, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, user_id, business_id, device_label, refresh_hash, created_at, last_used_at, expires_at, revoked_at, ip, location
+RETURNING id, user_id, business_id, device_label, refresh_hash, created_at, last_used_at, expires_at, revoked_at, ip, location, prev_refresh_hash
 `
 
 type CreateSessionParams struct {
@@ -353,6 +353,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 		&i.RevokedAt,
 		&i.Ip,
 		&i.Location,
+		&i.PrevRefreshHash,
 	)
 	return i, err
 }
@@ -804,8 +805,32 @@ func (q *Queries) GetRole(ctx context.Context, arg GetRoleParams) (Role, error) 
 	return i, err
 }
 
+const getSessionByPrevRefresh = `-- name: GetSessionByPrevRefresh :one
+SELECT id, user_id, business_id, device_label, refresh_hash, created_at, last_used_at, expires_at, revoked_at, ip, location, prev_refresh_hash FROM sessions WHERE prev_refresh_hash = $1 AND revoked_at IS NULL
+`
+
+func (q *Queries) GetSessionByPrevRefresh(ctx context.Context, prevRefreshHash *string) (Session, error) {
+	row := q.db.QueryRow(ctx, getSessionByPrevRefresh, prevRefreshHash)
+	var i Session
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.BusinessID,
+		&i.DeviceLabel,
+		&i.RefreshHash,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.Ip,
+		&i.Location,
+		&i.PrevRefreshHash,
+	)
+	return i, err
+}
+
 const getSessionByRefresh = `-- name: GetSessionByRefresh :one
-SELECT id, user_id, business_id, device_label, refresh_hash, created_at, last_used_at, expires_at, revoked_at, ip, location FROM sessions WHERE refresh_hash = $1 AND revoked_at IS NULL
+SELECT id, user_id, business_id, device_label, refresh_hash, created_at, last_used_at, expires_at, revoked_at, ip, location, prev_refresh_hash FROM sessions WHERE refresh_hash = $1 AND revoked_at IS NULL
 `
 
 func (q *Queries) GetSessionByRefresh(ctx context.Context, refreshHash string) (Session, error) {
@@ -823,6 +848,7 @@ func (q *Queries) GetSessionByRefresh(ctx context.Context, refreshHash string) (
 		&i.RevokedAt,
 		&i.Ip,
 		&i.Location,
+		&i.PrevRefreshHash,
 	)
 	return i, err
 }
@@ -1125,7 +1151,7 @@ func (q *Queries) ListRoles(ctx context.Context, businessID uuid.UUID) ([]Role, 
 }
 
 const listSessions = `-- name: ListSessions :many
-SELECT s.id, s.user_id, s.business_id, s.device_label, s.refresh_hash, s.created_at, s.last_used_at, s.expires_at, s.revoked_at, s.ip, s.location, u.name AS user_name
+SELECT s.id, s.user_id, s.business_id, s.device_label, s.refresh_hash, s.created_at, s.last_used_at, s.expires_at, s.revoked_at, s.ip, s.location, s.prev_refresh_hash, u.name AS user_name
 FROM sessions s
 JOIN users u ON u.id = s.user_id
 WHERE s.user_id = $1 AND s.revoked_at IS NULL
@@ -1133,18 +1159,19 @@ ORDER BY s.last_used_at DESC
 `
 
 type ListSessionsRow struct {
-	ID          uuid.UUID
-	UserID      uuid.UUID
-	BusinessID  uuid.UUID
-	DeviceLabel *string
-	RefreshHash string
-	CreatedAt   time.Time
-	LastUsedAt  time.Time
-	ExpiresAt   time.Time
-	RevokedAt   *time.Time
-	Ip          *string
-	Location    *string
-	UserName    string
+	ID              uuid.UUID
+	UserID          uuid.UUID
+	BusinessID      uuid.UUID
+	DeviceLabel     *string
+	RefreshHash     string
+	CreatedAt       time.Time
+	LastUsedAt      time.Time
+	ExpiresAt       time.Time
+	RevokedAt       *time.Time
+	Ip              *string
+	Location        *string
+	PrevRefreshHash *string
+	UserName        string
 }
 
 // Owner gap d: the signed-in-devices list carries the acting user's display name alongside the
@@ -1170,6 +1197,7 @@ func (q *Queries) ListSessions(ctx context.Context, userID uuid.UUID) ([]ListSes
 			&i.RevokedAt,
 			&i.Ip,
 			&i.Location,
+			&i.PrevRefreshHash,
 			&i.UserName,
 		); err != nil {
 			return nil, err
@@ -1338,20 +1366,37 @@ func (q *Queries) RevokeSession(ctx context.Context, arg RevokeSessionParams) er
 	return err
 }
 
+const revokeSessionByID = `-- name: RevokeSessionByID :exec
+UPDATE sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL
+`
+
+func (q *Queries) RevokeSessionByID(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, revokeSessionByID, id)
+	return err
+}
+
 const rotateSession = `-- name: RotateSession :one
-UPDATE sessions SET refresh_hash = $2, last_used_at = now(), expires_at = $3
-WHERE id = $1 AND revoked_at IS NULL
-RETURNING id, user_id, business_id, device_label, refresh_hash, created_at, last_used_at, expires_at, revoked_at, ip, location
+UPDATE sessions SET prev_refresh_hash = refresh_hash, refresh_hash = $2, last_used_at = now(), expires_at = $3
+WHERE id = $1 AND revoked_at IS NULL AND refresh_hash = $4
+RETURNING id, user_id, business_id, device_label, refresh_hash, created_at, last_used_at, expires_at, revoked_at, ip, location, prev_refresh_hash
 `
 
 type RotateSessionParams struct {
 	ID          uuid.UUID
 	RefreshHash string
 	ExpiresAt   time.Time
+	OldHash     string
 }
 
+// Compare-and-swap on the OLD hash: two parallel refreshes with the same token cannot both win, and the
+// replaced hash is kept in prev_refresh_hash so a later replay can be recognised as token reuse.
 func (q *Queries) RotateSession(ctx context.Context, arg RotateSessionParams) (Session, error) {
-	row := q.db.QueryRow(ctx, rotateSession, arg.ID, arg.RefreshHash, arg.ExpiresAt)
+	row := q.db.QueryRow(ctx, rotateSession,
+		arg.ID,
+		arg.RefreshHash,
+		arg.ExpiresAt,
+		arg.OldHash,
+	)
 	var i Session
 	err := row.Scan(
 		&i.ID,
@@ -1365,6 +1410,7 @@ func (q *Queries) RotateSession(ctx context.Context, arg RotateSessionParams) (S
 		&i.RevokedAt,
 		&i.Ip,
 		&i.Location,
+		&i.PrevRefreshHash,
 	)
 	return i, err
 }
@@ -1530,6 +1576,21 @@ func (q *Queries) SetRoleTemplate(ctx context.Context, arg SetRoleTemplateParams
 		arg.TemplateKey,
 		arg.TemplateVersion,
 	)
+	return err
+}
+
+const setUserPrimaryRole = `-- name: SetUserPrimaryRole :exec
+UPDATE users SET role_id = $1 WHERE id = $2
+`
+
+type SetUserPrimaryRoleParams struct {
+	RoleID pgtype.UUID
+	ID     uuid.UUID
+}
+
+// Keep users.role_id (the primary role pointer) in step with membership_roles: the first role, or NULL.
+func (q *Queries) SetUserPrimaryRole(ctx context.Context, arg SetUserPrimaryRoleParams) error {
+	_, err := q.db.Exec(ctx, setUserPrimaryRole, arg.RoleID, arg.ID)
 	return err
 }
 

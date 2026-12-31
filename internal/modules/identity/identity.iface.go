@@ -31,6 +31,9 @@ type Repository interface {
 	// Tx runs fn inside a single Postgres transaction, giving it a repo bound to that tx.
 	// Signup provisions business+branch+role+user+credentials atomically through this.
 	Tx(ctx context.Context, fn func(r Repository) error) error
+	// LockSeats takes a per-restaurant advisory lock for the rest of the transaction, so two people can't take
+	// the last seat at once (seat check + write become one serialized step).
+	LockSeats(ctx context.Context, businessID uuid.UUID) error
 
 	// Enqueue writes a transactional-outbox event. Must be called on a tx-bound repo (inside Tx)
 	// so the event is durable only if the surrounding change commits (RFC §4h.i).
@@ -101,11 +104,11 @@ type Repository interface {
 	SetPinHash(ctx context.Context, userID uuid.UUID, pinHash string) error
 	BumpPinFail(ctx context.Context, userID uuid.UUID) (fails int32, locked bool, err error)
 	UnlockPin(ctx context.Context, userID uuid.UUID) error
-	SetPassword(ctx context.Context, userID uuid.UUID, passwordHash string) error       // #1
-	StageTotpSecret(ctx context.Context, userID uuid.UUID, secret string) error         // #2
-	EnableTotp(ctx context.Context, userID uuid.UUID, backupCodeHashes []string) error  // #2
+	SetPassword(ctx context.Context, userID uuid.UUID, passwordHash string) error          // #1
+	StageTotpSecret(ctx context.Context, userID uuid.UUID, secret string) error            // #2
+	EnableTotp(ctx context.Context, userID uuid.UUID, backupCodeHashes []string) error     // #2
 	SetBackupCodes(ctx context.Context, userID uuid.UUID, backupCodeHashes []string) error // #2
-	DisableTotp(ctx context.Context, userID uuid.UUID) error                            // #2
+	DisableTotp(ctx context.Context, userID uuid.UUID) error                               // #2
 
 	TouchLastSeen(ctx context.Context, userID uuid.UUID) error // #8 last-active stamp
 	// #11 staff branch scoping
@@ -115,10 +118,13 @@ type Repository interface {
 	ListUserBranchesForUsers(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error)
 	CreateSession(ctx context.Context, p NewSession) (SessionRow, error)
 	GetSessionByRefresh(ctx context.Context, refreshHash string) (SessionRow, bool, error)
-	RotateSession(ctx context.Context, id uuid.UUID, newHash string, expiresAt time.Time) (SessionRow, error)
+	RotateSession(ctx context.Context, id uuid.UUID, oldHash, newHash string, expiresAt time.Time) (SessionRow, bool, error)
+	// SessionByPrevRefresh finds the live session that REPLACED this refresh hash (token reuse detection).
+	SessionByPrevRefresh(ctx context.Context, prevHash string) (SessionRow, bool, error)
+	RevokeSessionByID(ctx context.Context, id uuid.UUID) error
 	RevokeSession(ctx context.Context, id, userID uuid.UUID) error
-	ListSessions(ctx context.Context, userID uuid.UUID) ([]SessionListRow, error)       // #4
-	RevokeOtherSessions(ctx context.Context, userID, keepID uuid.UUID) error            // #4
+	ListSessions(ctx context.Context, userID uuid.UUID) ([]SessionListRow, error) // #4
+	RevokeOtherSessions(ctx context.Context, userID, keepID uuid.UUID) error      // #4
 
 	ListRoles(ctx context.Context, businessID uuid.UUID) ([]RoleRow, error)
 	CountCustomRoles(ctx context.Context, businessID uuid.UUID) (int64, error)

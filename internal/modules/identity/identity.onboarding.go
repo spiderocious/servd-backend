@@ -1,9 +1,9 @@
 package identity
 
 import (
-	"servd/backend/internal/cosmos/templates"
 	"context"
 	"fmt"
+	"servd/backend/internal/cosmos/templates"
 	"strings"
 	"time"
 
@@ -208,7 +208,16 @@ func (s *service) GetOnboarding(ctx context.Context, identityToken string, busin
 	if !found {
 		return fail[OnboardingProgressView](CodeUserNotFound)
 	}
-	return httpx.Ok(toOnboardingProgressView(prog), CodeOnboardingProgress)
+	view := toOnboardingProgressView(prog)
+	// Decorate with the owner's name (for "Hi {name}" on step 1) and the business name (for
+	// "Where is {name}?" on step 2) so the wizard can personalise without a second round-trip.
+	if ident, ok, ierr := s.repo.GetIdentity(ctx, identityID); ierr == nil && ok {
+		view.OwnerName = ident.Name
+	}
+	if biz, ok, berr := s.repo.GetBusiness(ctx, businessID); berr == nil && ok {
+		view.BusinessName = biz.Name
+	}
+	return httpx.Ok(view, CodeOnboardingProgress)
 }
 
 // AdvanceOnboarding marks a step done and moves the cursor (authorized by identity token + ownership).
@@ -411,4 +420,3 @@ func furthestStep(done []string) string {
 	}
 	return furthest
 }
-

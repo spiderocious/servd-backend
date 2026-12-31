@@ -226,11 +226,11 @@ func (m *Module) Register(r *gin.RouterGroup, mw ...gin.HandlerFunc) {
 	}
 	if m.d.AdminAuth != nil && m.d.RequireSupport != nil {
 		ad := r.Group("/admin/support", m.d.AdminAuth, m.d.RequireSupport)
-		ad.GET("/tickets", m.adminList)
-		ad.GET("/tickets/:id", m.adminDetail)
-		ad.POST("/tickets/:id/reply", m.adminReply)
-		ad.PATCH("/tickets/:id", m.adminUpdate)
-		ad.POST("/tickets/:id/notes", m.adminNote)
+		ad.GET("/tickets",  cosmos.Require(catalogue.PermAdminSupportList),m.adminList)
+		ad.GET("/tickets/:id",  cosmos.Require(catalogue.PermAdminSupportList),m.adminDetail)
+		ad.POST("/tickets/:id/reply",  cosmos.Require(catalogue.PermAdminSupportReply),m.adminReply)
+		ad.PATCH("/tickets/:id",  cosmos.Require(catalogue.PermAdminSupportUpdate),m.adminUpdate)
+		ad.POST("/tickets/:id/notes",  cosmos.Require(catalogue.PermAdminSupportNote),m.adminNote)
 	}
 }
 

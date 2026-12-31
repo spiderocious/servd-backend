@@ -214,8 +214,8 @@ func validateRule(in RuleInput) map[string]string {
 	default:
 		f["appliesTo"] = "must be all, dine_in, counter or drinks"
 	}
-	if in.Calc == "percent" && (in.RateBps < 0 || in.RateBps > 100000) {
-		f["rateBps"] = "must be between 0 and 100000"
+	if in.Calc == "percent" && (in.RateBps < 0 || in.RateBps > 10000) {
+		f["rateBps"] = "must be between 0 and 10000 (100%)"
 	}
 	if in.Calc == "fixed" && in.FixedMinor < 0 {
 		f["fixedMinor"] = "must be >= 0"

@@ -3,6 +3,7 @@ package menu
 import (
 	"context"
 	"errors"
+	"strings"
 
 	db "servd/backend/internal/db/gen"
 
@@ -219,4 +220,31 @@ func (r *pgRepo) GetTable(ctx context.Context, businessID, tableID uuid.UUID) (T
 		return TableRow{}, false, nil
 	}
 	return row, err == nil, err
+}
+
+func (r *pgRepo) ItemRefsOK(ctx context.Context, businessID, groupID uuid.UUID, in ItemInput) (bool, error) {
+	opt := func(p *string) pgtype.UUID {
+		if p == nil {
+			return pgtype.UUID{}
+		}
+		id, err := uuid.Parse(strings.TrimSpace(*p))
+		if err != nil {
+			return pgtype.UUID{Bytes: uuid.Nil, Valid: true} // an unparseable id can never match: refused
+		}
+		return pgtype.UUID{Bytes: id, Valid: true}
+	}
+	cat := pgtype.UUID{}
+	if id, err := uuid.Parse(strings.TrimSpace(in.CategoryID)); err == nil {
+		cat = pgtype.UUID{Bytes: id, Valid: true}
+	}
+	row, err := r.q.ItemRefsInGroup(ctx, db.ItemRefsInGroupParams{CategoryID: cat, GroupID: groupID, BusinessID: businessID, VariationSetID: opt(in.VariationSetID), SideSetID: opt(in.SideSetID)})
+	if err != nil {
+		return false, err
+	}
+	b := func(x *bool) bool { return x != nil && *x }
+	return b(row.CategoryOk) && b(row.VariationOk) && b(row.SideOk), nil
+}
+
+func (r *pgRepo) BranchInBusiness(ctx context.Context, businessID, branchID uuid.UUID) (bool, error) {
+	return r.q.MenuBranchInBusiness(ctx, db.MenuBranchInBusinessParams{ID: branchID, BusinessID: businessID})
 }

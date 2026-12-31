@@ -23,6 +23,10 @@ type Repository interface {
 	SetActive(ctx context.Context, id uuid.UUID, active bool) error
 	TouchSeen(ctx context.Context, id uuid.UUID) error
 	ListAdmins(ctx context.Context) ([]db.AdminUser, error)
+	ListOperatorRoles(ctx context.Context) ([]db.OperatorRole, error)
+	GetOperatorRole(ctx context.Context, key string) (db.OperatorRole, bool, error)
+	UpsertOperatorRole(ctx context.Context, p db.UpsertOperatorRoleParams) (db.OperatorRole, error)
+	InsertOperatorRoleIfMissing(ctx context.Context, key, name string, perms []string, version int) error
 
 	ListBusinesses(ctx context.Context, p db.AdminListBusinessesParams) ([]db.AdminListBusinessesRow, error)
 	CountBusinesses(ctx context.Context, search, status *string) (int64, error)
@@ -91,6 +95,12 @@ type AuditLog interface {
 
 // controllerService is the admin-console surface the controller depends on.
 type controllerService interface {
+	// operator roles (sprint 022)
+	ListRoles(ctx context.Context) httpx.ServiceResult[[]OperatorRoleView]
+	CreateRole(ctx context.Context, in OperatorRoleInput) httpx.ServiceResult[OperatorRoleView]
+	UpdateRole(ctx context.Context, key string, in OperatorRoleInput) httpx.ServiceResult[OperatorRoleView]
+	ResetRole(ctx context.Context, key string, actor *Principal) httpx.ServiceResult[OperatorRoleView]
+
 	// auth
 	RequestOTP(ctx context.Context, req LoginStartReq) httpx.ServiceResult[struct{}]
 	VerifyOTP(ctx context.Context, req LoginVerifyReq) httpx.ServiceResult[SessionView]

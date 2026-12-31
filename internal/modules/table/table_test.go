@@ -918,3 +918,10 @@ func TestBulk_ValidatesFirst(t *testing.T) {
 		t.Fatalf("a rejected request must change nothing")
 	}
 }
+
+func (f *fakeRepo) BranchInBusiness(ctx context.Context, businessID, branchID uuid.UUID) (bool, error) {
+	return true, nil
+}
+func (f *fakeRepo) MenuGroupInBusiness(ctx context.Context, businessID, groupID uuid.UUID) (bool, error) {
+	return true, nil
+}

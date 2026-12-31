@@ -62,6 +62,23 @@ func (q *Queries) CallReasonLabel(ctx context.Context, id uuid.UUID) (string, er
 	return label, err
 }
 
+const callReasonVisible = `-- name: CallReasonVisible :one
+SELECT EXISTS (SELECT 1 FROM call_reasons WHERE id = $1 AND active = TRUE AND (business_id IS NULL OR business_id = $2))
+`
+
+type CallReasonVisibleParams struct {
+	ID         uuid.UUID
+	BusinessID pgtype.UUID
+}
+
+// A call reason a guest may pick: one of the platform's defaults (no business) or this restaurant's own.
+func (q *Queries) CallReasonVisible(ctx context.Context, arg CallReasonVisibleParams) (bool, error) {
+	row := q.db.QueryRow(ctx, callReasonVisible, arg.ID, arg.BusinessID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const callStaffName = `-- name: CallStaffName :one
 SELECT name FROM users WHERE id = $1
 `

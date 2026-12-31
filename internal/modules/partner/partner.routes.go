@@ -3,6 +3,8 @@ package partner
 import (
 	"context"
 	"log/slog"
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 
 	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/httpx"
@@ -69,43 +71,43 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		pub.Use(m.loginLimiter)
 	}
 	{
-		pub.POST("/signup", m.controller.signUp)
-		pub.POST("/login/start", m.controller.requestOTP)
-		pub.POST("/login/verify", m.controller.verifyOTP)
+		pub.POST("/signup", cosmos.Public(), m.controller.signUp)
+		pub.POST("/login/start", cosmos.Public(), m.controller.requestOTP)
+		pub.POST("/login/verify", cosmos.Public(), m.controller.verifyOTP)
 	}
 
 	// authed: the partner's own dashboard + profile (aud:partner).
 	me := r.Group("/partner")
 	me.Use(m.authenticator())
 	{
-		me.GET("/me", m.controller.getMe)
-		me.GET("/dashboard", m.controller.dashboard)
-		me.PATCH("/profile", m.controller.updateProfile)
-		me.PUT("/logo", m.controller.setLogo)
-		me.POST("/close", m.controller.closeAccount)
+		me.GET("/me", cosmos.Require(catalogue.PermPartnerMeView), m.controller.getMe)
+		me.GET("/dashboard", cosmos.Require(catalogue.PermPartnerDashboardView), m.controller.dashboard)
+		me.PATCH("/profile", cosmos.Require(catalogue.PermPartnerProfileEdit), m.controller.updateProfile)
+		me.PUT("/logo", cosmos.Require(catalogue.PermPartnerLogoSet), m.controller.setLogo)
+		me.POST("/close", cosmos.Require(catalogue.PermPartnerAccountClose), m.controller.closeAccount)
 
 		// Settings → Security: 2FA (TOTP), login alerts, signed-in devices.
-		me.GET("/security", m.controller.securityStatus)
-		me.POST("/security/2fa/enrol", m.controller.enrolTotp)
-		me.POST("/security/2fa/verify", m.controller.verifyTotp)
-		me.POST("/security/2fa/disable", m.controller.disableTotp)
-		me.PUT("/security/login-alerts", m.controller.setLoginAlerts)
-		me.GET("/security/devices", m.controller.listDevices)
-		me.DELETE("/security/devices/:id", m.controller.signOutDevice)
-		me.POST("/security/devices/sign-out-others", m.controller.signOutOtherDevices)
+		me.GET("/security", cosmos.Require(catalogue.PermPartnerSecurityView), m.controller.securityStatus)
+		me.POST("/security/2fa/enrol", cosmos.Require(catalogue.PermPartner2faManage), m.controller.enrolTotp)
+		me.POST("/security/2fa/verify", cosmos.Require(catalogue.PermPartner2faManage), m.controller.verifyTotp)
+		me.POST("/security/2fa/disable", cosmos.Require(catalogue.PermPartner2faManage), m.controller.disableTotp)
+		me.PUT("/security/login-alerts", cosmos.Require(catalogue.PermPartnerLoginAlertsSet), m.controller.setLoginAlerts)
+		me.GET("/security/devices", cosmos.Require(catalogue.PermPartnerDevicesManage), m.controller.listDevices)
+		me.DELETE("/security/devices/:id", cosmos.Require(catalogue.PermPartnerDevicesManage), m.controller.signOutDevice)
+		me.POST("/security/devices/sign-out-others", cosmos.Require(catalogue.PermPartnerDevicesManage), m.controller.signOutOtherDevices)
 
 		// payouts (same rails as business: accounts, PIN, request → transfer).
-		me.GET("/payout-balance", m.controller.payoutBalance)
-		me.GET("/payouts", m.controller.listPayouts)
-		me.POST("/payouts", m.controller.requestPayout)
-		me.GET("/payout-accounts", m.controller.listAccounts)
-		me.POST("/payout-accounts", m.controller.addAccount)
-		me.PATCH("/payout-accounts/:id/default", m.controller.setDefaultAccount)
-		me.POST("/resolve-account", m.controller.resolveAccount)
-		me.GET("/payout-pin", m.controller.pinStatus)
-		me.PUT("/payout-pin", m.controller.setPin)
-		me.GET("/auto-payout", m.controller.getAutoPayout)
-		me.PUT("/auto-payout", m.controller.setAutoPayout)
+		me.GET("/payout-balance", cosmos.Require(catalogue.PermPartnerPayoutsView), m.controller.payoutBalance)
+		me.GET("/payouts", cosmos.Require(catalogue.PermPartnerPayoutsView), m.controller.listPayouts)
+		me.POST("/payouts", cosmos.Require(catalogue.PermPartnerPayoutsRequest), m.controller.requestPayout)
+		me.GET("/payout-accounts", cosmos.Require(catalogue.PermPartnerAccountsManage), m.controller.listAccounts)
+		me.POST("/payout-accounts", cosmos.Require(catalogue.PermPartnerAccountsManage), m.controller.addAccount)
+		me.PATCH("/payout-accounts/:id/default", cosmos.Require(catalogue.PermPartnerAccountsManage), m.controller.setDefaultAccount)
+		me.POST("/resolve-account", cosmos.Require(catalogue.PermPartnerAccountsManage), m.controller.resolveAccount)
+		me.GET("/payout-pin", cosmos.Require(catalogue.PermPartnerPinManage), m.controller.pinStatus)
+		me.PUT("/payout-pin", cosmos.Require(catalogue.PermPartnerPinManage), m.controller.setPin)
+		me.GET("/auto-payout", cosmos.Require(catalogue.PermPartnerAutoPayoutManage), m.controller.getAutoPayout)
+		me.PUT("/auto-payout", cosmos.Require(catalogue.PermPartnerAutoPayoutManage), m.controller.setAutoPayout)
 	}
 
 	// admin: the accrual policy (aud:admin + admin:config).
@@ -115,7 +117,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		admin.Use(m.requireAdmin)
 	}
 	{
-		admin.GET("", m.controller.getConfig)
-		admin.PUT("", m.controller.setConfig)
+		admin.GET("", cosmos.Require(catalogue.PermAdminPartnerConfigView), m.controller.getConfig)
+		admin.PUT("", cosmos.Require(catalogue.PermAdminPartnerConfigEdit), m.controller.setConfig)
 	}
 }

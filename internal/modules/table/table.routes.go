@@ -1,10 +1,10 @@
 package table
 
 import (
-	"servd/backend/internal/cosmos"
-	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"log/slog"
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 
 	"servd/backend/internal/platform/audit"
 	"servd/backend/internal/platform/httpx"
@@ -103,5 +103,5 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	if m.scanLimiter != nil {
 		scan.Use(m.scanLimiter)
 	}
-	scan.POST("/t/:token/scan", cosmos.Public(), m.controller.recordScan)
+	scan.POST("/t/:token/scan", cosmos.Capability("table-token"), m.controller.recordScan)
 }

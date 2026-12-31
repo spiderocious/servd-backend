@@ -1,8 +1,8 @@
 package identity
 
 import (
-	"servd/backend/internal/cosmos/catalogue"
 	"servd/backend/internal/cosmos/access"
+	"servd/backend/internal/cosmos/catalogue"
 	"time"
 
 	db "servd/backend/internal/db/gen"
@@ -125,8 +125,8 @@ type TotpEnabledView struct {
 
 // TwoFactorStatusView reports whether 2FA is currently active + how many backup codes remain.
 type TwoFactorStatusView struct {
-	Enabled          bool `json:"enabled"`
-	BackupCodesLeft  int  `json:"backupCodesLeft"`
+	Enabled         bool `json:"enabled"`
+	BackupCodesLeft int  `json:"backupCodesLeft"`
 }
 
 // --- #4 signed-in devices / sessions ---
@@ -160,12 +160,12 @@ type RoleInput struct {
 }
 
 type StaffInput struct {
-	Name         string `json:"name"`
-	Email        string `json:"email"`
-	Phone        string `json:"phone"`
-	RoleID       string `json:"roleId"`
+	Name         string   `json:"name"`
+	Email        string   `json:"email"`
+	Phone        string   `json:"phone"`
+	RoleID       string   `json:"roleId"`
 	RoleIDs      []string `json:"roleIds"` // Cosmos: extra roles beyond roleId (D22-1)
-	HomeBranchID string `json:"homeBranchId"`
+	HomeBranchID string   `json:"homeBranchId"`
 	// BranchIDs (#11) is the invite's "Branches" multi-select: the full set of branches this staffer
 	// may see. Empty ⇒ default to the home branch alone. The home branch is always folded in so a
 	// staffer can never be scoped away from their own primary branch.
@@ -224,10 +224,10 @@ type StaffPatch struct {
 // waiter|admin) and `redirectUri` is that app's /auth/callback. Device.IP is derived server-side
 // (same client-IP rule as login) and binds the minted code to the issuing IP — never read from body.
 type AuthorizeInput struct {
-	Email       string     `json:"email"`
-	Code        string     `json:"code"` // the OTP, same credential /auth/login verify takes
-	Target      string     `json:"target"`
-	RedirectURI string     `json:"redirectUri"`
+	Email       string `json:"email"`
+	Code        string `json:"code"` // the OTP, same credential /auth/login verify takes
+	Target      string `json:"target"`
+	RedirectURI string `json:"redirectUri"`
 	// Sprint 021 (F3 direct mode): instead of {email, code}, the caller may present an IdentityToken
 	// (minted by /auth/accesses after one OTP verify) plus the chosen BusinessID. This lets the access
 	// picker mint a handoff code per pick without re-spending the OTP each time. Exactly one auth path is
@@ -304,11 +304,13 @@ type OnboardingCompleteInput struct {
 
 // OnboardingProgressView is the resume state the wizard renders from (server owns done-ness + the gate).
 type OnboardingProgressView struct {
-	BusinessID  string   `json:"businessId"`
-	CurrentStep string   `json:"currentStep"`
-	StepsDone   []string `json:"stepsDone"`
-	CanEnterApp bool     `json:"canEnterApp"` // derived: checkout ('plan') done
-	Completed   bool     `json:"completed"`
+	BusinessID   string   `json:"businessId"`
+	BusinessName string   `json:"businessName"` // for "Where is {name}?" etc.
+	OwnerName    string   `json:"ownerName"`    // the identity's name, for "Hi {name}" on step 1
+	CurrentStep  string   `json:"currentStep"`
+	StepsDone    []string `json:"stepsDone"`
+	CanEnterApp  bool     `json:"canEnterApp"` // derived: checkout ('plan') done
+	Completed    bool     `json:"completed"`
 }
 
 // OnboardingBusinessView is the POST /onboarding/businesses body: the new business + its initial progress.
@@ -328,12 +330,12 @@ type OnboardingCompleteView struct {
 // OnboardingPlan is one plan the checkout step shows (a projection of the subscription module's plan, so
 // identity doesn't import subscription's view types).
 type OnboardingPlan struct {
-	Code         string            `json:"code"`
-	Name         string            `json:"name"`
-	Currency     string            `json:"currency"`
-	Prices       map[string]int64  `json:"prices"`   // cycle → minor units
-	Limits       map[string]int    `json:"limits"`   // waiters/kitchens/custom_roles
-	Features     map[string]bool   `json:"features"`
+	Code     string           `json:"code"`
+	Name     string           `json:"name"`
+	Currency string           `json:"currency"`
+	Prices   map[string]int64 `json:"prices"` // cycle → minor units
+	Limits   map[string]int   `json:"limits"` // waiters/kitchens/custom_roles
+	Features map[string]bool  `json:"features"`
 }
 
 // OnboardingPlansView is GET /auth/onboarding/plans.
@@ -445,7 +447,7 @@ type UserView struct {
 	RoleName     string    `json:"roleName"` // role's display name ("Owner"/"Manager"/"Kitchen"/…); "" if unassigned
 	Permissions  []string  `json:"permissions"`
 	HomeBranchID *string   `json:"homeBranchId"`
-	BranchIDs    []string  `json:"branchIds"` // #11: full branch visibility set; empty = all branches
+	BranchIDs    []string  `json:"branchIds"`  // #11: full branch visibility set; empty = all branches
 	LastSeenAt   *string   `json:"lastSeenAt"` // #8: last sign-in/activity; null for a never-signed-in (invited) staffer
 	CreatedAt    time.Time `json:"createdAt"`
 	// Cosmos (sprint 022): every role this person holds, their one-off extras and removals, and the note
@@ -485,18 +487,18 @@ type GuestScope struct {
 // the service free of the generated package name while staying a zero-cost mapping.
 
 type (
-	BusinessRow   = db.Business
-	BranchRow     = db.Branch
-	RoleRow       = db.Role
-	UserRow       = db.User
-	CredentialRow = db.Credential
-	SessionRow    = db.Session
-	SessionListRow = db.ListSessionsRow // sessions + user_name join for the signed-in-devices list
-	TableTokenRow = db.TableToken
-	IdentityRow           = db.Identity                       // sprint 021: the global person
-	GrantRow              = db.MembershipGrant // one per-person extra ('grant') or removal ('revoke')
-	MembershipRow         = db.ListMembershipsForIdentityRow  // sprint 021: an access row (user + business + role) for the picker
-	OnboardingProgressRow = db.OnboardingProgress             // sprint 021: the resumable wizard state
+	BusinessRow           = db.Business
+	BranchRow             = db.Branch
+	RoleRow               = db.Role
+	UserRow               = db.User
+	CredentialRow         = db.Credential
+	SessionRow            = db.Session
+	SessionListRow        = db.ListSessionsRow // sessions + user_name join for the signed-in-devices list
+	TableTokenRow         = db.TableToken
+	IdentityRow           = db.Identity                      // sprint 021: the global person
+	GrantRow              = db.MembershipGrant               // one per-person extra ('grant') or removal ('revoke')
+	MembershipRow         = db.ListMembershipsForIdentityRow // sprint 021: an access row (user + business + role) for the picker
+	OnboardingProgressRow = db.OnboardingProgress            // sprint 021: the resumable wizard state
 )
 
 // NewUser is the input for creating a user row (owner or staff). RoleID/HomeBranchID are optional.

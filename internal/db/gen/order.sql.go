@@ -570,6 +570,61 @@ func (q *Queries) DeleteStation(ctx context.Context, arg DeleteStationParams) er
 	return err
 }
 
+const editOrderDetails = `-- name: EditOrderDetails :one
+UPDATE orders SET note = $1, guest_name = $2, updated_at = now()
+WHERE id = $3 AND business_id = $4 AND status NOT IN ('served','voided')
+RETURNING id, ref, business_id, branch_id, table_id, session_id, status, currency, subtotal_minor, discount_minor, service_charge_minor, tax_total_minor, total_minor, tax_lines, payment_state, payment_mode, prep_target_minutes, note, placed_at, started_at, ready_at, served_at, voided_at, created_at, updated_at, guest_name, guest_phone, guest_email
+`
+
+type EditOrderDetailsParams struct {
+	Note       *string
+	GuestName  *string
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+// Sprint 022 order.edit: change the note and guest name of a live order (never its lines or money).
+func (q *Queries) EditOrderDetails(ctx context.Context, arg EditOrderDetailsParams) (Order, error) {
+	row := q.db.QueryRow(ctx, editOrderDetails,
+		arg.Note,
+		arg.GuestName,
+		arg.ID,
+		arg.BusinessID,
+	)
+	var i Order
+	err := row.Scan(
+		&i.ID,
+		&i.Ref,
+		&i.BusinessID,
+		&i.BranchID,
+		&i.TableID,
+		&i.SessionID,
+		&i.Status,
+		&i.Currency,
+		&i.SubtotalMinor,
+		&i.DiscountMinor,
+		&i.ServiceChargeMinor,
+		&i.TaxTotalMinor,
+		&i.TotalMinor,
+		&i.TaxLines,
+		&i.PaymentState,
+		&i.PaymentMode,
+		&i.PrepTargetMinutes,
+		&i.Note,
+		&i.PlacedAt,
+		&i.StartedAt,
+		&i.ReadyAt,
+		&i.ServedAt,
+		&i.VoidedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.GuestName,
+		&i.GuestPhone,
+		&i.GuestEmail,
+	)
+	return i, err
+}
+
 const getOpenSessionForTable = `-- name: GetOpenSessionForTable :one
 SELECT id, business_id, branch_id, table_id, opened_at, closed_at, seated_count, owner_user_id, created_at FROM table_sessions WHERE table_id = $1 AND closed_at IS NULL ORDER BY opened_at DESC LIMIT 1
 `
@@ -772,6 +827,23 @@ func (q *Queries) GetTableSession(ctx context.Context, arg GetTableSessionParams
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const getTableStatusForOrder = `-- name: GetTableStatusForOrder :one
+SELECT status FROM tables WHERE id = $1 AND business_id = $2
+`
+
+type GetTableStatusForOrderParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+// A table that is paused (ordering switched off) or inactive does not take new orders.
+func (q *Queries) GetTableStatusForOrder(ctx context.Context, arg GetTableStatusForOrderParams) (string, error) {
+	row := q.db.QueryRow(ctx, getTableStatusForOrder, arg.ID, arg.BusinessID)
+	var status string
+	err := row.Scan(&status)
+	return status, err
 }
 
 const getTicket = `-- name: GetTicket :one
@@ -1591,6 +1663,23 @@ func (q *Queries) SetTicketStatus(ctx context.Context, arg SetTicketStatusParams
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const tableInBranch = `-- name: TableInBranch :one
+SELECT EXISTS (SELECT 1 FROM tables WHERE id = $1 AND business_id = $2 AND branch_id = $3)
+`
+
+type TableInBranchParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+	BranchID   uuid.UUID
+}
+
+func (q *Queries) TableInBranch(ctx context.Context, arg TableInBranchParams) (bool, error) {
+	row := q.db.QueryRow(ctx, tableInBranch, arg.ID, arg.BusinessID, arg.BranchID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const updateStation = `-- name: UpdateStation :one

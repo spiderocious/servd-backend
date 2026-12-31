@@ -522,6 +522,42 @@ func (q *Queries) GetVariation(ctx context.Context, id uuid.UUID) (Variation, er
 	return i, err
 }
 
+const itemRefsInGroup = `-- name: ItemRefsInGroup :one
+SELECT
+  ($1::uuid IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = $1 AND c.menu_group_id = $2 AND c.business_id = $3)) AS category_ok,
+  ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM variation_sets v WHERE v.id = $4 AND v.menu_group_id = $2 AND v.business_id = $3)) AS variation_ok,
+  ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM side_sets s WHERE s.id = $5 AND s.menu_group_id = $2 AND s.business_id = $3)) AS side_ok
+`
+
+type ItemRefsInGroupParams struct {
+	CategoryID     pgtype.UUID
+	GroupID        uuid.UUID
+	BusinessID     uuid.UUID
+	VariationSetID pgtype.UUID
+	SideSetID      pgtype.UUID
+}
+
+type ItemRefsInGroupRow struct {
+	CategoryOk  *bool
+	VariationOk *bool
+	SideOk      *bool
+}
+
+// QA (sprint 022): the category, variation set and side set an item points at must all belong to the SAME
+// restaurant AND the same menu group as the item. NULL ids are skipped.
+func (q *Queries) ItemRefsInGroup(ctx context.Context, arg ItemRefsInGroupParams) (ItemRefsInGroupRow, error) {
+	row := q.db.QueryRow(ctx, itemRefsInGroup,
+		arg.CategoryID,
+		arg.GroupID,
+		arg.BusinessID,
+		arg.VariationSetID,
+		arg.SideSetID,
+	)
+	var i ItemRefsInGroupRow
+	err := row.Scan(&i.CategoryOk, &i.VariationOk, &i.SideOk)
+	return i, err
+}
+
 const listAvailabilityForBranch = `-- name: ListAvailabilityForBranch :many
 
 SELECT id, business_id, branch_id, target_kind, target_id, state, until, set_by, set_at FROM availability_states
@@ -1060,6 +1096,22 @@ func (q *Queries) ListVisibleCategories(ctx context.Context, menuGroupID uuid.UU
 		return nil, err
 	}
 	return items, nil
+}
+
+const menuBranchInBusiness = `-- name: MenuBranchInBusiness :one
+SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1 AND business_id = $2)
+`
+
+type MenuBranchInBusinessParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+func (q *Queries) MenuBranchInBusiness(ctx context.Context, arg MenuBranchInBusinessParams) (bool, error) {
+	row := q.db.QueryRow(ctx, menuBranchInBusiness, arg.ID, arg.BusinessID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const setItemStatus = `-- name: SetItemStatus :exec

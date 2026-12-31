@@ -43,6 +43,19 @@ func Resolve(a Assignment, opt ResolveOpts) Set {
 			held.Add(cp.Key)
 		}
 	}
+	// D22-5: search / filter / sort / date pickers are not granted one by one. A person who holds any screen or
+	// action permission in a domain gets that domain's query permissions with it.
+	domains := map[string]bool{}
+	for _, cp := range catalogue.All() {
+		if cp.Grantable && !cp.Baseline && cp.Kind != catalogue.KindQuery && held.Has(cp.Key) {
+			domains[cp.Domain] = true
+		}
+	}
+	for _, cp := range catalogue.All() {
+		if cp.Kind == catalogue.KindQuery && domains[cp.Domain] {
+			held.Add(cp.Key)
+		}
+	}
 	for _, p := range a.Removals {
 		cp, ok := catalogue.Get(p)
 		if !ok {

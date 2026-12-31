@@ -232,3 +232,41 @@ func (ct *controller) updateAdmin(c *gin.Context) {
 	}
 	httpx.Result(ct.ru, c, ct.svc.UpdateAdmin(c.Request.Context(), p, id, req))
 }
+
+func (ct *controller) listRoles(c *gin.Context) {
+	httpx.Result(ct.ru, c, ct.svc.ListRoles(c.Request.Context()))
+}
+
+func (ct *controller) createRole(c *gin.Context) {
+	p, ok := ct.principal(c)
+	if !ok {
+		return
+	}
+	var in OperatorRoleInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	in.Actor = &p
+	httpx.Result(ct.ru, c, ct.svc.CreateRole(c.Request.Context(), in))
+}
+
+func (ct *controller) updateRole(c *gin.Context) {
+	p, ok := ct.principal(c)
+	if !ok {
+		return
+	}
+	var in OperatorRoleInput
+	if !ct.bindJSON(c, &in) {
+		return
+	}
+	in.Actor = &p
+	httpx.Result(ct.ru, c, ct.svc.UpdateRole(c.Request.Context(), c.Param("key"), in))
+}
+
+func (ct *controller) resetRole(c *gin.Context) {
+	p, ok := ct.principal(c)
+	if !ok {
+		return
+	}
+	httpx.Result(ct.ru, c, ct.svc.ResetRole(c.Request.Context(), c.Param("key"), &p))
+}

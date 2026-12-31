@@ -553,6 +553,54 @@
   "protected": false
  },
  {
+  "key": "admin.roles.create",
+  "label": "Create an operator role",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 418,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.roles.list",
+  "label": "See operator roles",
+  "kind": "view",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "hide",
+  "codeNo": 419,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
+  "key": "admin.roles.update",
+  "label": "Edit or reset an operator role",
+  "kind": "act",
+  "domain": "admin",
+  "apps": [
+   "admin"
+  ],
+  "effect": "lock",
+  "codeNo": 420,
+  "server": true,
+  "grantable": true,
+  "baseline": false,
+  "revocable": true,
+  "protected": false
+ },
+ {
   "key": "admin.support.list",
   "label": "See the support inbox",
   "kind": "view",

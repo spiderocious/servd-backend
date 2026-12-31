@@ -3,6 +3,9 @@ package business
 import (
 	"context"
 	"encoding/json"
+	"servd/backend/internal/cosmos/catalogue"
+	"servd/backend/internal/cosmos/denial"
+	"servd/backend/internal/platform/httpx"
 	"testing"
 	"time"
 
@@ -187,11 +190,11 @@ func TestUpdateProfile_Validation(t *testing.T) {
 	f := newFakeRepo()
 	bizID, _ := seedBiz(f)
 	svc := NewService(f, nil)
-	r := svc.UpdateProfile(context.Background(), bizID, ProfileInput{Name: "", Timezone: ""})
+	r := svc.UpdateProfile(context.Background(), bizID, ProfileInput{Name: "", Timezone: ""}, nil)
 	if r.IsOk() || r.Failure().Code.Identity != CodeValidation.Identity {
 		t.Fatalf("want validation, got %+v", r)
 	}
-	ok := svc.UpdateProfile(context.Background(), bizID, ProfileInput{Name: "New Name", Timezone: "Africa/Lagos"})
+	ok := svc.UpdateProfile(context.Background(), bizID, ProfileInput{Name: "New Name", Timezone: "Africa/Lagos"}, nil)
 	if !ok.IsOk() || ok.Value().Name != "New Name" {
 		t.Fatalf("update should succeed: %+v", ok)
 	}
@@ -206,7 +209,7 @@ func TestUpdateProfile_PersistsCuisine(t *testing.T) {
 	typ, cuisine := "fast-casual", "West African"
 	r := svc.UpdateProfile(context.Background(), bizID, ProfileInput{
 		Name: "Jollof Palace", Type: &typ, Cuisine: &cuisine, Timezone: "Africa/Lagos",
-	})
+	}, nil)
 	if !r.IsOk() {
 		t.Fatalf("update should succeed: %+v", r)
 	}
@@ -279,12 +282,12 @@ func TestSettingsRoundTrip(t *testing.T) {
 		t.Fatalf("defaults wrong: %+v", def)
 	}
 	// invalid (array) rejected
-	bad := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`[1,2,3]`))
+	bad := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`[1,2,3]`), nil)
 	if bad.IsOk() || bad.Failure().Code.Identity != CodeValidation.Identity {
 		t.Fatalf("array settings must be rejected, got %+v", bad)
 	}
 	// a partial update: known fields applied, unknown keys dropped, missing keys keep defaults
-	ok := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`{"autoAccept":true,"prepTime":"30 mins","defaultTip":15,"bogusKey":"ignored"}`))
+	ok := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`{"autoAccept":true,"prepTime":"30 mins","defaultTip":15,"bogusKey":"ignored"}`), nil)
 	if !ok.IsOk() {
 		t.Fatalf("update settings: %+v", ok.Failure())
 	}
@@ -324,7 +327,7 @@ func TestPreferences_TaxDisplayBooleans(t *testing.T) {
 	if bp0.ShowPricesWithTaxIncluded || bp0.RoundTaxToNearestNaira || bp0.PrintTaxNumbersOnReceipts {
 		t.Fatalf("tax booleans must default off: %+v", bp0)
 	}
-	r := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`{"showPricesWithTaxIncluded":true,"roundTaxToNearestNaira":true,"printTaxNumbersOnReceipts":true}`))
+	r := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`{"showPricesWithTaxIncluded":true,"roundTaxToNearestNaira":true,"printTaxNumbersOnReceipts":true}`), nil)
 	if !r.IsOk() {
 		t.Fatalf("update: %+v", r.Failure())
 	}
@@ -339,7 +342,7 @@ func TestPreferences_InvalidTipClampedAndDefaults(t *testing.T) {
 	bizID, _ := seedBiz(f)
 	svc := NewService(f, nil)
 	// an out-of-range tip + blank prep get normalised
-	r := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`{"defaultTip":99,"prepTime":"","lateAfter":""}`))
+	r := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`{"defaultTip":99,"prepTime":"","lateAfter":""}`), nil)
 	if !r.IsOk() {
 		t.Fatalf("update: %+v", r.Failure())
 	}
@@ -562,5 +565,63 @@ func TestDeleteAccount_NotFound(t *testing.T) {
 	r := svc.DeleteAccount(context.Background(), uuid.New(), DeleteAccountInput{ConfirmName: "x"})
 	if r.IsOk() || r.Failure().Code.Identity != CodeNotFound.Identity {
 		t.Fatalf("want not-found, got %+v", r)
+	}
+}
+
+func TestUpdateSettings_NeedsThePermissionOfEachChangedGroup(t *testing.T) {
+	svc := NewService(newFakeRepo(), nil)
+	bizID := uuid.New()
+	onlyKitchen := func(p catalogue.Perm) (httpx.Failure, bool) {
+		if p == catalogue.PermOrgSettingsKitchenEdit {
+			return httpx.Failure{}, true
+		}
+		return httpx.NewFailure(denial.Code(p)), false
+	}
+	// kitchen group changed, caller may edit kitchen: ok
+	if r := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`{"autoAccept":true}`), onlyKitchen); !r.IsOk() {
+		t.Fatalf("kitchen change by a kitchen editor should save, got %+v", r.Failure())
+	}
+	// guest-menu group changed, caller may not: refused with that permission's own code
+	r := svc.UpdateSettings(context.Background(), bizID, json.RawMessage(`{"autoAccept":true,"defaultTip":15}`), onlyKitchen)
+	if r.IsOk() || r.Failure().Code.Identity != denial.Code(catalogue.PermOrgSettingsGuestMenuEdit).Identity {
+		t.Fatalf("guest-menu change without its permission must be refused, got %+v", r)
+	}
+}
+
+// Profile: each group of fields needs its own permission, checked only for what changed.
+func TestUpdateProfile_PerGroupPermissions(t *testing.T) {
+	f := newFakeRepo()
+	svc := NewService(f, nil)
+	bizID := uuid.New()
+	only := func(allow catalogue.Perm) func(catalogue.Perm) (httpx.Failure, bool) {
+		return func(p catalogue.Perm) (httpx.Failure, bool) {
+			if p == allow {
+				return httpx.Failure{}, true
+			}
+			return httpx.NewFailure(denial.Code(p)), false
+		}
+	}
+	base := ProfileInput{Name: "Cafe", Timezone: "Africa/Lagos"}
+	if r := svc.UpdateProfile(context.Background(), bizID, base, nil); !r.IsOk() {
+		t.Fatalf("seed profile: %+v", r.Failure())
+	}
+	logo := "https://x/logo.png"
+	withLogo := base
+	withLogo.LogoURL = &logo
+	if r := svc.UpdateProfile(context.Background(), bizID, withLogo, only(catalogue.PermOrgProfileEdit)); r.IsOk() || r.Failure().Code.Identity != denial.Code(catalogue.PermOrgLogoChange).Identity {
+		t.Fatalf("changing the logo needs org.logo.change, got %+v", r)
+	}
+	if r := svc.UpdateProfile(context.Background(), bizID, withLogo, only(catalogue.PermOrgLogoChange)); !r.IsOk() {
+		t.Fatalf("a logo editor may change the logo: %+v", r.Failure())
+	}
+	legal := "Cafe Ltd"
+	withLegal := withLogo
+	withLegal.LegalName = &legal
+	if r := svc.UpdateProfile(context.Background(), bizID, withLegal, only(catalogue.PermOrgLogoChange)); r.IsOk() || r.Failure().Code.Identity != denial.Code(catalogue.PermOrgLegalEdit).Identity {
+		t.Fatalf("changing legal details needs org.legal.edit, got %+v", r)
+	}
+	// nothing changed: no permission needed beyond reaching the route
+	if r := svc.UpdateProfile(context.Background(), bizID, withLogo, only(catalogue.PermOrgLogoChange)); !r.IsOk() {
+		t.Fatalf("an unchanged save should pass, got %+v", r.Failure())
 	}
 }

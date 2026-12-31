@@ -150,3 +150,9 @@ WHERE table_id = sqlc.arg(table_id) AND scanned_at >= sqlc.arg(since);
 -- name: CountBusinessScansSince :one
 SELECT count(*) FROM table_scans
 WHERE business_id = sqlc.arg(business_id) AND scanned_at >= sqlc.arg(since);
+
+-- name: BranchInBusiness :one
+SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1 AND business_id = $2);
+
+-- name: MenuGroupInBusiness :one
+SELECT EXISTS (SELECT 1 FROM menu_groups WHERE id = $1 AND business_id = $2);

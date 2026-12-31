@@ -58,7 +58,7 @@ func (m *Module) Init(ctx context.Context) error { return messages.MustHave(requ
 // Register mounts the owner reports routes (RFC §10i).
 func (m *Module) Register(r *gin.RouterGroup) {
 	g := r.Group("/owner/reports")
-	g.Use(m.auth, m.requireViewReports)
+	g.Use(m.auth, m.requireViewReports, m.controller.validRange)
 	{
 		g.GET("/summary", cosmos.Require(catalogue.PermReportSummaryView), m.controller.summary)
 		g.GET("/summary/compare", cosmos.Require(catalogue.PermReportSummaryView), m.controller.summaryCompare) // FLAG-21: period-over-period deltas

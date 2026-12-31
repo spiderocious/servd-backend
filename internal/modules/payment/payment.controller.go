@@ -179,3 +179,19 @@ func (ct *controller) webhook(provider string) gin.HandlerFunc {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
 }
+
+// bizUser is biz + the signed-in person's id (refund requests record who asked and who decided).
+func (ct *controller) bizUser(c *gin.Context) (uuid.UUID, uuid.UUID, bool) {
+	bizS, _, userS, authed := ct.principal(c)
+	if !authed {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return uuid.UUID{}, uuid.UUID{}, false
+	}
+	b, err1 := uuid.Parse(bizS)
+	u, err2 := uuid.Parse(userS)
+	if err1 != nil || err2 != nil {
+		ct.ru.FailCode(c, codes.Unauthorized)
+		return uuid.UUID{}, uuid.UUID{}, false
+	}
+	return b, u, true
+}

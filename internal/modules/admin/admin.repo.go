@@ -107,3 +107,25 @@ func (r *pgRepo) PlatformCounts(ctx context.Context) (db.AdminPlatformCountsRow,
 func pgUUID(id uuid.UUID) pgtype.UUID {
 	return pgtype.UUID{Bytes: id, Valid: id != uuid.Nil}
 }
+
+func (r *pgRepo) ListOperatorRoles(ctx context.Context) ([]db.OperatorRole, error) {
+	return r.q.ListOperatorRoles(ctx)
+}
+
+func (r *pgRepo) GetOperatorRole(ctx context.Context, key string) (db.OperatorRole, bool, error) {
+	row, err := r.q.GetOperatorRole(ctx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.OperatorRole{}, false, nil
+	}
+	return row, err == nil, err
+}
+
+func (r *pgRepo) UpsertOperatorRole(ctx context.Context, p db.UpsertOperatorRoleParams) (db.OperatorRole, error) {
+	return r.q.UpsertOperatorRole(ctx, p)
+}
+
+func (r *pgRepo) InsertOperatorRoleIfMissing(ctx context.Context, key, name string, perms []string, version int) error {
+	return r.q.InsertOperatorRoleIfMissing(ctx, db.InsertOperatorRoleIfMissingParams{Key: key, Name: name, Permissions: perms, TemplateVersion: ptrInt32(version)})
+}
+
+func ptrInt32(v int) *int32 { x := int32(v); return &x }

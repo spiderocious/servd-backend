@@ -5,15 +5,15 @@
 package server
 
 import (
-	"servd/backend/internal/cosmos/catalogue"
-	"servd/backend/internal/cosmos"
 	"context"
-	"fmt"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"strings"
 	"time"
 
@@ -451,6 +451,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		RequireRefund:  superseded,
 		GuestLimiter:   orderGuestLimiter.Middleware(),
 		RequireActive:  requireActiveBusiness,
+		RefundApproval: s.refundApprovalPolicy(pg.Pool()),
 	})
 	if err := paymentMod.Init(ctx); err != nil {
 		return nil, err
@@ -482,6 +483,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	// add-card session, and starts the subscription — all through the subscription service, under the
 	// identity token. One-way seam: identity holds only this adapter interface, never subscription.
 	identityMod.SetBillingSeam(onboardingBilling{sub: subscriptionMod.Service})
+	identityMod.SetSeatLimits(subscriptionMod.Service) // plan seats: Kitchen/Waiter app holders (D22-10/16)
 	// Route card-setup-completion webhooks (Bachs payment_method.saved) from the payment webhook
 	// endpoint to the subscription module, which owns card-on-file lifecycle (sprint 016).
 	paymentMod.SetCardSetupHook(subscriptionMod.Service.HandleCardSetupWebhook)
@@ -732,7 +734,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		PayoutService: partnerPayoutSvc,
 		Sessions:      partnerRepo, // the repo satisfies SessionChecker (signed-in-devices sign-out)
 		AuthAdmin:     adminMod.Authenticator(),
-		RequireAdmin:  adminMod.RequirePerm(auth.AdminPermConfig),
+		RequireAdmin:  superseded,
 		LoginLimiter:  adminLoginLimiter.Middleware(),
 	})
 	if err := partnerMod.Init(ctx); err != nil {
@@ -766,7 +768,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 			return p.UserID, p.BusinessID, true
 		},
 		AdminAuth:      adminMod.Authenticator(),
-		RequireSupport: adminMod.RequirePerm(auth.AdminPermSupport),
+		RequireSupport: superseded,
 		AdminPrincipal: func(c *gin.Context) (support.Admin, bool) {
 			p, ok := admin.CurrentAdmin(c)
 			if !ok {
@@ -797,7 +799,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Currency:          cfg.Currency,
 		Log:               log,
 		AdminAuth:         adminMod.Authenticator(),
-		RequireAdminMoney: adminMod.RequirePerm(auth.AdminPermMoney),
+		RequireAdminMoney: superseded,
 		OwnerAuth:         identityMod.Authenticator(),
 		RequireOwner:      superseded,
 		PinGuard:          payoutMod.PinGuard,
@@ -834,7 +836,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		if p.BranchScope != "" {
 			keys = append(keys, "branch:"+p.BranchScope)
 		}
-		hub.Stream(c, keys...)
+		hub.StreamFiltered(c, realtimeAllow(c), keys...)
 	})
 
 	return s, nil

@@ -84,6 +84,42 @@ func (q *Queries) CreatePayment(ctx context.Context, arg CreatePaymentParams) (P
 	return i, err
 }
 
+const decideRefundRequest = `-- name: DecideRefundRequest :one
+UPDATE refund_requests SET status = $3, decided_by = $4, decided_at = now()
+WHERE id = $1 AND business_id = $2 AND status = 'pending'
+RETURNING id, business_id, payment_id, amount_minor, reason, requested_by, status, decided_by, decided_at, created_at
+`
+
+type DecideRefundRequestParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+	Status     string
+	DecidedBy  pgtype.UUID
+}
+
+func (q *Queries) DecideRefundRequest(ctx context.Context, arg DecideRefundRequestParams) (RefundRequest, error) {
+	row := q.db.QueryRow(ctx, decideRefundRequest,
+		arg.ID,
+		arg.BusinessID,
+		arg.Status,
+		arg.DecidedBy,
+	)
+	var i RefundRequest
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.PaymentID,
+		&i.AmountMinor,
+		&i.Reason,
+		&i.RequestedBy,
+		&i.Status,
+		&i.DecidedBy,
+		&i.DecidedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getPayment = `-- name: GetPayment :one
 SELECT id, ref, business_id, order_id, subscription_id, provider, provider_ref, method, amount_minor, fee_minor, currency, status, channel, hosted_url, created_at, paid_at, card_brand, card_last4, bank_name, ussd_code, charge_ref FROM payments WHERE id = $1 AND business_id = $2
 `
@@ -270,6 +306,33 @@ func (q *Queries) GetPaymentForUpdate(ctx context.Context, arg GetPaymentForUpda
 	return i, err
 }
 
+const getRefundRequest = `-- name: GetRefundRequest :one
+SELECT id, business_id, payment_id, amount_minor, reason, requested_by, status, decided_by, decided_at, created_at FROM refund_requests WHERE id = $1 AND business_id = $2
+`
+
+type GetRefundRequestParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+func (q *Queries) GetRefundRequest(ctx context.Context, arg GetRefundRequestParams) (RefundRequest, error) {
+	row := q.db.QueryRow(ctx, getRefundRequest, arg.ID, arg.BusinessID)
+	var i RefundRequest
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.PaymentID,
+		&i.AmountMinor,
+		&i.Reason,
+		&i.RequestedBy,
+		&i.Status,
+		&i.DecidedBy,
+		&i.DecidedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const insertRefundLine = `-- name: InsertRefundLine :exec
 INSERT INTO refund_lines (refund_id, payment_id, order_id, order_line_id, item_id, item_name_snapshot, qty, amount_minor)
 VALUES ($1, $2, $3, $4,
@@ -300,6 +363,44 @@ func (q *Queries) InsertRefundLine(ctx context.Context, arg InsertRefundLinePara
 		arg.AmountMinor,
 	)
 	return err
+}
+
+const insertRefundRequest = `-- name: InsertRefundRequest :one
+INSERT INTO refund_requests (business_id, payment_id, amount_minor, reason, requested_by)
+VALUES ($1, $2, $4, $5, $3)
+RETURNING id, business_id, payment_id, amount_minor, reason, requested_by, status, decided_by, decided_at, created_at
+`
+
+type InsertRefundRequestParams struct {
+	BusinessID  uuid.UUID
+	PaymentID   uuid.UUID
+	RequestedBy uuid.UUID
+	AmountMinor *int64
+	Reason      *string
+}
+
+func (q *Queries) InsertRefundRequest(ctx context.Context, arg InsertRefundRequestParams) (RefundRequest, error) {
+	row := q.db.QueryRow(ctx, insertRefundRequest,
+		arg.BusinessID,
+		arg.PaymentID,
+		arg.RequestedBy,
+		arg.AmountMinor,
+		arg.Reason,
+	)
+	var i RefundRequest
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.PaymentID,
+		&i.AmountMinor,
+		&i.Reason,
+		&i.RequestedBy,
+		&i.Status,
+		&i.DecidedBy,
+		&i.DecidedAt,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const listOrderLinesForPayment = `-- name: ListOrderLinesForPayment :many
@@ -497,6 +598,47 @@ func (q *Queries) ListPendingPaymentsToReconcile(ctx context.Context, arg ListPe
 			&i.BankName,
 			&i.UssdCode,
 			&i.ChargeRef,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRefundRequests = `-- name: ListRefundRequests :many
+SELECT id, business_id, payment_id, amount_minor, reason, requested_by, status, decided_by, decided_at, created_at FROM refund_requests WHERE business_id = $1 AND ($2::text IS NULL OR status = $2::text)
+ORDER BY created_at DESC LIMIT 100
+`
+
+type ListRefundRequestsParams struct {
+	BusinessID uuid.UUID
+	Status     *string
+}
+
+func (q *Queries) ListRefundRequests(ctx context.Context, arg ListRefundRequestsParams) ([]RefundRequest, error) {
+	rows, err := q.db.Query(ctx, listRefundRequests, arg.BusinessID, arg.Status)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RefundRequest{}
+	for rows.Next() {
+		var i RefundRequest
+		if err := rows.Scan(
+			&i.ID,
+			&i.BusinessID,
+			&i.PaymentID,
+			&i.AmountMinor,
+			&i.Reason,
+			&i.RequestedBy,
+			&i.Status,
+			&i.DecidedBy,
+			&i.DecidedAt,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}

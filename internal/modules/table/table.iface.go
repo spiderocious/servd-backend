@@ -23,6 +23,9 @@ type Repository interface {
 	MenuGroupsForTables(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error)
 	ScansTodayForTables(ctx context.Context, businessID uuid.UUID, ids []uuid.UUID, since time.Time) (map[uuid.UUID]int64, error)
 	AreaInBusiness(ctx context.Context, businessID, areaID uuid.UUID) (bool, error)
+	// BranchInBusiness / MenuGroupInBusiness: a referenced id must belong to THIS restaurant (QA: cross-tenant refs).
+	BranchInBusiness(ctx context.Context, businessID, branchID uuid.UUID) (bool, error)
+	MenuGroupInBusiness(ctx context.Context, businessID, groupID uuid.UUID) (bool, error)
 	Update(ctx context.Context, p db.UpdateTableParams) (db.Table, error)
 	SetStatus(ctx context.Context, businessID, id uuid.UUID, status string) error
 	Delete(ctx context.Context, businessID, id uuid.UUID) error

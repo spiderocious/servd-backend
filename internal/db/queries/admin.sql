@@ -108,3 +108,23 @@ SELECT
     (SELECT count(*) FROM subscriptions WHERE status = 'past_due')      AS subs_past_due,
     (SELECT count(*) FROM payouts WHERE status = 'requested')           AS payouts_pending,
     (SELECT count(*) FROM payouts WHERE status = 'processing')          AS payouts_processing;
+
+-- name: ListOperatorRoles :many
+SELECT * FROM operator_roles ORDER BY builtin DESC, name;
+
+-- name: GetOperatorRole :one
+SELECT * FROM operator_roles WHERE key = $1;
+
+-- name: UpsertOperatorRole :one
+INSERT INTO operator_roles (key, name, permissions, builtin, template_version)
+VALUES ($1, $2, $3, $4, sqlc.narg(template_version))
+ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, permissions = EXCLUDED.permissions, template_version = EXCLUDED.template_version, updated_at = now()
+RETURNING *;
+
+-- name: InsertOperatorRoleIfMissing :exec
+INSERT INTO operator_roles (key, name, permissions, builtin, template_version)
+VALUES ($1, $2, $3, TRUE, $4)
+ON CONFLICT (key) DO NOTHING;
+
+-- name: CountOperatorsWithRole :one
+SELECT count(*) FROM admin_users WHERE role = $1;

@@ -44,6 +44,8 @@ type Repository interface {
 	CountShiftStaffNotPassed(ctx context.Context, businessID, branchID, callID uuid.UUID) (int, error)
 
 	ReasonLabel(ctx context.Context, reasonID uuid.UUID) (string, bool, error)
+	// ReasonVisible: the reason is a platform default or this restaurant's own (never another restaurant's).
+	ReasonVisible(ctx context.Context, businessID, reasonID uuid.UUID) (bool, error)
 	// GuestDetails resolves the display strings the guest modal shows for a call: the reason's label, the
 	// table's label and the accepting waiter's name. Each is best-effort ("" when unknown).
 	GuestDetails(ctx context.Context, c db.Call) (reasonLabel, tableLabel, waiter string)

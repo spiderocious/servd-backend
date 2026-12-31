@@ -47,6 +47,10 @@ type Repository interface {
 	GroupIDsForTable(ctx context.Context, tableID uuid.UUID) ([]uuid.UUID, error)
 
 	// categories
+	// ItemRefsOK reports whether the category / variation set / side set an item points at belong to the same
+	// restaurant and menu group (a foreign or cross-group id must be refused, not stored).
+	BranchInBusiness(ctx context.Context, businessID, branchID uuid.UUID) (bool, error)
+	ItemRefsOK(ctx context.Context, businessID, groupID uuid.UUID, in ItemInput) (bool, error)
 	ListCategories(ctx context.Context, groupID uuid.UUID) ([]CategoryRow, error)
 	ListVisibleCategories(ctx context.Context, groupID uuid.UUID) ([]CategoryRow, error)
 	CreateCategory(ctx context.Context, businessID, groupID uuid.UUID, in CategoryInput) (CategoryRow, error)

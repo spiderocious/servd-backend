@@ -3,6 +3,9 @@ package admin
 import (
 	"context"
 	"log/slog"
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/access"
+	"servd/backend/internal/cosmos/catalogue"
 
 	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/httpx"
@@ -46,12 +49,13 @@ type Module struct {
 	bootEmail  string
 	bootName   string
 	limiter    gin.HandlerFunc
+	roleSets   *roleSetCache // operator role -> resolved Cosmos set, refreshed every few seconds
 }
 
 func New(d Deps) *Module {
 	svc := NewService(NewRepo(d.Pool), d.Tokens, d.OTP, d.Sender, d.Providers, d.Flags, d.Money, d.Audit, d.Log)
 	svc.queue = d.OTPQueue
-	return &Module{
+	mod := &Module{
 		controller: newController(svc, d.RU),
 		svc:        svc,
 		ru:         d.RU,
@@ -60,11 +64,19 @@ func New(d Deps) *Module {
 		bootName:   d.BootstrapName,
 		limiter:    d.LoginLimiter,
 	}
+	mod.roleSets = newRoleSetCache(func(ctx context.Context, role string) access.Set {
+		perms, _ := svc.rolePerms(ctx, role)
+		return access.Resolve(access.Assignment{Roles: [][]catalogue.Perm{perms}}, access.ResolveOpts{})
+	})
+	return mod
 }
 
 // Init asserts the module's messages are registered and seeds the bootstrap super_admin (idempotent).
 func (m *Module) Init(ctx context.Context) error {
 	if err := messages.MustHave(requiredMessageKeys()...); err != nil {
+		return err
+	}
+	if err := m.svc.EnsureOperatorRoles(ctx); err != nil {
 		return err
 	}
 	return m.svc.EnsureBootstrap(ctx, m.bootEmail, m.bootName)
@@ -80,42 +92,47 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	if m.limiter != nil {
 		authg.Use(m.limiter)
 	}
-	authg.POST("/login", m.controller.loginStart)
-	authg.POST("/verify", m.controller.loginVerify)
+	authg.POST("/login", cosmos.Public(), m.controller.loginStart)
+	authg.POST("/verify", cosmos.Public(), m.controller.loginVerify)
 
 	// authenticated console (aud:admin)
 	in := g.Group("")
 	in.Use(m.Authenticator())
 	{
-		in.GET("/me", m.controller.me)
+		in.GET("/me", cosmos.Self(), m.controller.me)
 
 		// config + flags (§7b) — admin:config
-		in.GET("/config", m.RequirePerm(auth.AdminPermConfig), m.controller.listConfig)
-		in.PUT("/config", m.RequirePerm(auth.AdminPermConfig), m.controller.setConfig)
+		in.GET("/config", cosmos.Require(catalogue.PermAdminConfigView), m.controller.listConfig)
+		in.PUT("/config", cosmos.Require(catalogue.PermAdminConfigEdit), m.controller.setConfig)
 
 		// provider switching (§7c) — admin:providers
-		in.GET("/providers", m.RequirePerm(auth.AdminPermProviders), m.controller.listProviders)
-		in.PUT("/providers", m.RequirePerm(auth.AdminPermProviders), m.controller.switchProvider)
+		in.GET("/providers", cosmos.Require(catalogue.PermAdminProvidersView), m.controller.listProviders)
+		in.PUT("/providers", cosmos.Require(catalogue.PermAdminProvidersSwitch), m.controller.switchProvider)
 
 		// businesses console (§7d.i) — admin:businesses
-		in.GET("/businesses", m.RequirePerm(auth.AdminPermBusinesses), m.controller.listBusinesses)
-		in.GET("/businesses/:id", m.RequirePerm(auth.AdminPermBusinesses), m.controller.getBusiness)
-		in.POST("/businesses/:id/suspend", m.RequirePerm(auth.AdminPermBusinesses), m.controller.suspendBusiness)
-		in.POST("/businesses/:id/reactivate", m.RequirePerm(auth.AdminPermBusinesses), m.controller.reactivateBusiness)
+		in.GET("/businesses", cosmos.Require(catalogue.PermAdminBusinessesList), m.controller.listBusinesses)
+		in.GET("/businesses/:id", cosmos.Require(catalogue.PermAdminBusinessesView), m.controller.getBusiness)
+		in.POST("/businesses/:id/suspend", cosmos.Require(catalogue.PermAdminBusinessesSuspend), m.controller.suspendBusiness)
+		in.POST("/businesses/:id/reactivate", cosmos.Require(catalogue.PermAdminBusinessesReactivate), m.controller.reactivateBusiness)
 
 		// money ops (§7d.iii) — admin:money
-		in.POST("/money/refund", m.RequirePerm(auth.AdminPermMoney), m.controller.issueRefund)
-		in.POST("/money/payout-retry", m.RequirePerm(auth.AdminPermMoney), m.controller.retryPayout)
+		in.POST("/money/refund", cosmos.Require(catalogue.PermAdminMoneyRefund), m.controller.issueRefund)
+		in.POST("/money/payout-retry", cosmos.Require(catalogue.PermAdminMoneyPayoutRetry), m.controller.retryPayout)
 
 		// dashboards + trace-a-code (§7e) — admin:dashboards
-		in.GET("/ops/dashboard", m.RequirePerm(auth.AdminPermDashboards), m.controller.dashboard)
-		in.GET("/codes", m.RequirePerm(auth.AdminPermDashboards), m.controller.listCodes)
-		in.GET("/codes/:code", m.RequirePerm(auth.AdminPermDashboards), m.controller.traceCode)
-		in.GET("/audit", m.RequirePerm(auth.AdminPermDashboards), m.controller.listAudit)
+		in.GET("/ops/dashboard", cosmos.Require(catalogue.PermAdminOpsDashboard), m.controller.dashboard)
+		in.GET("/codes", cosmos.Require(catalogue.PermAdminCodesList), m.controller.listCodes)
+		in.GET("/codes/:code", cosmos.Require(catalogue.PermAdminCodesTrace), m.controller.traceCode)
+		in.GET("/audit", cosmos.Require(catalogue.PermAdminAuditList), m.controller.listAudit)
 
 		// operators — super_admin only (admin:users holds the full set; only super has it here).
-		in.GET("/operators", m.RequirePerm(auth.AdminPermUsers), m.controller.listAdmins)
-		in.POST("/operators", m.RequirePerm(auth.AdminPermUsers), m.controller.createAdmin)
-		in.PATCH("/operators/:id", m.RequirePerm(auth.AdminPermUsers), m.controller.updateAdmin)
+		in.GET("/operators", cosmos.Require(catalogue.PermAdminOperatorsList), m.controller.listAdmins)
+		in.POST("/operators", cosmos.Require(catalogue.PermAdminOperatorsInvite), m.controller.createAdmin)
+		// operator roles (sprint 022 D22-26): editable like restaurant roles
+		in.GET("/roles", cosmos.Require(catalogue.PermAdminRolesList), m.controller.listRoles)
+		in.POST("/roles", cosmos.Require(catalogue.PermAdminRolesCreate), m.controller.createRole)
+		in.PATCH("/roles/:key", cosmos.Require(catalogue.PermAdminRolesUpdate), m.controller.updateRole)
+		in.POST("/roles/:key/reset", cosmos.Require(catalogue.PermAdminRolesUpdate), m.controller.resetRole)
+		in.PATCH("/operators/:id", cosmos.Require(catalogue.PermAdminOperatorsUpdate), m.controller.updateAdmin)
 	}
 }

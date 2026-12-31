@@ -1,10 +1,10 @@
 package call
 
 import (
-	"servd/backend/internal/cosmos"
-	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"log/slog"
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
@@ -57,9 +57,9 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	if m.guestLimiter != nil {
 		guest.Use(m.guestLimiter)
 	}
-	guest.POST("/:tableToken", cosmos.Public(), m.controller.createGuest)
-	guest.GET("/track/:id", cosmos.Public(), m.controller.trackGuest)
-	guest.POST("/track/:id/cancel", cosmos.Public(), m.controller.cancelGuest)
+	guest.POST("/:tableToken", cosmos.Capability("table-token"), m.controller.createGuest)
+	guest.GET("/track/:id", cosmos.Capability("call-id"), m.controller.trackGuest)
+	guest.POST("/track/:id/cancel", cosmos.Capability("call-id"), m.controller.cancelGuest)
 
 	// staff waiter board — auth + table-calls
 	staff := r.Group("/staff/calls")
@@ -72,15 +72,15 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		staff.POST("/:id/cancel", cosmos.Require(catalogue.PermCallCancel), m.controller.cancel)
 	}
 	// per-branch list
-	r.GET("/staff/branches/:branchId/calls", cosmos.Require(catalogue.PermCallList), m.auth, m.requireTableCalls, m.controller.list)
+	r.GET("/staff/branches/:branchId/calls", m.auth, cosmos.Require(catalogue.PermCallList), m.requireTableCalls, m.controller.list)
 
 	// kitchen "order is late" call
-	r.POST("/staff/kitchen/call-waiter", cosmos.Require(catalogue.PermKitchenCallWaiter), m.auth, m.requireTableCalls, m.kitchenCall)
+	r.POST("/staff/kitchen/call-waiter", m.auth, cosmos.Require(catalogue.PermKitchenCallWaiter), m.requireTableCalls, m.kitchenCall)
 
 	// staff "call for help" — a waiter/staffer raising a hand to the floor (source=staff). Same board
 	// and lifecycle as every other call; table/area optional.
 	// The branch comes from the path (staff tokens carry no branch claim), like the per-branch list.
-	r.POST("/staff/branches/:branchId/calls/help", cosmos.Require(catalogue.PermCallHelp), m.auth, m.requireTableCalls, m.staffHelp)
+	r.POST("/staff/branches/:branchId/calls/help", m.auth, cosmos.Require(catalogue.PermCallHelp), m.requireTableCalls, m.staffHelp)
 }
 
 // kitchenCallReq is the body for the kitchen "order is late" call — the kitchen client already has

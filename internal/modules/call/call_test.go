@@ -386,3 +386,7 @@ func TestListCalls_OtherTenantSeesNothing(t *testing.T) {
 		t.Fatalf("another tenant must see no calls for this branch, got %+v", foreign)
 	}
 }
+
+func (f *fakeRepo) ReasonVisible(ctx context.Context, businessID, reasonID uuid.UUID) (bool, error) {
+	return true, nil
+}

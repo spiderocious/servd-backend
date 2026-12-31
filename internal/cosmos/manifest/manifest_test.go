@@ -72,3 +72,25 @@ func TestWriteBaselineWhenAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCosmosRunsAfterTheAuthenticator(t *testing.T) {
+	bad, err := OrderViolations(roots...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bad) > 0 {
+		t.Fatalf("these routes declare a Cosmos guard BEFORE the authenticator (everyone would get 401):\n%s", strings.Join(bad, "\n"))
+	}
+}
+
+func TestOrderCheckCatchesAGuardPlacedBeforeAuth(t *testing.T) {
+	dir := t.TempDir()
+	src := "package x\nfunc f(r R, m M) {\n r.GET(\"/bad\", cosmos.Require(p), m.auth, h)\n r.GET(\"/good\", m.auth, cosmos.Require(p), h)\n}\n"
+	if err := os.WriteFile(dir+"/r.go", []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bad, err := OrderViolations(dir)
+	if err != nil || len(bad) != 1 || !strings.HasSuffix(bad[0], ":3") {
+		t.Fatalf("want exactly the /bad route flagged, got %v %v", bad, err)
+	}
+}

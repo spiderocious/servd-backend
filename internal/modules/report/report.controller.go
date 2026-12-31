@@ -343,3 +343,24 @@ func (ct *controller) listExports(c *gin.Context) {
 	limit, _ := strconv.Atoi(strings.TrimSpace(c.Query("limit")))
 	httpx.Result(ct.ru, c, ct.export.ListExports(c.Request.Context(), biz, ProducerKey, limit))
 }
+
+// validRange refuses a malformed ?from / ?to with a coded 422 instead of silently reporting the last 30
+// days (QA, sprint 022: a garbage date used to return a "successful" report for the wrong window).
+func (ct *controller) validRange(c *gin.Context) {
+	for _, k := range []string{"from", "to"} {
+		v := strings.TrimSpace(c.Query(k))
+		if v == "" {
+			continue
+		}
+		if _, err := time.Parse(time.RFC3339, v); err == nil {
+			continue
+		}
+		if _, err := time.Parse("2006-01-02", v); err == nil {
+			continue
+		}
+		ct.ru.FailCode(c, CodeBadRange)
+		c.Abort()
+		return
+	}
+	c.Next()
+}

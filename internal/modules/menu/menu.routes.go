@@ -1,9 +1,9 @@
 package menu
 
 import (
+	"context"
 	"servd/backend/internal/cosmos"
 	"servd/backend/internal/cosmos/catalogue"
-	"context"
 
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
@@ -81,14 +81,14 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	if m.guestLimiter != nil {
 		guest.Use(m.guestLimiter)
 	}
-	guest.GET("/:tableToken", cosmos.Public(), m.controller.guestMenu)
+	guest.GET("/:tableToken", cosmos.Capability("table-token"), m.controller.guestMenu)
 
 	// owner preview: the PUBLIC read (the signed token is the credential; read-only) …
 	preview := r.Group("/menu-preview")
 	if m.guestLimiter != nil {
 		preview.Use(m.guestLimiter)
 	}
-	preview.GET("/:token", cosmos.Public(), m.controller.guestPreview)
+	preview.GET("/:token", cosmos.Capability("preview-token"), m.controller.guestPreview)
 	// … and the AUTHED mint (owner + edit-menus), on its own path so it can't collide with /:id routes.
 	previewLinks := r.Group("/owner/menu-preview-links")
 	previewLinks.Use(m.auth, m.requireEdit)

@@ -1,8 +1,11 @@
 package upload
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"servd/backend/internal/platform/codes"
 	"servd/backend/internal/platform/httpx"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -44,5 +47,19 @@ func (ct *controller) presign(c *gin.Context) {
 		ct.ru.FailCode(c, codes.ReqMalformed)
 		return
 	}
+	// Sprint 022: each upload kind needs its own permission (menu photo, logo, avatar, AI-Snap, support).
+	if perm, known := uploadKindPerm[strings.TrimSpace(in.Kind)]; known && !cosmos.Allowed(c, perm) {
+		cosmos.Refuse(c, perm)
+		return
+	}
 	httpx.Result(ct.ru, c, ct.svc.Presign(c.Request.Context(), bizScope, in))
+}
+
+// uploadKindPerm maps an upload kind to the permission that allows it.
+var uploadKindPerm = map[string]catalogue.Perm{
+	"menu-photo": catalogue.PermUploadMenuPhoto,
+	"logo":       catalogue.PermUploadLogo,
+	"avatar":     catalogue.PermUploadAvatar,
+	"aisnap":     catalogue.PermUploadAisnap,
+	"support":    catalogue.PermUploadSupport,
 }

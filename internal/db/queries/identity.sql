@@ -323,9 +323,17 @@ RETURNING *;
 SELECT * FROM sessions WHERE refresh_hash = $1 AND revoked_at IS NULL;
 
 -- name: RotateSession :one
-UPDATE sessions SET refresh_hash = $2, last_used_at = now(), expires_at = $3
-WHERE id = $1 AND revoked_at IS NULL
+-- Compare-and-swap on the OLD hash: two parallel refreshes with the same token cannot both win, and the
+-- replaced hash is kept in prev_refresh_hash so a later replay can be recognised as token reuse.
+UPDATE sessions SET prev_refresh_hash = refresh_hash, refresh_hash = $2, last_used_at = now(), expires_at = $3
+WHERE id = $1 AND revoked_at IS NULL AND refresh_hash = sqlc.arg(old_hash)
 RETURNING *;
+
+-- name: GetSessionByPrevRefresh :one
+SELECT * FROM sessions WHERE prev_refresh_hash = $1 AND revoked_at IS NULL;
+
+-- name: RevokeSessionByID :exec
+UPDATE sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL;
 
 -- name: ListSessions :many
 -- Owner gap d: the signed-in-devices list carries the acting user's display name alongside the
@@ -414,3 +422,7 @@ GROUP BY u.id;
 -- name: SetRoleTemplate :exec
 -- Remember which built-in template a seeded role came from, so "Reset to default" can restore it (D22-14).
 UPDATE roles SET template_key = $3, template_version = $4 WHERE id = $1 AND business_id = $2;
+
+-- name: SetUserPrimaryRole :exec
+-- Keep users.role_id (the primary role pointer) in step with membership_roles: the first role, or NULL.
+UPDATE users SET role_id = sqlc.narg(role_id) WHERE id = sqlc.arg(id);

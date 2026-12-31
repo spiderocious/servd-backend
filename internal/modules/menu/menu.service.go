@@ -409,9 +409,16 @@ func (s *service) CreateGroup(ctx context.Context, businessID uuid.UUID, in Grou
 	}
 	var branchID *uuid.UUID
 	if in.BranchID != nil && strings.TrimSpace(*in.BranchID) != "" {
-		if id, ok := parseID(*in.BranchID); ok {
-			branchID = &id
+		id, ok := parseID(*in.BranchID)
+		if !ok {
+			return failFields[GroupView](CodeValidation, map[string]string{"branchId": "invalid"})
 		}
+		if inb, cerr := s.repo.BranchInBusiness(ctx, businessID, id); cerr != nil {
+			return persist[GroupView]("check branch", cerr)
+		} else if !inb {
+			return failFields[GroupView](CodeValidation, map[string]string{"branchId": "unknown branch"})
+		}
+		branchID = &id
 	}
 	in.Name = strings.TrimSpace(in.Name)
 	row, err := s.repo.CreateGroup(ctx, businessID, branchID, in)
@@ -673,6 +680,9 @@ func (s *service) CreateItem(ctx context.Context, businessID, groupID uuid.UUID,
 	if f := validateItem(in); f != nil {
 		return failFields[ItemView](CodeValidation, f)
 	}
+	if f := s.checkItemRefs(ctx, businessID, groupID, in); f != nil {
+		return httpx.Err[ItemView](*f)
+	}
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Status == "" {
 		in.Status = "available"
@@ -692,6 +702,10 @@ func (s *service) UpdateItem(ctx context.Context, businessID, itemID uuid.UUID, 
 	}
 	if f := validateItem(in); f != nil {
 		return failFields[ItemView](CodeValidation, f)
+	}
+	cur, _, _ := s.repo.GetItem(ctx, businessID, itemID)
+	if f := s.checkItemRefs(ctx, businessID, cur.MenuGroupID, in); f != nil {
+		return httpx.Err[ItemView](*f)
 	}
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Status == "" {
@@ -867,6 +881,9 @@ func validateItem(in ItemInput) map[string]string {
 	default:
 		f["status"] = "must be available, sold_out or hidden"
 	}
+	if in.BasePriceMinor != nil && *in.BasePriceMinor < 0 {
+		f["price"] = "must not be negative"
+	}
 	// an item needs either a base price or a variation set
 	if in.BasePriceMinor == nil && (in.VariationSetID == nil || strings.TrimSpace(*in.VariationSetID) == "") {
 		f["price"] = "provide a base price or a variation set"
@@ -878,3 +895,18 @@ func validateItem(in ItemInput) map[string]string {
 }
 
 var _ Service = (*service)(nil)
+
+// checkItemRefs refuses an item whose category / variation set / side set is not in this restaurant's menu
+// group (QA, sprint 022: a foreign category id used to be accepted and wrote into another restaurant's menu).
+func (s *service) checkItemRefs(ctx context.Context, businessID, groupID uuid.UUID, in ItemInput) *httpx.Failure {
+	ok, err := s.repo.ItemRefsOK(ctx, businessID, groupID, in)
+	if err != nil {
+		f := httpx.NewFailure(CodePersist).WithDiagnostic("item refs: " + err.Error())
+		return &f
+	}
+	if !ok {
+		f := httpx.NewFailure(CodeValidation).WithFields(map[string]string{"categoryId": "must be a category of this menu"})
+		return &f
+	}
+	return nil
+}

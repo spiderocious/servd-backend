@@ -187,3 +187,14 @@ RETURNING *;
 -- name: SetTableStatus :exec
 UPDATE tables SET status = sqlc.arg(status), updated_at = now()
 WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id);
+
+-- name: ItemRefsInGroup :one
+-- QA (sprint 022): the category, variation set and side set an item points at must all belong to the SAME
+-- restaurant AND the same menu group as the item. NULL ids are skipped.
+SELECT
+  (sqlc.narg(category_id)::uuid IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = sqlc.narg(category_id) AND c.menu_group_id = sqlc.arg(group_id) AND c.business_id = sqlc.arg(business_id))) AS category_ok,
+  (sqlc.narg(variation_set_id)::uuid IS NULL OR EXISTS (SELECT 1 FROM variation_sets v WHERE v.id = sqlc.narg(variation_set_id) AND v.menu_group_id = sqlc.arg(group_id) AND v.business_id = sqlc.arg(business_id))) AS variation_ok,
+  (sqlc.narg(side_set_id)::uuid IS NULL OR EXISTS (SELECT 1 FROM side_sets s WHERE s.id = sqlc.narg(side_set_id) AND s.menu_group_id = sqlc.arg(group_id) AND s.business_id = sqlc.arg(business_id))) AS side_ok;
+
+-- name: MenuBranchInBusiness :one
+SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1 AND business_id = $2);

@@ -747,7 +747,10 @@
     "admin.support.list",
     "admin.support.note",
     "admin.support.reply",
-    "admin.support.update"
+    "admin.support.update",
+    "admin.roles.list",
+    "admin.roles.create",
+    "admin.roles.update"
    ]
   },
   "support": {

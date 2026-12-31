@@ -1,10 +1,10 @@
 package payment
 
 import (
-	"servd/backend/internal/cosmos"
-	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"log/slog"
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"time"
 
 	"servd/backend/internal/platform/codes"
@@ -40,6 +40,9 @@ type Deps struct {
 	// RequireActive blocks a suspended business from settling/refunding even with a still-valid
 	// access token minted before suspension (BUG-08). Optional — a nil gate is a no-op (tests).
 	RequireActive gin.HandlerFunc
+	// RefundApproval tells whether this business's refunds need a second person (plan feature + its own
+	// setting). Optional: nil means refunds go straight through (tests).
+	RefundApproval ApprovalPolicy
 }
 
 type Module struct {
@@ -52,6 +55,7 @@ type Module struct {
 	requireRefund  gin.HandlerFunc
 	requireActive  gin.HandlerFunc
 	guestLimiter   gin.HandlerFunc
+	refundReqs     *refundRequests
 }
 
 func New(d Deps) *Module {
@@ -60,6 +64,7 @@ func New(d Deps) *Module {
 		svc = svc.WithScheduler(d.Scheduler)
 	}
 	return &Module{
+		refundReqs:     newRefundRequests(d.Pool, svc, d.RefundApproval),
 		controller:     newController(svc, d.RU, d.Principal),
 		svc:            svc,
 		ru:             d.RU,
@@ -118,15 +123,15 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		// route with a route-scoped key so a client retry replays the first response instead of
 		// re-running the handler (which also blunts the double-settle/double-refund races). GET/:id
 		// stays header-free. The mw is a no-op when Redis isn't wired (reduced test wiring).
-		charge, cash, refund := m.controller.initiate, m.controller.cash, m.controller.refund
+		charge, cash := m.controller.initiate, m.controller.cash
 		if m.redis != nil {
 			staff.POST("/charge", cosmos.Require(catalogue.PermPaymentChargeInitiate), httpx.Idempotency(m.redis, m.ru, "pay:charge", true, 24*time.Hour), charge)
 			staff.POST("/cash", cosmos.Require(catalogue.PermPaymentCashRecord), httpx.Idempotency(m.redis, m.ru, "pay:cash", true, 24*time.Hour), cash)
-			staff.POST("/refund", cosmos.Require(catalogue.PermPaymentRefund), httpx.Idempotency(m.redis, m.ru, "pay:refund", true, 24*time.Hour), m.requireRefund, refund)
+			staff.POST("/refund", cosmos.Require(catalogue.PermPaymentRefund), httpx.Idempotency(m.redis, m.ru, "pay:refund", true, 24*time.Hour), m.requireRefund, m.refundOrRequest)
 		} else {
 			staff.POST("/charge", cosmos.Require(catalogue.PermPaymentChargeInitiate), charge)
 			staff.POST("/cash", cosmos.Require(catalogue.PermPaymentCashRecord), cash)
-			staff.POST("/refund", cosmos.Require(catalogue.PermPaymentRefund), m.requireRefund, refund)
+			staff.POST("/refund", cosmos.Require(catalogue.PermPaymentRefund), m.requireRefund, m.refundOrRequest)
 		}
 		staff.GET("/:id", cosmos.Require(catalogue.PermPaymentView), m.controller.get)
 		// On-demand "verify now" (poll-first): re-check a payment against the provider immediately and
@@ -137,7 +142,11 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	// module registers at `/staff/orders/:id/...` — gin/httprouter forbids two different param names
 	// (`:id` vs `:orderId`) at the same position on one engine, and the composition root mounts both
 	// modules together.
-	r.GET("/staff/orders/:id/payments", cosmos.Require(catalogue.PermPaymentView), m.auth, m.requireCollect, m.controller.listForOrder)
+	// refund approvals (sprint 022 D22-22): a refund is requested, then approved by a different person.
+	r.GET("/staff/refund-requests", m.auth, cosmos.Require(catalogue.PermPaymentRefundApprove), m.listRefundRequests)
+	r.POST("/staff/refund-requests/:id/approve", m.auth, cosmos.Require(catalogue.PermPaymentRefundApprove), m.decideRefundRequest(true))
+	r.POST("/staff/refund-requests/:id/reject", m.auth, cosmos.Require(catalogue.PermPaymentRefundApprove), m.decideRefundRequest(false))
+	r.GET("/staff/orders/:id/payments", m.auth, cosmos.Require(catalogue.PermPaymentView), m.requireCollect, m.controller.listForOrder)
 
 	// guest Pay-now (FLAG-23) — PUBLIC, rate-limited, no auth: the table token is the handle. MUST use
 	// the SAME wildcard name (`:tableToken`) the order module registers at `/orders/:tableToken`, or

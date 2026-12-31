@@ -1,10 +1,10 @@
 package order
 
 import (
-	"servd/backend/internal/cosmos"
-	"servd/backend/internal/cosmos/catalogue"
 	"context"
 	"log/slog"
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
@@ -43,6 +43,7 @@ type Module struct {
 	Service    Service
 	controller *controller
 	repo       Repository
+	extras     *staffExtras // sprint 022: edit a live order's note/guest, printable bill
 
 	auth                gin.HandlerFunc
 	requireTakeOrders   gin.HandlerFunc
@@ -60,6 +61,7 @@ func New(d Deps) *Module {
 		Service:             svc,
 		controller:          newController(svc, d.RU, d.Principal),
 		repo:                repo,
+		extras:              newStaffExtras(d.Pool, repo, d.RU),
 		auth:                d.Auth,
 		requireTakeOrders:   d.RequireTakeOrders,
 		requireMarkServed:   d.RequireMarkServed,
@@ -107,9 +109,9 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	if m.guestLimiter != nil {
 		guest.Use(m.guestLimiter)
 	}
-	guest.POST("/:tableToken", cosmos.Public(), m.controller.place)       // place an order for a table token
-	guest.POST("/:tableToken/quote", cosmos.Public(), m.controller.quote) // price a basket (taxes + total) without placing it
-	guest.GET("/ref/:ref/track", cosmos.Public(), m.controller.track)     // guest tracker by order ref
+	guest.POST("/:tableToken", cosmos.Capability("table-token"), m.controller.place)       // place an order for a table token
+	guest.POST("/:tableToken/quote", cosmos.Capability("table-token"), m.controller.quote) // price a basket (taxes + total) without placing it
+	guest.GET("/ref/:ref/track", cosmos.Capability("order-ref"), m.controller.track)       // guest tracker by order ref
 
 	// ---- staff: orders ----
 	staff := r.Group("/staff/orders")
@@ -118,6 +120,8 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		staff.GET("/:id", cosmos.Require(catalogue.PermOrderView), m.requireTakeOrders, m.controller.getOrder)
 		staff.POST("/:id/serve", cosmos.Require(catalogue.PermOrderServe), m.requireMarkServed, m.controller.serve)
 		staff.POST("/:id/void", cosmos.Require(catalogue.PermOrderCancel), m.requireCancel, m.controller.void)
+		staff.PATCH("/:id", cosmos.Require(catalogue.PermOrderEdit), m.editOrder)
+		staff.GET("/:id/bill", cosmos.Require(catalogue.PermPaymentBillPrint), m.billOrder)
 		staff.POST("/:id/bump-prep", cosmos.Require(catalogue.PermOrderBumpPrep), m.requireTakeOrders, m.controller.bumpPrep)
 	}
 
@@ -178,4 +182,32 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		owner.GET("", cosmos.Require(catalogue.PermOrderArchiveList), m.controller.ownerArchive)
 		owner.GET("/counts", cosmos.Require(catalogue.PermOrderArchiveList), m.controller.ownerArchiveCounts)
 	}
+}
+
+func (m *Module) editOrder(c *gin.Context) {
+	biz, ok := m.controller.biz(c)
+	if !ok {
+		return
+	}
+	id, ok := m.controller.idParam(c, "id")
+	if !ok {
+		return
+	}
+	var req EditOrderReq
+	if !m.controller.bindJSON(c, &req) {
+		return
+	}
+	m.extras.edit(c, biz, id, req)
+}
+
+func (m *Module) billOrder(c *gin.Context) {
+	biz, ok := m.controller.biz(c)
+	if !ok {
+		return
+	}
+	id, ok := m.controller.idParam(c, "id")
+	if !ok {
+		return
+	}
+	m.extras.bill(c, biz, id)
 }

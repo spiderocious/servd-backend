@@ -111,9 +111,9 @@ func (m *Module) Register(r *gin.RouterGroup, publicMW ...gin.HandlerFunc) {
 	owner.GET("/:token", cosmos.Require(catalogue.PermAisnapPhoneCreateSession), m.view)
 
 	pub := r.Group("/snap/phone/:token", publicMW...)
-	pub.GET("", cosmos.Public(), m.phoneHello)
-	pub.POST("/presign", cosmos.Public(), m.phonePresign)
-	pub.POST("/photos", cosmos.Public(), m.phoneAddPhoto)
+	pub.GET("", cosmos.Capability("phone-token"), m.phoneHello)
+	pub.POST("/presign", cosmos.Capability("phone-token"), m.phonePresign)
+	pub.POST("/photos", cosmos.Capability("phone-token"), m.phoneAddPhoto)
 }
 
 func (m *Module) create(c *gin.Context) {

@@ -62,6 +62,9 @@ func (s *service) CreateGuestCall(ctx context.Context, token string, req CreateC
 	var reasonID *uuid.UUID
 	if req.ReasonID != nil && strings.TrimSpace(*req.ReasonID) != "" {
 		if id, err := uuid.Parse(strings.TrimSpace(*req.ReasonID)); err == nil {
+			if ok, verr := s.repo.ReasonVisible(ctx, scope.BusinessID, id); verr != nil || !ok {
+				return failFields[CallGuestView](CodeValidation, map[string]string{"reasonId": "unknown reason"})
+			}
 			reasonID = &id
 		} else {
 			return failFields[CallGuestView](CodeValidation, map[string]string{"reasonId": "invalid"})

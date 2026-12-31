@@ -76,7 +76,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	d := r.Group("/owner/aisnap/drafts")
 	d.Use(m.auth, m.requireEdit)
 	{
-		d.POST("", cosmos.Require(catalogue.PermAisnapUse), cosmos.Require(catalogue.PermMenuItemsCreate), m.controller.createDraft)
+		d.POST("", cosmos.Require(catalogue.PermAisnapUse), m.controller.createDraft)
 		d.POST("/:id/pages", cosmos.Require(catalogue.PermAisnapDraftsAddPage), m.controller.addPage)
 		d.DELETE("/:id/pages/:index", cosmos.Require(catalogue.PermAisnapDraftsAddPage), m.controller.removePage)
 		d.PUT("/:id/order", cosmos.Require(catalogue.PermAisnapDraftsAddPage), m.controller.reorderPages)

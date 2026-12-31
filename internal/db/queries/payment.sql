@@ -93,3 +93,20 @@ ORDER BY ol.line_total_minor DESC, ol.created_at;
 INSERT INTO refund_lines (refund_id, payment_id, order_id, order_line_id, item_id, item_name_snapshot, qty, amount_minor)
 VALUES (sqlc.arg(refund_id), sqlc.arg(payment_id), sqlc.narg(order_id), sqlc.arg(order_line_id),
         sqlc.arg(item_id), sqlc.arg(item_name_snapshot), sqlc.arg(qty), sqlc.arg(amount_minor));
+
+-- name: InsertRefundRequest :one
+INSERT INTO refund_requests (business_id, payment_id, amount_minor, reason, requested_by)
+VALUES ($1, $2, sqlc.narg(amount_minor), sqlc.narg(reason), $3)
+RETURNING *;
+
+-- name: ListRefundRequests :many
+SELECT * FROM refund_requests WHERE business_id = $1 AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
+ORDER BY created_at DESC LIMIT 100;
+
+-- name: GetRefundRequest :one
+SELECT * FROM refund_requests WHERE id = $1 AND business_id = $2;
+
+-- name: DecideRefundRequest :one
+UPDATE refund_requests SET status = $3, decided_by = $4, decided_at = now()
+WHERE id = $1 AND business_id = $2 AND status = 'pending'
+RETURNING *;

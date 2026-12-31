@@ -29,7 +29,7 @@ func (o *liveOTP) Verify(ctx context.Context, id, code string) error {
 
 type stubPR struct{}
 
-func (stubPR) OTP(ctx context.Context) (providers.OtpSender, error)  { return noopSender{}, nil }
+func (stubPR) OTP(ctx context.Context) (providers.OtpSender, error) { return noopSender{}, nil }
 func (stubPR) Email(ctx context.Context) (providers.Emailer, error) { return nil, nil }
 
 type noopSender struct{}
@@ -64,12 +64,12 @@ func TestSignup_RealTx_ProvisionsEverything(t *testing.T) {
 	// every row landed
 	counts := map[string]int{}
 	for tbl, q := range map[string]string{
-		"businesses":   `SELECT count(*) FROM businesses WHERE id=$1`,
-		"branches":     `SELECT count(*) FROM branches WHERE business_id=$1 AND is_default`,
-		"roles":        `SELECT count(*) FROM roles WHERE business_id=$1 AND kind='owner'`,
-		"users":        `SELECT count(*) FROM users WHERE business_id=$1`,
-		"credentials":  `SELECT count(*) FROM credentials c JOIN users u ON u.id=c.user_id WHERE u.business_id=$1`,
-		"outbox":       `SELECT count(*) FROM outbox_events WHERE business_id=$1 AND kind=$2`,
+		"businesses":  `SELECT count(*) FROM businesses WHERE id=$1`,
+		"branches":    `SELECT count(*) FROM branches WHERE business_id=$1 AND is_default`,
+		"roles":       `SELECT count(*) FROM roles WHERE business_id=$1 AND kind='owner'`,
+		"users":       `SELECT count(*) FROM users WHERE business_id=$1`,
+		"credentials": `SELECT count(*) FROM credentials c JOIN users u ON u.id=c.user_id WHERE u.business_id=$1`,
+		"outbox":      `SELECT count(*) FROM outbox_events WHERE business_id=$1 AND kind=$2`,
 	} {
 		var n int
 		var err error

@@ -93,6 +93,19 @@ func (s *service) Create(ctx context.Context, businessID uuid.UUID, req CreateTa
 		}
 		areaID = &a
 	}
+	// QA (sprint 022): the branch and area must be this restaurant's own.
+	if ok, cerr := s.repo.BranchInBusiness(ctx, businessID, branchID); cerr != nil {
+		return persist[TableView]("check branch", cerr)
+	} else if !ok {
+		return failFields[TableView](CodeValidation, map[string]string{"branchId": "unknown branch"})
+	}
+	if areaID != nil {
+		if ok, cerr := s.repo.AreaInBusiness(ctx, businessID, *areaID); cerr != nil {
+			return persist[TableView]("check area", cerr)
+		} else if !ok {
+			return failFields[TableView](CodeValidation, map[string]string{"areaId": "unknown area"})
+		}
+	}
 	// note-2 #42: slug / QR style / guest-name gate.
 	var slug *string
 	if req.Slug != nil {
@@ -412,6 +425,11 @@ func (s *service) Update(ctx context.Context, businessID, id uuid.UUID, req Upda
 		if err != nil {
 			return failFields[TableView](CodeValidation, map[string]string{"areaId": "invalid"})
 		}
+		if ok, cerr := s.repo.AreaInBusiness(ctx, businessID, a); cerr != nil {
+			return persist[TableView]("check area", cerr)
+		} else if !ok {
+			return failFields[TableView](CodeValidation, map[string]string{"areaId": "unknown area"})
+		}
 		areaID = &a
 	}
 	// FLAG-12: tag/note — a nil pointer leaves the stored value unchanged; a present pointer (incl.
@@ -526,6 +544,11 @@ func (s *service) SetMenuGroups(ctx context.Context, businessID, id uuid.UUID, r
 		g, err := uuid.Parse(strings.TrimSpace(raw))
 		if err != nil {
 			return failFields[struct{}](CodeValidation, map[string]string{"menuGroupIds": "contains an invalid id"})
+		}
+		if ok, cerr := s.repo.MenuGroupInBusiness(ctx, businessID, g); cerr != nil {
+			return persist[struct{}]("check menu group", cerr)
+		} else if !ok {
+			return failFields[struct{}](CodeValidation, map[string]string{"menuGroupIds": "contains an unknown menu group"})
 		}
 		ids = append(ids, g)
 	}

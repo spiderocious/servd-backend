@@ -271,3 +271,16 @@ WHERE ticket_id = sqlc.arg(ticket_id) AND order_line_id = sqlc.arg(order_line_id
 -- Orders still 'incoming' past the auto-advance delay (worker flips them to 'preparing').
 SELECT id, business_id, branch_id FROM orders
 WHERE status = 'incoming' AND placed_at <= now() - make_interval(secs => sqlc.arg(delay_seconds)::int);
+
+-- name: EditOrderDetails :one
+-- Sprint 022 order.edit: change the note and guest name of a live order (never its lines or money).
+UPDATE orders SET note = sqlc.narg(note), guest_name = sqlc.narg(guest_name), updated_at = now()
+WHERE id = sqlc.arg(id) AND business_id = sqlc.arg(business_id) AND status NOT IN ('served','voided')
+RETURNING *;
+
+-- name: TableInBranch :one
+SELECT EXISTS (SELECT 1 FROM tables WHERE id = $1 AND business_id = $2 AND branch_id = $3);
+
+-- name: GetTableStatusForOrder :one
+-- A table that is paused (ordering switched off) or inactive does not take new orders.
+SELECT status FROM tables WHERE id = $1 AND business_id = $2;

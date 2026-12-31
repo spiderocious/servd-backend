@@ -97,3 +97,7 @@ SELECT count(DISTINCT s.user_id)::int FROM shifts s
 WHERE s.business_id = sqlc.arg(business_id) AND s.branch_id = sqlc.arg(branch_id)
   AND s.state IN ('on','break')
   AND NOT EXISTS (SELECT 1 FROM call_passes cp WHERE cp.call_id = sqlc.arg(call_id) AND cp.staff_id = s.user_id);
+
+-- name: CallReasonVisible :one
+-- A call reason a guest may pick: one of the platform's defaults (no business) or this restaurant's own.
+SELECT EXISTS (SELECT 1 FROM call_reasons WHERE id = $1 AND active = TRUE AND (business_id IS NULL OR business_id = $2));

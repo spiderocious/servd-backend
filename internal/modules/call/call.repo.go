@@ -156,3 +156,7 @@ func (r *pgRepo) GuestDetails(ctx context.Context, c db.Call) (string, string, s
 	}
 	return reason, table, waiter
 }
+
+func (r *pgRepo) ReasonVisible(ctx context.Context, businessID, reasonID uuid.UUID) (bool, error) {
+	return r.q.CallReasonVisible(ctx, db.CallReasonVisibleParams{ID: reasonID, BusinessID: pgtype.UUID{Bytes: businessID, Valid: true}})
+}

@@ -6,10 +6,10 @@
 package upload
 
 import (
-	"servd/backend/internal/cosmos/catalogue"
-	"servd/backend/internal/cosmos"
 	"context"
 	"log/slog"
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 
 	"servd/backend/internal/platform/httpx"
 	"servd/backend/internal/platform/messages"
@@ -76,7 +76,7 @@ func (m *Module) Register(r *gin.RouterGroup) {
 		m.log.Warn("upload: POST /uploads mounted WITHOUT a rate limiter (no RateLimit dep)")
 	}
 	{
-		general.POST("", cosmos.RequireAny(catalogue.PermUploadMenuPhoto, catalogue.PermUploadAvatar, catalogue.PermUploadAisnap, catalogue.PermUploadSupport), m.controller.presign)
+		general.POST("", cosmos.RequireAny(catalogue.PermUploadMenuPhoto, catalogue.PermUploadLogo, catalogue.PermUploadAvatar, catalogue.PermUploadAisnap, catalogue.PermUploadSupport), m.controller.presign)
 	}
 
 	// Legacy alias (one release): keep the owner+edit-menus gate so the owner app is untouched.

@@ -1,6 +1,7 @@
 package partner
 
 import (
+	"github.com/google/uuid"
 	"strings"
 
 	"servd/backend/internal/platform/auth"
@@ -83,4 +84,15 @@ func bearer(c *gin.Context) string {
 		return strings.TrimSpace(h[len(p):])
 	}
 	return ""
+}
+
+// CurrentPartnerID reads the authenticated partner's id off the request (for the Cosmos subject).
+func CurrentPartnerID(c *gin.Context) (uuid.UUID, bool) {
+	v, ok := c.Get(partnerIDKey)
+	if !ok {
+		return uuid.UUID{}, false
+	}
+	s, _ := v.(string)
+	id, err := uuid.Parse(s)
+	return id, err == nil
 }

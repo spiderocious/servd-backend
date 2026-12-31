@@ -1,6 +1,8 @@
 package table
 
 import (
+	"servd/backend/internal/cosmos"
+	"servd/backend/internal/cosmos/catalogue"
 	"strconv"
 	"strings"
 
@@ -95,6 +97,11 @@ func (ct *controller) bulk(c *gin.Context) {
 	}
 	var req BulkReq
 	if !ct.bindJSON(c, &req) {
+		return
+	}
+	// Sprint 022: each bulk action has its own permission.
+	if perm, known := bulkActionPerm[req.Action]; known && !cosmos.Allowed(c, perm) {
+		cosmos.Refuse(c, perm)
 		return
 	}
 	_, _, user, _ := ct.principal(c)
@@ -257,4 +264,13 @@ func (ct *controller) slugCheck(c *gin.Context) {
 		exclude = &id
 	}
 	httpx.Result(ct.ru, c, ct.svc.CheckSlug(c.Request.Context(), c.Query("slug"), exclude))
+}
+
+// bulkActionPerm maps a bulk action to the permission that allows it.
+var bulkActionPerm = map[string]catalogue.Perm{
+	BulkPause:      catalogue.PermTableBulkPause,
+	BulkResume:     catalogue.PermTableBulkResume,
+	BulkDelete:     catalogue.PermTableBulkDelete,
+	BulkMoveArea:   catalogue.PermTableBulkMoveArea,
+	BulkMenuGroups: catalogue.PermTableBulkMenuGroups,
 }

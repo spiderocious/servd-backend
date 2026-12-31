@@ -344,3 +344,15 @@ func (r *pgRepo) SetTicketStation(ctx context.Context, businessID, ticketID uuid
 	}
 	return r.q.SetTicketStation(ctx, db.SetTicketStationParams{StationID: sid, ID: ticketID, BusinessID: businessID})
 }
+
+func (r *pgRepo) TableInBranch(ctx context.Context, businessID, branchID, tableID uuid.UUID) (bool, error) {
+	return r.q.TableInBranch(ctx, db.TableInBranchParams{ID: tableID, BusinessID: businessID, BranchID: branchID})
+}
+
+func (r *pgRepo) TableStatus(ctx context.Context, businessID, tableID uuid.UUID) (string, error) {
+	st, err := r.q.GetTableStatusForOrder(ctx, db.GetTableStatusForOrderParams{ID: tableID, BusinessID: businessID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return st, err
+}

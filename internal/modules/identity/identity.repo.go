@@ -143,7 +143,7 @@ func (r *pgRepo) GetRolePerms(ctx context.Context, businessID, roleID uuid.UUID)
 // --- users ---
 
 func (r *pgRepo) CreateUser(ctx context.Context, p NewUser) (UserRow, error) {
-	return r.q.CreateUser(ctx, db.CreateUserParams{
+	u, err := r.q.CreateUser(ctx, db.CreateUserParams{
 		BusinessID:   p.BusinessID,
 		IdentityID:   p.IdentityID,
 		Name:         p.Name,
@@ -152,6 +152,17 @@ func (r *pgRepo) CreateUser(ctx context.Context, p NewUser) (UserRow, error) {
 		RoleID:       optUUID(p.RoleID),
 		HomeBranchID: optUUID(p.HomeBranchID),
 	})
+	if err != nil {
+		return u, err
+	}
+	// Cosmos: a membership holds its roles in membership_roles (many per person); keep the row in step with
+	// the primary role the user was created with, so the data is consistent from the first moment.
+	if p.RoleID != nil {
+		if aerr := r.q.AddMembershipRole(ctx, db.AddMembershipRoleParams{UserID: u.ID, RoleID: *p.RoleID}); aerr != nil {
+			return u, aerr
+		}
+	}
+	return u, nil
 }
 
 func (r *pgRepo) UpdateStaff(ctx context.Context, businessID, userID uuid.UUID, p StaffPatch) (UserRow, bool, error) {
@@ -519,8 +530,24 @@ func (r *pgRepo) GetSessionByRefresh(ctx context.Context, refreshHash string) (S
 	return row, err == nil, err
 }
 
-func (r *pgRepo) RotateSession(ctx context.Context, id uuid.UUID, newHash string, expiresAt time.Time) (SessionRow, error) {
-	return r.q.RotateSession(ctx, db.RotateSessionParams{ID: id, RefreshHash: newHash, ExpiresAt: expiresAt})
+func (r *pgRepo) RotateSession(ctx context.Context, id uuid.UUID, oldHash, newHash string, expiresAt time.Time) (SessionRow, bool, error) {
+	row, err := r.q.RotateSession(ctx, db.RotateSessionParams{ID: id, RefreshHash: newHash, ExpiresAt: expiresAt, OldHash: oldHash})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SessionRow{}, false, nil // lost the compare-and-swap: another request already used this token
+	}
+	return row, err == nil, err
+}
+
+func (r *pgRepo) SessionByPrevRefresh(ctx context.Context, prevHash string) (SessionRow, bool, error) {
+	row, err := r.q.GetSessionByPrevRefresh(ctx, &prevHash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SessionRow{}, false, nil
+	}
+	return row, err == nil, err
+}
+
+func (r *pgRepo) RevokeSessionByID(ctx context.Context, id uuid.UUID) error {
+	return r.q.RevokeSessionByID(ctx, id)
 }
 
 func (r *pgRepo) RevokeSession(ctx context.Context, id, userID uuid.UUID) error {
@@ -568,7 +595,12 @@ func (r *pgRepo) SetMembershipRoles(ctx context.Context, userID uuid.UUID, roleI
 			return err
 		}
 	}
-	return nil
+	// the primary-role pointer follows the first role (or clears when the person holds none)
+	var primary pgtype.UUID
+	if len(roleIDs) > 0 {
+		primary = pgtype.UUID{Bytes: roleIDs[0], Valid: true}
+	}
+	return r.q.SetUserPrimaryRole(ctx, db.SetUserPrimaryRoleParams{ID: userID, RoleID: primary})
 }
 
 func (r *pgRepo) MembershipGrants(ctx context.Context, userID uuid.UUID) ([]GrantRow, error) {
@@ -594,4 +626,12 @@ func (r *pgRepo) SetStatusNote(ctx context.Context, userID uuid.UUID, note *stri
 func (r *pgRepo) SetRoleTemplate(ctx context.Context, businessID, roleID uuid.UUID, key string, version int) error {
 	v := int32(version)
 	return r.q.SetRoleTemplate(ctx, db.SetRoleTemplateParams{ID: roleID, BusinessID: businessID, TemplateKey: &key, TemplateVersion: &v})
+}
+
+func (r *pgRepo) LockSeats(ctx context.Context, businessID uuid.UUID) error {
+	if r.tx == nil {
+		return errors.New("identity: LockSeats must be called inside Tx")
+	}
+	_, err := r.tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 22))`, businessID.String())
+	return err
 }

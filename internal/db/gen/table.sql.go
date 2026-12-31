@@ -45,6 +45,22 @@ func (q *Queries) AssignTableMenuGroup(ctx context.Context, arg AssignTableMenuG
 	return err
 }
 
+const branchInBusiness = `-- name: BranchInBusiness :one
+SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1 AND business_id = $2)
+`
+
+type BranchInBusinessParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+func (q *Queries) BranchInBusiness(ctx context.Context, arg BranchInBusinessParams) (bool, error) {
+	row := q.db.QueryRow(ctx, branchInBusiness, arg.ID, arg.BusinessID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const clearTableMenuGroups = `-- name: ClearTableMenuGroups :exec
 
 DELETE FROM menu_group_tables WHERE table_id = $1
@@ -451,6 +467,22 @@ func (q *Queries) ListTablesPage(ctx context.Context, arg ListTablesPageParams) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const menuGroupInBusiness = `-- name: MenuGroupInBusiness :one
+SELECT EXISTS (SELECT 1 FROM menu_groups WHERE id = $1 AND business_id = $2)
+`
+
+type MenuGroupInBusinessParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+func (q *Queries) MenuGroupInBusiness(ctx context.Context, arg MenuGroupInBusinessParams) (bool, error) {
+	row := q.db.QueryRow(ctx, menuGroupInBusiness, arg.ID, arg.BusinessID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const menuGroupLinksForTables = `-- name: MenuGroupLinksForTables :many

@@ -70,7 +70,11 @@ func (h *Hub) Publish(ctx context.Context, scopeKey, event string, data json.Raw
 
 // Stream handles an SSE HTTP connection for the given scope keys. It replays any backlog after
 // Last-Event-ID, then streams live messages until the client disconnects or ctx is cancelled.
-func (h *Hub) Stream(c *gin.Context, scopeKeys ...string) {
+func (h *Hub) Stream(c *gin.Context, scopeKeys ...string) { h.StreamFiltered(c, nil, scopeKeys...) }
+
+// StreamFiltered is Stream where allow decides, per event name, whether this subscriber may receive it
+// (sprint 022: one stream, but each family of events needs its own realtime permission). nil allows all.
+func (h *Hub) StreamFiltered(c *gin.Context, allow func(event string) bool, scopeKeys ...string) {
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 	c.Writer.Header().Set("Cache-Control", "no-cache")
 	c.Writer.Header().Set("Connection", "keep-alive")
@@ -92,7 +96,7 @@ func (h *Hub) Stream(c *gin.Context, scopeKeys ...string) {
 	// replay backlog after Last-Event-ID (best-effort)
 	if lastID := c.GetHeader("Last-Event-ID"); lastID != "" {
 		for _, k := range scopeKeys {
-			h.replay(ctx, c.Writer, k, lastID)
+			h.replay(ctx, c.Writer, k, lastID, allow)
 		}
 	}
 
@@ -121,13 +125,16 @@ func (h *Hub) Stream(c *gin.Context, scopeKeys ...string) {
 				log.Warn("sse bad payload", "err", err.Error())
 				continue
 			}
+			if allow != nil && !allow(msg.Event) {
+				continue
+			}
 			writeEvent(c.Writer, msg)
 			c.Writer.Flush()
 		}
 	}
 }
 
-func (h *Hub) replay(ctx context.Context, w io.Writer, scopeKey, lastID string) {
+func (h *Hub) replay(ctx context.Context, w io.Writer, scopeKey, lastID string, allow func(string) bool) {
 	// XRANGE after the last id (exclusive)
 	msgs, err := h.rdb.XRangeN(ctx, backlog(scopeKey), "("+lastID, "+", h.backlogLen).Result()
 	if err != nil {
@@ -135,6 +142,9 @@ func (h *Hub) replay(ctx context.Context, w io.Writer, scopeKey, lastID string) 
 	}
 	for _, x := range msgs {
 		event, _ := x.Values["event"].(string)
+		if allow != nil && !allow(event) {
+			continue
+		}
 		data, _ := x.Values["data"].(string)
 		writeEvent(w, Message{ID: x.ID, Event: event, Data: json.RawMessage(data)})
 	}

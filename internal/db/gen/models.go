@@ -334,6 +334,16 @@ type OnboardingProgress struct {
 	UpdatedAt   time.Time
 }
 
+type OperatorRole struct {
+	Key             string
+	Name            string
+	Permissions     []string
+	Builtin         bool
+	TemplateVersion *int32
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
 type Order struct {
 	ID                 uuid.UUID
 	Ref                string
@@ -589,6 +599,19 @@ type RefundLine struct {
 	CreatedAt        time.Time
 }
 
+type RefundRequest struct {
+	ID          uuid.UUID
+	BusinessID  uuid.UUID
+	PaymentID   uuid.UUID
+	AmountMinor *int64
+	Reason      *string
+	RequestedBy uuid.UUID
+	Status      string
+	DecidedBy   pgtype.UUID
+	DecidedAt   *time.Time
+	CreatedAt   time.Time
+}
+
 type RestaurantType struct {
 	Code      string
 	Label     string
@@ -611,17 +634,18 @@ type Role struct {
 }
 
 type Session struct {
-	ID          uuid.UUID
-	UserID      uuid.UUID
-	BusinessID  uuid.UUID
-	DeviceLabel *string
-	RefreshHash string
-	CreatedAt   time.Time
-	LastUsedAt  time.Time
-	ExpiresAt   time.Time
-	RevokedAt   *time.Time
-	Ip          *string
-	Location    *string
+	ID              uuid.UUID
+	UserID          uuid.UUID
+	BusinessID      uuid.UUID
+	DeviceLabel     *string
+	RefreshHash     string
+	CreatedAt       time.Time
+	LastUsedAt      time.Time
+	ExpiresAt       time.Time
+	RevokedAt       *time.Time
+	Ip              *string
+	Location        *string
+	PrevRefreshHash *string
 }
 
 type Shift struct {

@@ -1,6 +1,9 @@
 package admin
 
 import (
+	"servd/backend/internal/cosmos/access"
+	"servd/backend/internal/cosmos/catalogue"
+	"servd/backend/internal/cosmos/templates"
 	"strings"
 
 	"servd/backend/internal/platform/auth"
@@ -18,6 +21,7 @@ type Principal struct {
 	AdminID uuid.UUID
 	Role    string
 	Perms   []string
+	Set     access.Set // Cosmos: what this operator's role holds (platform template)
 }
 
 func (p Principal) HasPerm(perm string) bool { return auth.HasPerm(p.Perms, perm) }
@@ -48,6 +52,7 @@ func (m *Module) Authenticator() gin.HandlerFunc {
 			AdminID: claims.UserID,
 			Role:    claims.RoleID,
 			Perms:   claims.Perms,
+			Set:     m.roleSets.get(c.Request.Context(), claims.RoleID),
 		})
 		c.Next()
 	}
@@ -93,3 +98,16 @@ func bearer(c *gin.Context) string {
 }
 
 var _ = httpx.Failure{}
+
+// operatorSet is what an operator role holds: its platform template (super_admin, support, finance_ops,
+// read_only) plus the baseline every active person has. Operators cannot enter a restaurant (D22-18).
+func operatorSet(role string) access.Set {
+	t, ok := templates.Platform(role)
+	if !ok {
+		return access.Resolve(access.Assignment{}, access.ResolveOpts{})
+	}
+	return access.Resolve(access.Assignment{Roles: [][]catalogue.Perm{t.Permissions}}, access.ResolveOpts{})
+}
+
+// OperatorSet exposes the operator's Cosmos set from a request (for the composition root's Subject).
+func OperatorSet(p Principal) access.Set { return p.Set }

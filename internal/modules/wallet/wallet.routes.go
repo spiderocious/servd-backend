@@ -74,13 +74,13 @@ func (m *Module) Register(r *gin.RouterGroup) {
 	admin := r.Group("/admin/money")
 	admin.Use(m.adminAuth, m.requireAdminMoney)
 	{
-		admin.GET("/overview", m.controller.platformOverview)
-		admin.POST("/top-up", m.controller.topUp)
+		admin.GET("/overview",  cosmos.Require(catalogue.PermAdminMoneyOverview),m.controller.platformOverview)
+		admin.POST("/top-up",  cosmos.Require(catalogue.PermAdminMoneyTopUp),m.controller.topUp)
 		// The per-wallet routes live under /wallets/:accountNo so the :accountNo param child never
 		// collides with the static "overview"/"top-up" children (gin/httprouter forbids a static and a
 		// param child at the same path position).
-		admin.GET("/wallets/:accountNo", m.controller.walletDetail)
-		admin.POST("/wallets/:accountNo/freeze", m.controller.freeze)
+		admin.GET("/wallets/:accountNo",  cosmos.Require(catalogue.PermAdminMoneyOverview),m.controller.walletDetail)
+		admin.POST("/wallets/:accountNo/freeze",  cosmos.Require(catalogue.PermAdminMoneyFreeze),m.controller.freeze)
 	}
 
 	// ---- owner Finance: the restaurant's wallets ----

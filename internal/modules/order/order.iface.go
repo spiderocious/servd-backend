@@ -142,8 +142,13 @@ type Repository interface {
 	// table sessions
 	OpenTableSession(ctx context.Context, businessID, branchID, tableID uuid.UUID, seated *int32) (db.TableSession, error)
 	GetTableSession(ctx context.Context, businessID, sessionID uuid.UUID) (db.TableSession, bool, error)
+	// TableInBranch: the table belongs to this restaurant AND this branch (QA: a staffer must not open a session
+	// at another restaurant's table).
+	TableInBranch(ctx context.Context, businessID, branchID, tableID uuid.UUID) (bool, error)
 	GetOpenSessionForTable(ctx context.Context, tableID uuid.UUID) (db.TableSession, bool, error)
 	TablePayTiming(ctx context.Context, businessID, tableID uuid.UUID) (string, error)
+	// TableStatus is the table's status (active | paused | inactive); a missing table reports "".
+	TableStatus(ctx context.Context, businessID, tableID uuid.UUID) (string, error)
 	CloseTableSession(ctx context.Context, businessID, sessionID uuid.UUID) (db.TableSession, error)
 	ListOpenSessionsForBranch(ctx context.Context, businessID, branchID uuid.UUID) ([]db.TableSession, error)
 	ListOpenSessionsForBusiness(ctx context.Context, businessID uuid.UUID) ([]db.TableSession, error)

@@ -135,3 +135,66 @@ func LoadBaseline(path string) (map[string]bool, error) {
 	}
 	return out, sc.Err()
 }
+
+// OrderViolations finds routes whose Cosmos declaration sits BEFORE the authenticator in the argument list.
+// Cosmos reads the signed-in person, so it must run after the authenticator; declared first it refuses
+// everyone with 401 (found by QA in sprint 022: 13 routes were unreachable for every role).
+func OrderViolations(roots ...string) ([]string, error) {
+	var out []string
+	fset := token.NewFileSet()
+	for _, root := range roots {
+		err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+			if err != nil || info.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			if strings.Contains(path, "/internal/cosmos/") {
+				return nil
+			}
+			f, perr := parser.ParseFile(fset, path, nil, 0)
+			if perr != nil {
+				return perr
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || !httpMethods[sel.Sel.Name] || len(call.Args) < 2 {
+					return true
+				}
+				if lit, ok := call.Args[0].(*ast.BasicLit); !ok || lit.Kind != token.STRING {
+					return true
+				}
+				declAt, authAt := -1, -1
+				for i, a := range call.Args[1:] {
+					if c, ok := a.(*ast.CallExpr); ok {
+						if s, ok := c.Fun.(*ast.SelectorExpr); ok && declarers[s.Sel.Name] {
+							if x, ok := s.X.(*ast.Ident); ok && (x.Name == "cosmos" || x.Name == "manifest") && declAt < 0 {
+								declAt = i
+							}
+						}
+						if s, ok := c.Fun.(*ast.SelectorExpr); ok && strings.Contains(strings.ToLower(s.Sel.Name), "authenticator") && authAt < 0 {
+							authAt = i
+						}
+					}
+					if s, ok := a.(*ast.SelectorExpr); ok {
+						nm := strings.ToLower(s.Sel.Name)
+						if (nm == "auth" || strings.HasSuffix(nm, "auth")) && authAt < 0 {
+							authAt = i
+						}
+					}
+				}
+				if declAt >= 0 && authAt >= 0 && declAt < authAt {
+					out = append(out, fmt.Sprintf("%s:%d", path, fset.Position(call.Pos()).Line))
+				}
+				return true
+			})
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}

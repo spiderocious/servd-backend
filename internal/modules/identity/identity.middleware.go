@@ -23,8 +23,8 @@ type Principal struct {
 	RoleID      string
 	Perms       []string
 	Set         access.Set // the Cosmos permission set decoded from the token (sprint 022)
-	BranchScope string // "" = all branches
-	Audience    string // owner | staff | admin
+	BranchScope string     // "" = all branches
+	Audience    string     // owner | staff | admin
 	SessionID   string
 }
 
@@ -101,7 +101,7 @@ func (m *Module) Authenticator() gin.HandlerFunc {
 		// same issuer/secret, so they verify here, but an admin principal has no business identity
 		// (biz=nil) and no business perms. Keeping the audiences disjoint is tidier than relying on
 		// downstream handlers to tolerate a nil biz.
-		if claims.Audience == auth.AudAdmin {
+		if claims.Audience == auth.AudAdmin || claims.Audience == auth.AudPartner {
 			ru.FailCode(c, codes.Unauthorized)
 			c.Abort()
 			return
@@ -137,7 +137,7 @@ func (m *Module) StreamAuthenticator() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		if claims.Audience == auth.AudAdmin {
+		if claims.Audience == auth.AudAdmin || claims.Audience == auth.AudPartner {
 			ru.FailCode(c, codes.Unauthorized)
 			c.Abort()
 			return
@@ -165,7 +165,7 @@ func (m *Module) OptionalAuthenticator() gin.HandlerFunc {
 			return
 		}
 		// Admin tokens don't resolve a business principal here (N-03) — treat as anonymous.
-		if claims.Audience == auth.AudAdmin {
+		if claims.Audience == auth.AudAdmin || claims.Audience == auth.AudPartner {
 			c.Next()
 			return
 		}

@@ -42,15 +42,15 @@ var (
 	CodeGuestPreview = codes.New("SV-MENU-OK-0021", "menu.guest_preview", codes.SevOK, http.StatusOK)
 
 	// failures
-	CodeValidation       = codes.New("SV-MENU-ERR-0001", "menu.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
-	CodeGroupNotFound    = codes.New("SV-MENU-ERR-0002", "menu.group_not_found", codes.SevNotFound, http.StatusNotFound)
-	CodeItemNotFound     = codes.New("SV-MENU-ERR-0003", "menu.item_not_found", codes.SevNotFound, http.StatusNotFound)
-	CodeNoLiveMenu       = codes.New("SV-MENU-ERR-0004", "menu.no_live_menu", codes.SevNotFound, http.StatusNotFound)
-	CodeBadToken         = codes.New("SV-MENU-ERR-0005", "menu.bad_token", codes.SevForbidden, http.StatusForbidden)
-	CodePersist          = codes.New("SV-MENU-ERR-0006", "menu.persist", codes.SevServerFault, http.StatusInternalServerError)
+	CodeValidation    = codes.New("SV-MENU-ERR-0001", "menu.validation", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeGroupNotFound = codes.New("SV-MENU-ERR-0002", "menu.group_not_found", codes.SevNotFound, http.StatusNotFound)
+	CodeItemNotFound  = codes.New("SV-MENU-ERR-0003", "menu.item_not_found", codes.SevNotFound, http.StatusNotFound)
+	CodeNoLiveMenu    = codes.New("SV-MENU-ERR-0004", "menu.no_live_menu", codes.SevNotFound, http.StatusNotFound)
+	CodeBadToken      = codes.New("SV-MENU-ERR-0005", "menu.bad_token", codes.SevForbidden, http.StatusForbidden)
+	CodePersist       = codes.New("SV-MENU-ERR-0006", "menu.persist", codes.SevServerFault, http.StatusInternalServerError)
 	// CodeMenuClosed: the table's menus are live but none is being served at this moment (outside every
 	// schedule window) — distinct from "nothing is published" (0004) so the guest is told to try later.
-	CodeMenuClosed = codes.New("SV-MENU-ERR-0008", "menu.closed", codes.SevNotFound, http.StatusNotFound)
+	CodeMenuClosed       = codes.New("SV-MENU-ERR-0008", "menu.closed", codes.SevNotFound, http.StatusNotFound)
 	CodeCategoryNotFound = codes.New("SV-MENU-ERR-0007", "menu.category_not_found", codes.SevNotFound, http.StatusNotFound) // #23 update a missing/foreign category
 )
 
@@ -82,7 +82,7 @@ func init() {
 		"menu.group_not_found":    "We couldn't find that menu.",
 		"menu.item_not_found":     "We couldn't find that item.",
 		"menu.no_live_menu":       "No menu is available right now.",
-		"menu.closed":            "The menu isn't being served right now.",
+		"menu.closed":             "The menu isn't being served right now.",
 		"menu.bad_token":          "This table's menu link isn't active.",
 		"menu.persist":            "Something went wrong. Please try again.",
 	} {

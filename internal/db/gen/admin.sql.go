@@ -240,6 +240,17 @@ func (q *Queries) CountAdminUsers(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const countOperatorsWithRole = `-- name: CountOperatorsWithRole :one
+SELECT count(*) FROM admin_users WHERE role = $1
+`
+
+func (q *Queries) CountOperatorsWithRole(ctx context.Context, role string) (int64, error) {
+	row := q.db.QueryRow(ctx, countOperatorsWithRole, role)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createAdminUser = `-- name: CreateAdminUser :one
 INSERT INTO admin_users (email, name, role, active)
 VALUES ($1, $2, $3, $4)
@@ -317,6 +328,48 @@ func (q *Queries) GetAdminUserByEmail(ctx context.Context, lower string) (AdminU
 	return i, err
 }
 
+const getOperatorRole = `-- name: GetOperatorRole :one
+SELECT key, name, permissions, builtin, template_version, created_at, updated_at FROM operator_roles WHERE key = $1
+`
+
+func (q *Queries) GetOperatorRole(ctx context.Context, key string) (OperatorRole, error) {
+	row := q.db.QueryRow(ctx, getOperatorRole, key)
+	var i OperatorRole
+	err := row.Scan(
+		&i.Key,
+		&i.Name,
+		&i.Permissions,
+		&i.Builtin,
+		&i.TemplateVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const insertOperatorRoleIfMissing = `-- name: InsertOperatorRoleIfMissing :exec
+INSERT INTO operator_roles (key, name, permissions, builtin, template_version)
+VALUES ($1, $2, $3, TRUE, $4)
+ON CONFLICT (key) DO NOTHING
+`
+
+type InsertOperatorRoleIfMissingParams struct {
+	Key             string
+	Name            string
+	Permissions     []string
+	TemplateVersion *int32
+}
+
+func (q *Queries) InsertOperatorRoleIfMissing(ctx context.Context, arg InsertOperatorRoleIfMissingParams) error {
+	_, err := q.db.Exec(ctx, insertOperatorRoleIfMissing,
+		arg.Key,
+		arg.Name,
+		arg.Permissions,
+		arg.TemplateVersion,
+	)
+	return err
+}
+
 const listAdminUsers = `-- name: ListAdminUsers :many
 SELECT id, email, name, role, active, created_at, last_seen_at FROM admin_users ORDER BY created_at ASC
 `
@@ -338,6 +391,38 @@ func (q *Queries) ListAdminUsers(ctx context.Context) ([]AdminUser, error) {
 			&i.Active,
 			&i.CreatedAt,
 			&i.LastSeenAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOperatorRoles = `-- name: ListOperatorRoles :many
+SELECT key, name, permissions, builtin, template_version, created_at, updated_at FROM operator_roles ORDER BY builtin DESC, name
+`
+
+func (q *Queries) ListOperatorRoles(ctx context.Context) ([]OperatorRole, error) {
+	rows, err := q.db.Query(ctx, listOperatorRoles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []OperatorRole{}
+	for rows.Next() {
+		var i OperatorRole
+		if err := rows.Scan(
+			&i.Key,
+			&i.Name,
+			&i.Permissions,
+			&i.Builtin,
+			&i.TemplateVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -412,6 +497,42 @@ func (q *Queries) UpsertBootstrapAdmin(ctx context.Context, arg UpsertBootstrapA
 		&i.Active,
 		&i.CreatedAt,
 		&i.LastSeenAt,
+	)
+	return i, err
+}
+
+const upsertOperatorRole = `-- name: UpsertOperatorRole :one
+INSERT INTO operator_roles (key, name, permissions, builtin, template_version)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, permissions = EXCLUDED.permissions, template_version = EXCLUDED.template_version, updated_at = now()
+RETURNING key, name, permissions, builtin, template_version, created_at, updated_at
+`
+
+type UpsertOperatorRoleParams struct {
+	Key             string
+	Name            string
+	Permissions     []string
+	Builtin         bool
+	TemplateVersion *int32
+}
+
+func (q *Queries) UpsertOperatorRole(ctx context.Context, arg UpsertOperatorRoleParams) (OperatorRole, error) {
+	row := q.db.QueryRow(ctx, upsertOperatorRole,
+		arg.Key,
+		arg.Name,
+		arg.Permissions,
+		arg.Builtin,
+		arg.TemplateVersion,
+	)
+	var i OperatorRole
+	err := row.Scan(
+		&i.Key,
+		&i.Name,
+		&i.Permissions,
+		&i.Builtin,
+		&i.TemplateVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

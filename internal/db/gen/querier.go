@@ -42,6 +42,7 @@ type Querier interface {
 	AssignTableMenuGroup(ctx context.Context, arg AssignTableMenuGroupParams) error
 	// Set attribution ONCE (never overwrite an existing one).
 	AttributeBusinessToPartner(ctx context.Context, arg AttributeBusinessToPartnerParams) error
+	BranchInBusiness(ctx context.Context, arg BranchInBusinessParams) (bool, error)
 	// GAP 11: break_minutes carries the planned break length (nullable = open-ended) so the client can
 	// render a real countdown, not just "on break since …".
 	BreakShift(ctx context.Context, arg BreakShiftParams) (Shift, error)
@@ -49,6 +50,8 @@ type Querier interface {
 	BumpPinFailByIdentity(ctx context.Context, identityID uuid.UUID) (BumpPinFailByIdentityRow, error)
 	BumpPrepTarget(ctx context.Context, arg BumpPrepTargetParams) (Order, error)
 	CallReasonLabel(ctx context.Context, id uuid.UUID) (string, error)
+	// A call reason a guest may pick: one of the platform's defaults (no business) or this restaurant's own.
+	CallReasonVisible(ctx context.Context, arg CallReasonVisibleParams) (bool, error)
 	// The accepting waiter's name, for the guest modal ("Tunde is on the way").
 	CallStaffName(ctx context.Context, id uuid.UUID) (string, error)
 	// The scanned table's label, for the guest call modal's "Table 2 · Get the bill" chip.
@@ -94,6 +97,7 @@ type Querier interface {
 	// Fast "does this identity own/belong to anything?" check (F4/F6: zero-access → onboarding).
 	CountMembershipsForIdentity(ctx context.Context, identityID uuid.UUID) (int64, error)
 	CountMenuGroups(ctx context.Context, businessID uuid.UUID) (int64, error)
+	CountOperatorsWithRole(ctx context.Context, role string) (int64, error)
 	// Total rows matching the SAME filters as ListOrdersArchive (no cursor/limit) — numbered paging
 	// ("Showing 8 of 412").
 	CountOrdersArchive(ctx context.Context, arg CountOrdersArchiveParams) (int64, error)
@@ -200,6 +204,7 @@ type Querier interface {
 	DeactivateCallReason(ctx context.Context, id uuid.UUID) error
 	DeactivateTableToken(ctx context.Context, token string) error
 	DeactivateTokensForTable(ctx context.Context, tableID uuid.UUID) error
+	DecideRefundRequest(ctx context.Context, arg DecideRefundRequestParams) (RefundRequest, error)
 	// "Delete customer": strip the name + phone from every order under this phone so the customer
 	// disappears from the Customers section, but the orders stay in reports (anonymised). Business-scoped.
 	DeleteCustomerPII(ctx context.Context, arg DeleteCustomerPIIParams) (int64, error)
@@ -221,6 +226,8 @@ type Querier interface {
 	// Upsert: mark the setup card dismissed (created lazily on first dismiss).
 	DismissOnboarding(ctx context.Context, businessID uuid.UUID) (Onboarding, error)
 	DoneCall(ctx context.Context, arg DoneCallParams) (Call, error)
+	// Sprint 022 order.edit: change the note and guest name of a live order (never its lines or money).
+	EditOrderDetails(ctx context.Context, arg EditOrderDetailsParams) (Order, error)
 	EnablePartnerTotp(ctx context.Context, arg EnablePartnerTotpParams) error
 	EnableTotp(ctx context.Context, arg EnableTotpParams) error
 	EnableTotpByIdentity(ctx context.Context, arg EnableTotpByIdentityParams) error
@@ -303,6 +310,7 @@ type Querier interface {
 	GetOnboarding(ctx context.Context, businessID uuid.UUID) (Onboarding, error)
 	GetOnboardingProgress(ctx context.Context, businessID uuid.UUID) (OnboardingProgress, error)
 	GetOpenSessionForTable(ctx context.Context, tableID uuid.UUID) (TableSession, error)
+	GetOperatorRole(ctx context.Context, key string) (OperatorRole, error)
 	GetOrder(ctx context.Context, arg GetOrderParams) (Order, error)
 	GetOrderByRef(ctx context.Context, ref string) (Order, error)
 	// Row-locked order fetch for the settle path (BUG-01): the cash-settle tx takes FOR UPDATE on the
@@ -341,7 +349,9 @@ type Querier interface {
 	// Fetch a platform singleton (owner_id IS NULL) by kind+currency.
 	GetPlatformWallet(ctx context.Context, arg GetPlatformWalletParams) (Wallet, error)
 	GetReferralCode(ctx context.Context, code string) (PartnerReferralCode, error)
+	GetRefundRequest(ctx context.Context, arg GetRefundRequestParams) (RefundRequest, error)
 	GetRole(ctx context.Context, arg GetRoleParams) (Role, error)
+	GetSessionByPrevRefresh(ctx context.Context, prevRefreshHash *string) (Session, error)
 	GetSessionByRefresh(ctx context.Context, refreshHash string) (Session, error)
 	GetShift(ctx context.Context, arg GetShiftParams) (Shift, error)
 	GetSide(ctx context.Context, id uuid.UUID) (Side, error)
@@ -365,6 +375,8 @@ type Querier interface {
 	// order's payment_mode. Scoped by business for safety.
 	GetTablePayTiming(ctx context.Context, arg GetTablePayTimingParams) (string, error)
 	GetTableSession(ctx context.Context, arg GetTableSessionParams) (TableSession, error)
+	// A table that is paused (ordering switched off) or inactive does not take new orders.
+	GetTableStatusForOrder(ctx context.Context, arg GetTableStatusForOrderParams) (string, error)
 	GetTaxRule(ctx context.Context, arg GetTaxRuleParams) (TaxRule, error)
 	GetTicket(ctx context.Context, arg GetTicketParams) (Ticket, error)
 	GetTicketByOrder(ctx context.Context, orderID uuid.UUID) (Ticket, error)
@@ -388,10 +400,15 @@ type Querier interface {
 	// F-001: lets the sign-in path answer "your access was paused" (not "no such user") when the only
 	// memberships an identity has are disabled.
 	IdentityHasDisabledMembership(ctx context.Context, identityID uuid.UUID) (bool, error)
+	InsertOperatorRoleIfMissing(ctx context.Context, arg InsertOperatorRoleIfMissingParams) error
 	// #19: one apportioned refund line.
 	InsertRefundLine(ctx context.Context, arg InsertRefundLineParams) error
+	InsertRefundRequest(ctx context.Context, arg InsertRefundRequestParams) (RefundRequest, error)
 	// Create a wallet with its minted servd_account_no. The caller computes the number (band + seq + Luhn).
 	InsertWallet(ctx context.Context, arg InsertWalletParams) (Wallet, error)
+	// QA (sprint 022): the category, variation set and side set an item points at must all belong to the SAME
+	// restaurant AND the same menu group as the item. NULL ids are skipped.
+	ItemRefsInGroup(ctx context.Context, arg ItemRefsInGroupParams) (ItemRefsInGroupRow, error)
 	// Most recent guest call for a table, to enforce the 1-per-2-min throttle regardless of status.
 	LastGuestCallForTable(ctx context.Context, tableID pgtype.UUID) (Call, error)
 	// Subscription / plan / invoice queries (RFC §3f.iii-v, §6e). Plans are server-owned (seeded by
@@ -483,6 +500,7 @@ type Querier interface {
 	// Every currently-open (not closed) table session across the business, for the owner Tables list's
 	// occupancy overlay (all branches in one read). Keyed by table_id at the call site.
 	ListOpenSessionsForBusiness(ctx context.Context, businessID uuid.UUID) ([]TableSession, error)
+	ListOperatorRoles(ctx context.Context) ([]OperatorRole, error)
 	ListOrderLines(ctx context.Context, orderID uuid.UUID) ([]OrderLine, error)
 	// #19: the order lines behind a payment, so a refund can be apportioned across them. Read inside the
 	// refund tx (the payment module owns the refund record; this is a read of the order's lines purely to
@@ -532,6 +550,7 @@ type Querier interface {
 	ListProcessingPayouts(ctx context.Context, lim int32) ([]Payout, error)
 	// Tenant-scoped on business_id + branch_id (rule §6), matching ListTicketsForBranch (BUG-02).
 	ListReadyTicketsForBranch(ctx context.Context, arg ListReadyTicketsForBranchParams) ([]Ticket, error)
+	ListRefundRequests(ctx context.Context, arg ListRefundRequestsParams) ([]RefundRequest, error)
 	ListRestaurantTypes(ctx context.Context) ([]RestaurantType, error)
 	ListRoles(ctx context.Context, businessID uuid.UUID) ([]Role, error)
 	// Owner schedule view: shifts whose scheduled window overlaps [from,to] in a branch. Tenant-scoped on
@@ -629,6 +648,8 @@ type Querier interface {
 	MarkTransactionalEmailFailed(ctx context.Context, arg MarkTransactionalEmailFailedParams) error
 	// MarkTransactionalEmailSent records a successful send + the provider's message id.
 	MarkTransactionalEmailSent(ctx context.Context, arg MarkTransactionalEmailSentParams) error
+	MenuBranchInBusiness(ctx context.Context, arg MenuBranchInBusinessParams) (bool, error)
+	MenuGroupInBusiness(ctx context.Context, arg MenuGroupInBusinessParams) (bool, error)
 	MenuGroupLinksForTables(ctx context.Context, tableIds []string) ([]MenuGroupLinksForTablesRow, error)
 	// The earnings chart: this partner's accruals grouped by calendar month, oldest first, for the last
 	// `months` months. date_trunc gives the month bucket; the cast keeps the type concrete.
@@ -751,6 +772,9 @@ type Querier interface {
 	RevokeOtherSessions(ctx context.Context, arg RevokeOtherSessionsParams) error
 	RevokePartnerSession(ctx context.Context, arg RevokePartnerSessionParams) error
 	RevokeSession(ctx context.Context, arg RevokeSessionParams) error
+	RevokeSessionByID(ctx context.Context, id uuid.UUID) error
+	// Compare-and-swap on the OLD hash: two parallel refreshes with the same token cannot both win, and the
+	// replaced hash is kept in prev_refresh_hash so a later replay can be recognised as token reuse.
 	RotateSession(ctx context.Context, arg RotateSessionParams) (Session, error)
 	SaveIdempotency(ctx context.Context, arg SaveIdempotencyParams) (IdempotencyKey, error)
 	ScansTodayForTables(ctx context.Context, arg ScansTodayForTablesParams) ([]ScansTodayForTablesRow, error)
@@ -825,6 +849,8 @@ type Querier interface {
 	// Route a ticket to a station (GAP 7). The FK (ON DELETE SET NULL) guarantees a real station or NULL.
 	SetTicketStation(ctx context.Context, arg SetTicketStationParams) error
 	SetTicketStatus(ctx context.Context, arg SetTicketStatusParams) (Ticket, error)
+	// Keep users.role_id (the primary role pointer) in step with membership_roles: the first role, or NULL.
+	SetUserPrimaryRole(ctx context.Context, arg SetUserPrimaryRoleParams) error
 	SetUserStatusNote(ctx context.Context, arg SetUserStatusNoteParams) error
 	// Once-per-period guard for automatic payouts: stamps the Lagos day a payout was created for.
 	SetWalletAutoPayoutLastPeriod(ctx context.Context, arg SetWalletAutoPayoutLastPeriodParams) error
@@ -866,6 +892,7 @@ type Querier interface {
 	SupportUserContact(ctx context.Context, id uuid.UUID) (SupportUserContactRow, error)
 	// Admin console suspend (RFC §7d.i). Records who/why/when; businesses.status stays source of truth.
 	SuspendBusiness(ctx context.Context, arg SuspendBusinessParams) error
+	TableInBranch(ctx context.Context, arg TableInBranchParams) (bool, error)
 	// ===== custom slug (the readable short-link code) =====
 	// True when ANOTHER table (any business — the slug is the path of a shared public URL) already uses
 	// this slug, case-insensitively. exclude_id lets a table keep its own slug.
@@ -926,6 +953,7 @@ type Querier interface {
 	UpsertCredentials(ctx context.Context, arg UpsertCredentialsParams) (Credential, error)
 	UpsertCredentialsByIdentity(ctx context.Context, arg UpsertCredentialsByIdentityParams) (Credential, error)
 	UpsertMembershipGrant(ctx context.Context, arg UpsertMembershipGrantParams) error
+	UpsertOperatorRole(ctx context.Context, arg UpsertOperatorRoleParams) (OperatorRole, error)
 	UpsertPartnerAutoPayout(ctx context.Context, arg UpsertPartnerAutoPayoutParams) error
 	UpsertPartnerPin(ctx context.Context, arg UpsertPartnerPinParams) error
 	UpsertPayoutPin(ctx context.Context, arg UpsertPayoutPinParams) (PayoutPin, error)

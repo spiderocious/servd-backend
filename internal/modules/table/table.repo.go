@@ -203,3 +203,11 @@ func (r *pgRepo) ScansTodayForTables(ctx context.Context, businessID uuid.UUID, 
 func (r *pgRepo) AreaInBusiness(ctx context.Context, businessID, areaID uuid.UUID) (bool, error) {
 	return r.q.AreaInBusiness(ctx, db.AreaInBusinessParams{ID: areaID, BusinessID: businessID})
 }
+
+func (r *pgRepo) BranchInBusiness(ctx context.Context, businessID, branchID uuid.UUID) (bool, error) {
+	return r.q.BranchInBusiness(ctx, db.BranchInBusinessParams{ID: branchID, BusinessID: businessID})
+}
+
+func (r *pgRepo) MenuGroupInBusiness(ctx context.Context, businessID, groupID uuid.UUID) (bool, error) {
+	return r.q.MenuGroupInBusiness(ctx, db.MenuGroupInBusinessParams{ID: groupID, BusinessID: businessID})
+}

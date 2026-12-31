@@ -27,10 +27,10 @@ var (
 	errAlreadyPaid = errors.New("payment: order already paid (locked re-check)")
 	errOrderGone   = errors.New("payment: order vanished before settle lock")
 
-	errRefundNotFound      = errors.New("payment: refund target not found")
-	errRefundNotRefundable = errors.New("payment: payment not in a refundable state")
-	errRefundBadAmount     = errors.New("payment: refund amount must be positive")
-	errRefundTooMuch       = errors.New("payment: refund exceeds remaining refundable amount")
+	errRefundNotFound         = errors.New("payment: refund target not found")
+	errRefundNotRefundable    = errors.New("payment: payment not in a refundable state")
+	errRefundBadAmount        = errors.New("payment: refund amount must be positive")
+	errRefundTooMuch          = errors.New("payment: refund exceeds remaining refundable amount")
 	errRefundChargeRefMissing = errors.New("payment: charge id not yet captured for this provider's refund")
 )
 
@@ -119,11 +119,12 @@ func feeOn(amountMinor int64) int64 { return amountMinor * platformFeeBps / 1000
 // captureLines builds the balanced capture journal for a paid order, routed by payment METHOD (RFC
 // §3a/§3b + the per-method clearing windows §5a):
 //   - card     → provider mirror (external→provider_clearing→…) and the net lands in PENDING, because card
-//                funds settle to Servd at T+1 and can chargeback (clearing_window card=24h, swept later).
+//     funds settle to Servd at T+1 and can chargeback (clearing_window card=24h, swept later).
 //   - transfer → same provider mirror, but the net lands straight in AVAILABLE: a bank transfer is already
-//                in Servd's account on clear, so its clearing window is 0 (§5a) — holding it in pending
-//                would wrongly make a transfer customer's money un-withdrawable for a day.
+//     in Servd's account on clear, so its clearing window is 0 (§5a) — holding it in pending
+//     would wrongly make a transfer customer's money un-withdrawable for a day.
 //   - cash     → no provider; sourced from the business `cash` drawer, net straight to AVAILABLE.
+//
 // Fee + VAT always split to Servd (fee_revenue / tax_held) regardless of method.
 func captureLines(businessID uuid.UUID, method string, gross, vat money.Money) []wallet.Entry {
 	if gross.Amount() <= 0 {
@@ -772,7 +773,7 @@ func (s *service) Refund(ctx context.Context, businessID uuid.UUID, req RefundRe
 		vatForThis int64 // VAT portion reversed by this refund; threaded to reverseRefund
 		orderState string
 		orderIDOpt *uuid.UUID
-		pref       string  // the id sent to the provider as the refund target
+		pref       string // the id sent to the provider as the refund target
 		cur        money.Currency
 	)
 	txErr := s.repo.Tx(ctx, func(tr TxRepository) error {

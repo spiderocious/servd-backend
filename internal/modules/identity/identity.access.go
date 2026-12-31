@@ -289,3 +289,36 @@ func withLegacyNames(perms []string) []string {
 	}
 	return out
 }
+
+// checkSeatsOnUpdate works out what the person would hold after this PATCH and refuses a new seat the plan
+// cannot hold. Only role/extras/removals changes can add a seat.
+func (s *service) checkSeatsOnUpdate(ctx context.Context, businessID uuid.UUID, target UserRow, in StaffUpdateInput) *httpx.Failure {
+	if in.RoleID == nil && in.RoleIDs == nil && in.Extras == nil && in.Removals == nil {
+		return nil
+	}
+	roleIDs := s.requestedRoleIDs(in)
+	if in.RoleIDs == nil && in.RoleID == nil {
+		roleIDs, _ = s.repo.MembershipRoleIDs(ctx, target.ID)
+	}
+	var extras, removals []string
+	if cur, err := s.repo.MembershipGrants(ctx, target.ID); err == nil {
+		for _, g := range cur {
+			if g.Effect == "revoke" {
+				removals = append(removals, g.Permission)
+			} else {
+				extras = append(extras, g.Permission)
+			}
+		}
+	}
+	if in.Extras != nil {
+		extras = sanitizePerms(*in.Extras)
+	}
+	if in.Removals != nil {
+		removals = sanitizePerms(*in.Removals)
+	}
+	want, wantOwner, err := s.prospectiveSet(ctx, businessID, roleIDs, extras, removals)
+	if err != nil {
+		return nil
+	}
+	return s.checkSeats(ctx, businessID, target.ID, want, wantOwner)
+}
