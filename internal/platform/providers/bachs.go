@@ -501,7 +501,7 @@ func (b *bachs) Transfer(ctx context.Context, req TransferReq) (TransferResult, 
 		"destination": req.ProviderDestinationID,
 		"amount":      amt,
 		"currency":    string(req.Amount.Currency()),
-		"reference":   req.Reference,
+		"reference":   bachsReference(req.Reference),
 		"narration":   req.Narration,
 	}
 	var out bachsPayoutResp
@@ -509,6 +509,22 @@ func (b *bachs) Transfer(ctx context.Context, req TransferReq) (TransferResult, 
 		return TransferResult{}, err
 	}
 	return bachsPayoutResult(out), nil
+}
+
+// bachsReference makes a caller reference acceptable to Bachs, which allows only 1-128 characters of letters, digits,
+// '.', '-' and '_' (found live: our payout key "po:<uuid>" was refused with VALIDATION_ERROR, so EVERY payout failed).
+// The mapping is deterministic, so a retry of the same payout still carries the same Bachs reference.
+func bachsReference(ref string) string {
+	out := make([]byte, 0, len(ref))
+	for i := 0; i < len(ref) && len(out) < 128; i++ {
+		c := ref[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' {
+			out = append(out, c)
+		} else {
+			out = append(out, '-')
+		}
+	}
+	return string(out)
 }
 
 // VerifyTransfer re-checks a payout's state (GET /v1/payouts/{id}) for verify-before-retry.
