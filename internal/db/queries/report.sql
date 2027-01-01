@@ -10,10 +10,13 @@ SELECT
     count(*)                                         AS orders,
     count(*) FILTER (WHERE payment_state = 'paid')   AS paid_orders,
     count(*) FILTER (WHERE status = 'voided')        AS voided_orders,
-    coalesce(sum(total_minor), 0)::bigint            AS gross_minor,
-    coalesce(sum(tax_total_minor), 0)::bigint        AS tax_minor,
-    coalesce(sum(service_charge_minor), 0)::bigint   AS service_minor,
-    coalesce(sum(discount_minor), 0)::bigint         AS discount_minor,
+    -- Sales figures count PAID orders only (decision 2027-01-01): a cancelled or still-unpaid order is not a sale,
+    -- and VAT/service on an unpaid order has not been collected. Counts above still show every placed order.
+    coalesce(sum(total_minor) FILTER (WHERE payment_state = 'paid'), 0)::bigint          AS gross_minor,
+    -- VAT = tax added on top + tax INCLUDED in the prices (the latter only lives in the frozen tax_lines JSON).
+    coalesce(sum(tax_total_minor + coalesce((SELECT sum((l->'amount'->>'amount')::bigint) FROM jsonb_array_elements(tax_lines) l WHERE l->>'type' = 'included'), 0)) FILTER (WHERE payment_state = 'paid'), 0)::bigint AS tax_minor,
+    coalesce(sum(service_charge_minor) FILTER (WHERE payment_state = 'paid'), 0)::bigint AS service_minor,
+    coalesce(sum(discount_minor) FILTER (WHERE payment_state = 'paid'), 0)::bigint       AS discount_minor,
     coalesce(sum(total_minor) FILTER (WHERE payment_state = 'paid'), 0)::bigint AS paid_gross_minor
 FROM orders
 WHERE business_id = sqlc.arg(business_id)

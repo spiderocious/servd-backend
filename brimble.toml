@@ -24,9 +24,14 @@ health = "/healthz"
 port = 8080
 auto_deploy = true
 
+# 2027-01-01: bumped from 0.2 CPU / 0.5gb. At 0.2 CPU (1/5 of a core) the whole monolith — HTTP +
+# SSE fan-out + every module — was CPU-starved: a measured no-op /healthz swung between 0.7s and 29s
+# TTFB (even on a warm connection, so not network), and OTP/login felt "super late" only because it
+# is the first blocking call on an empty login screen. The OTP code itself is already async (enqueue
+# → worker) on the identity/admin/payout paths; the latency was the instance, not the handler.
 [services.servd-backend.resources]
-cpu = 0.2
-memory = "0.5gb"
+cpu = 2
+memory = "2gb"
 disk = "3gb"
 
 [services.servd-backend.network]
@@ -98,12 +103,16 @@ public = false
 # Postgres — the source of truth (orders, money/ledger, identity, …). Same region as the service,
 # Mongo and Redis. Private (no public access); TLS on. Disk is double the ephemeral stores since
 # this is durable state. Migrations run pre-start; connect-only — the app never creates/drops it.
+# 2027-01-01: bumped from 0.2 CPU / 0.5gb. The API (itself starved, see above) waits on this DB on
+# almost every request; leaving Postgres at 0.2 CPU next to a busier API just moves the stall into
+# query time. 1 CPU / 1gb gives the source-of-truth headroom for the api's connection pool + pgx
+# query load. Raise further if pg_stat shows saturation under real traffic.
 [databases.servd-postgres]
 engine = "postgresql"
 version = "18"
 region = "afr-west"
-cpu = 0.2
-memory = "0.5gb"
+cpu = 1
+memory = "1gb"
 disk = "20gb"
 tls = true
 public = false

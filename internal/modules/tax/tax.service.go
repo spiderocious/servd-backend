@@ -153,10 +153,18 @@ func (s *service) CreateRule(ctx context.Context, businessID uuid.UUID, in RuleI
 }
 
 func (s *service) UpdateRule(ctx context.Context, businessID, ruleID uuid.UUID, in RuleInput) httpx.ServiceResult[RuleView] {
-	if _, found, err := s.repo.GetRule(ctx, businessID, ruleID); err != nil {
+	existing, found, err := s.repo.GetRule(ctx, businessID, ruleID)
+	if err != nil {
 		return persist[RuleView]("get rule", err)
-	} else if !found {
+	}
+	if !found {
 		return fail[RuleView](CodeRuleNotFound)
+	}
+	if !in.ActiveSet {
+		in.Active = existing.Active
+	}
+	if !in.ShowOnReceiptSet {
+		in.ShowOnReceipt = existing.ShowOnReceipt
 	}
 	if f := validateRule(in); f != nil {
 		return failFields[RuleView](CodeValidation, f)

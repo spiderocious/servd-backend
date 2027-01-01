@@ -128,7 +128,9 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	engine.Use(metrics.Middleware()) // request count + latency by route template
 	engine.Use(httpx.Recovery(ru, log))
 	engine.Use(httpx.CORS(cfg.AllowOrigins))
-	engine.Use(httpx.Harden(ru)) // body cap, NUL refusal, nosniff / no-store (QA, sprint 022)
+	var auditSink audit.Writer
+	engine.Use(auditWrites(func() audit.Writer { return auditSink }, log)) // one audit entry per successful owner/staff write (QA 2027-01-01)
+	engine.Use(httpx.Harden(ru))                                           // body cap, NUL refusal, nosniff / no-store (QA, sprint 022)
 
 	s := &Server{Engine: engine, cfg: cfg, pg: pg, mongo: mc, redis: rc, log: log}
 
@@ -225,6 +227,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 	if err := auditLog.EnsureIndexes(ctx); err != nil {
 		return nil, err
 	}
+	auditSink = auditLog // late-bound: the middleware below is mounted first (route groups copy middleware when created)
 
 	// The generic async export engine (internal/platform/exportjob, note-01 #11): "render a file off
 	// the request path, store it, hand back a link, email it". ONE table, queue, status machine and

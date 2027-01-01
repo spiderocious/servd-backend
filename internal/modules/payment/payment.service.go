@@ -90,7 +90,7 @@ func orderVAT(ctx context.Context, tx interface {
 	}
 	var vat int64
 	var cur string
-	if err := tx.QueryRow(ctx, `SELECT tax_total_minor, currency FROM orders WHERE id = $1`, *orderID).Scan(&vat, &cur); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT tax_total_minor + COALESCE((SELECT SUM((l->'amount'->>'amount')::bigint) FROM jsonb_array_elements(tax_lines) l WHERE l->>'type' = 'included'), 0), currency FROM orders WHERE id = $1`, *orderID).Scan(&vat, &cur); err != nil {
 		return money.Zero(money.NGN)
 	}
 	if vat < 0 {
@@ -720,7 +720,9 @@ func (s *service) clearSchedule(ctx context.Context, ref string) {
 func (s *service) captureSuccess(ctx context.Context, pmt db.Payment, ev providers.WebhookEvent) error {
 	return s.repo.Tx(ctx, func(tr TxRepository) error {
 		providerRef := ev.ProviderID
-		marked, ok, err := tr.MarkSuccessful(ctx, pmt.ID, &providerRef, ev.Amount.Amount(), ev.Auth)
+		// fee_minor is Servd's fee on this payment (what the ledger books to fee_revenue), NOT the gross paid: this call
+		// used to pass the gross amount, so every captured card payment showed a fee equal to its whole amount (QA 2027-01-01).
+		marked, ok, err := tr.MarkSuccessful(ctx, pmt.ID, &providerRef, feeOn(ev.Amount.Amount()), ev.Auth)
 		if err != nil {
 			return err
 		}

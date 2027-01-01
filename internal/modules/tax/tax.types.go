@@ -1,6 +1,7 @@
 package tax
 
 import (
+	"encoding/json"
 	db "servd/backend/internal/db/gen"
 
 	"servd/backend/internal/platform/money"
@@ -29,6 +30,27 @@ type RuleInput struct {
 	Active        bool    `json:"active"`
 	RegNumber     *string `json:"regNumber"`
 	ShowOnReceipt bool    `json:"showOnReceipt"`
+
+	// Whether the request body actually carried these two keys. An update that omits them must keep the stored
+	// values: it used to turn Active (and ShowOnReceipt) OFF, silently pausing a tax that an edit only meant to
+	// re-rate (found by the deep Taxes test, 2027-01-01).
+	ActiveSet        bool `json:"-"`
+	ShowOnReceiptSet bool `json:"-"`
+}
+
+// UnmarshalJSON records which optional booleans were present in the body.
+func (r *RuleInput) UnmarshalJSON(b []byte) error {
+	type plain RuleInput
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	var keys map[string]json.RawMessage
+	_ = json.Unmarshal(b, &keys)
+	*r = RuleInput(p)
+	_, r.ActiveSet = keys["active"]
+	_, r.ShowOnReceiptSet = keys["showOnReceipt"]
+	return nil
 }
 
 type PreviewInput struct {
