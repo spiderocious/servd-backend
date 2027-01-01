@@ -23,6 +23,7 @@ type PriceLineReq struct {
 	ItemID      uuid.UUID
 	VariationID *uuid.UUID
 	SideIDs     []uuid.UUID
+	TableID     *uuid.UUID // when set, the dish must be on a menu this table is allowed to serve
 }
 
 // PricedLine is the resolved, snapshotted pricing for a line.

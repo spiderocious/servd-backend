@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"servd/backend/internal/platform/audit"
 	"servd/backend/internal/platform/codes"
@@ -348,6 +349,57 @@ func (s *service) PriceLine(ctx context.Context, businessID uuid.UUID, branchID 
 		out.Available = false
 		out.Reason = "item"
 	}
+	// The dish must be on a menu a guest can actually see right now: the menu is live, inside its
+	// schedule, and the category is visible. Hiding/unpublishing on the owner side must also stop ordering
+	// (QA MN-02/MN-33), not just hide the dish from the list.
+	if out.Available {
+		live, err := s.repo.LiveGroupsForBranch(ctx, businessID, branchID)
+		if err != nil {
+			return PricedLine{}, err
+		}
+		// A table with menus assigned only serves those (same rule as the guest menu, TB-37).
+		var assignedSet map[uuid.UUID]bool
+		if req.TableID != nil {
+			ids, err := s.repo.GroupIDsForTable(ctx, *req.TableID)
+			if err != nil {
+				return PricedLine{}, err
+			}
+			if len(ids) > 0 {
+				assignedSet = map[uuid.UUID]bool{}
+				for _, id := range ids {
+					assignedSet[id] = true
+				}
+			}
+		}
+		now := s.clock().In(s.bizLocation(ctx, businessID))
+		shown := false
+		for _, g := range live {
+			if assignedSet != nil && !assignedSet[g.ID] {
+				continue
+			}
+			if g.ID == item.MenuGroupID && shownAt(g.Schedule, now) {
+				shown = true
+				break
+			}
+		}
+		if shown {
+			cats, err := s.repo.ListVisibleCategories(ctx, item.MenuGroupID)
+			if err != nil {
+				return PricedLine{}, err
+			}
+			shown = false
+			for _, c := range cats {
+				if c.ID == item.CategoryID {
+					shown = true
+					break
+				}
+			}
+		}
+		if !shown {
+			out.Available = false
+			out.Reason = "item"
+		}
+	}
 
 	var unit int64
 	if req.VariationID != nil {
@@ -355,7 +407,8 @@ func (s *service) PriceLine(ctx context.Context, businessID uuid.UUID, branchID 
 		if err != nil {
 			return PricedLine{}, err
 		}
-		if !ok || v.PriceMinor == nil {
+		if !ok || v.PriceMinor == nil || !item.VariationSetID.Valid || uuid.UUID(item.VariationSetID.Bytes) != v.VariationSetID {
+			// unknown, not offered, or a size that belongs to a different dish / restaurant
 			out.Available = false
 			out.Reason = "variation"
 		} else {
@@ -367,6 +420,10 @@ func (s *service) PriceLine(ctx context.Context, businessID uuid.UUID, branchID 
 				out.Reason = "variation"
 			}
 		}
+	} else if item.VariationSetID.Valid && item.BasePriceMinor == nil {
+		// a sized dish with no base price: the guest has to pick a size, otherwise it would price at 0
+		out.Available = false
+		out.Reason = "variation"
 	} else if item.BasePriceMinor != nil {
 		unit = *item.BasePriceMinor
 	}
@@ -377,6 +434,11 @@ func (s *service) PriceLine(ctx context.Context, businessID uuid.UUID, branchID 
 			return PricedLine{}, err
 		}
 		if !ok {
+			continue
+		}
+		if !item.SideSetID.Valid || uuid.UUID(item.SideSetID.Bytes) != sd.SideSetID {
+			out.Available = false
+			out.Reason = "side"
 			continue
 		}
 		if soldOut(overlay[availKey{"side", sd.ID}]) {
@@ -870,10 +932,23 @@ func (s *service) mustGroup(ctx context.Context, businessID, groupID uuid.UUID) 
 	return f
 }
 
+// Input limits (QA MN-14/16/19): keep a dish name printable on a ticket, keep line-total math far from
+// int64 overflow (price x qty x lines), and keep prep times sane.
+const (
+	maxItemNameRunes = 120
+	maxPriceMinor    = 100_000_000_00 // 100 million major units
+	maxPrepMinutes   = 24 * 60
+)
+
 func validateItem(in ItemInput) map[string]string {
 	f := map[string]string{}
 	if strings.TrimSpace(in.Name) == "" {
 		f["name"] = "required"
+	} else if utf8.RuneCountInString(strings.TrimSpace(in.Name)) > maxItemNameRunes {
+		f["name"] = fmt.Sprintf("must be at most %d characters", maxItemNameRunes)
+	}
+	if in.PrepMinutes != nil && (*in.PrepMinutes < 0 || *in.PrepMinutes > maxPrepMinutes) {
+		f["prepMinutes"] = fmt.Sprintf("must be between 0 and %d", maxPrepMinutes)
 	}
 	if _, ok := parseID(in.CategoryID); !ok {
 		f["categoryId"] = "a valid categoryId is required"
@@ -885,6 +960,8 @@ func validateItem(in ItemInput) map[string]string {
 	}
 	if in.BasePriceMinor != nil && *in.BasePriceMinor < 0 {
 		f["price"] = "must not be negative"
+	} else if in.BasePriceMinor != nil && *in.BasePriceMinor > maxPriceMinor {
+		f["price"] = "is too large"
 	}
 	// an item needs either a base price or a variation set
 	if in.BasePriceMinor == nil && (in.VariationSetID == nil || strings.TrimSpace(*in.VariationSetID) == "") {

@@ -55,6 +55,7 @@ type PaymentLookup struct {
 	TotalMinor   int64
 	Currency     string
 	PaymentState string
+	Status       string // incoming | preparing | ready | served | voided
 }
 
 // GuestScope is the resolved table-token scope an order is placed into. Same shape the menu module
@@ -63,6 +64,9 @@ type GuestScope struct {
 	BusinessID uuid.UUID
 	BranchID   uuid.UUID
 	TableID    uuid.UUID
+	// RequireGuestName: the table asks guests for a name, so a guest order without one is refused here
+	// (not just in the app). Staff-placed orders never set it.
+	RequireGuestName bool
 }
 
 // TokenResolver resolves a guest's table token to its scope. ok=false means a bad/inactive token.
@@ -168,7 +172,7 @@ type Repository interface {
 // Adapted from menu.Service in the composition root so the order module doesn't import menu's whole
 // surface (dependency stays one-way and narrow).
 type Pricer interface {
-	Price(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, itemID uuid.UUID, variationID *uuid.UUID, sideIDs []uuid.UUID) (PricedLine, error)
+	Price(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, tableID *uuid.UUID, itemID uuid.UUID, variationID *uuid.UUID, sideIDs []uuid.UUID) (PricedLine, error)
 }
 
 // PricedLine is a resolved, snapshotted line price (mirror of menu.PricedLine through the seam).

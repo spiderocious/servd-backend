@@ -26,6 +26,7 @@ import (
 var (
 	errAlreadyPaid = errors.New("payment: order already paid (locked re-check)")
 	errOrderGone   = errors.New("payment: order vanished before settle lock")
+	errOrderVoided = errors.New("payment: order is cancelled")
 
 	errRefundNotFound         = errors.New("payment: refund target not found")
 	errRefundNotRefundable    = errors.New("payment: payment not in a refundable state")
@@ -353,6 +354,9 @@ func (s *service) initiateFor(ctx context.Context, info OrderInfo, email, method
 	if info.PaymentState == "paid" {
 		return fail[PaymentView](CodeAlreadyPaid)
 	}
+	if info.Status == "voided" {
+		return fail[PaymentView](CodeOrderVoided)
+	}
 	if method != MethodCard && method != MethodTransfer {
 		method = MethodCard
 	}
@@ -421,6 +425,9 @@ func (s *service) RecordCash(ctx context.Context, businessID uuid.UUID, req Reco
 	if info.PaymentState == "paid" {
 		return fail[PaymentView](CodeAlreadyPaid)
 	}
+	if info.Status == "voided" {
+		return fail[PaymentView](CodeOrderVoided)
+	}
 
 	gross := money.New(info.TotalMinor, money.Currency(info.Currency))
 	ref := newPaymentRef()
@@ -438,6 +445,9 @@ func (s *service) RecordCash(ctx context.Context, businessID uuid.UUID, req Reco
 		}
 		if state == "paid" {
 			return errAlreadyPaid
+		}
+		if state == "voided" {
+			return errOrderVoided
 		}
 		p, err := tr.CreatePayment(ctx, db.CreatePaymentParams{
 			Ref: ref, BusinessID: businessID, OrderID: pgtype.UUID{Bytes: orderID, Valid: true},
@@ -471,6 +481,8 @@ func (s *service) RecordCash(ctx context.Context, businessID uuid.UUID, req Reco
 			return fail[PaymentView](CodeAlreadyPaid)
 		case errors.Is(txErr, errOrderGone):
 			return fail[PaymentView](CodeOrderNotFound)
+		case errors.Is(txErr, errOrderVoided):
+			return fail[PaymentView](CodeOrderVoided)
 		case isOnePaymentPerOrderViolation(txErr):
 			// the partial unique index (one successful payment per order) rejected a racing
 			// second settle that slipped past the lock check — same outcome as already-paid.

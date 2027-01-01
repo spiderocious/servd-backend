@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"servd/backend/internal/platform/audit"
 	"servd/backend/internal/platform/messages"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/codes"
@@ -80,6 +82,9 @@ func (s *service) Create(ctx context.Context, businessID uuid.UUID, req CreateTa
 	}
 	if strings.TrimSpace(req.Label) == "" {
 		return failFields[TableView](CodeValidation, map[string]string{"label": "required"})
+	}
+	if f := validateTableBasics(req.Label, req.Seats); f != nil {
+		return failFields[TableView](CodeValidation, f)
 	}
 	seats := req.Seats
 	if seats <= 0 {
@@ -411,6 +416,9 @@ func (s *service) Update(ctx context.Context, businessID, id uuid.UUID, req Upda
 	if !found {
 		return fail[TableView](CodeTableNotFound)
 	}
+	if f := validateTableBasics(req.Label, req.Seats); f != nil {
+		return failFields[TableView](CodeValidation, f)
+	}
 	label := cur.Label
 	if strings.TrimSpace(req.Label) != "" {
 		label = strings.TrimSpace(req.Label)
@@ -689,4 +697,26 @@ func normalizePayTiming(in *string) *string {
 		v = "before"
 	}
 	return &v
+}
+
+// Limits (QA TB-04..07): a label has to fit a QR card / waiter screen, and seats must be a believable number.
+const (
+	maxTableLabelRunes = 60
+	maxTableSeats      = 500
+)
+
+// validateTableBasics returns the field errors for a table label + seat count ("" label / 0 seats mean
+// "leave it / use the default" and pass; negative or absurd values do not).
+func validateTableBasics(label string, seats int32) map[string]string {
+	f := map[string]string{}
+	if utf8.RuneCountInString(strings.TrimSpace(label)) > maxTableLabelRunes {
+		f["label"] = fmt.Sprintf("must be at most %d characters", maxTableLabelRunes)
+	}
+	if seats < 0 || seats > maxTableSeats {
+		f["seats"] = fmt.Sprintf("must be between 1 and %d", maxTableSeats)
+	}
+	if len(f) == 0 {
+		return nil
+	}
+	return f
 }

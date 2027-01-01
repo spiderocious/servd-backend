@@ -32,7 +32,7 @@ func (t liveTokens) Resolve(_ context.Context, _ string) (GuestScope, bool) { re
 // menuPricer adapts the real menu.Service to order.Pricer (same shape as server.go's orderPricer).
 type menuPricer struct{ svc menu.Service }
 
-func (p menuPricer) Price(ctx context.Context, biz uuid.UUID, branch *uuid.UUID, item uuid.UUID, variation *uuid.UUID, sides []uuid.UUID) (PricedLine, error) {
+func (p menuPricer) Price(ctx context.Context, biz uuid.UUID, branch *uuid.UUID, table *uuid.UUID, item uuid.UUID, variation *uuid.UUID, sides []uuid.UUID) (PricedLine, error) {
 	r, err := p.svc.PriceLine(ctx, biz, branch, menu.PriceLineReq{ItemID: item, VariationID: variation, SideIDs: sides})
 	if err != nil {
 		return PricedLine{}, err

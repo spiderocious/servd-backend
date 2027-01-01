@@ -366,7 +366,7 @@ func New(ctx context.Context, cfg config.Config, pg *postgres.Client, mc *mongo.
 		Log:                 log,
 		Pricer:              orderPricer{svc: menuMod.Service},
 		Taxer:               orderTaxer{svc: taxMod.Service},
-		Tokens:              orderTokens{svc: guestIdentity},
+		Tokens:              orderTokens{svc: guestIdentity, pool: pg.Pool()},
 		Principal:           menuPrincipal,
 		Auth:                identityMod.Authenticator(),
 		RequireTakeOrders:   superseded,
@@ -1204,9 +1204,9 @@ func (b businessInfo) GuestPrefs(ctx context.Context, businessID uuid.UUID) (boo
 // every line through this; it never imports the menu module's wider surface.
 type orderPricer struct{ svc menu.Service }
 
-func (p orderPricer) Price(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, itemID uuid.UUID, variationID *uuid.UUID, sideIDs []uuid.UUID) (order.PricedLine, error) {
+func (p orderPricer) Price(ctx context.Context, businessID uuid.UUID, branchID *uuid.UUID, tableID *uuid.UUID, itemID uuid.UUID, variationID *uuid.UUID, sideIDs []uuid.UUID) (order.PricedLine, error) {
 	res, err := p.svc.PriceLine(ctx, businessID, branchID, menu.PriceLineReq{
-		ItemID: itemID, VariationID: variationID, SideIDs: sideIDs,
+		ItemID: itemID, VariationID: variationID, SideIDs: sideIDs, TableID: tableID,
 	})
 	if err != nil {
 		return order.PricedLine{}, err
@@ -1239,7 +1239,10 @@ func (t orderTaxer) Compute(ctx context.Context, businessID uuid.UUID, branchID 
 }
 
 // orderTokens adapts identity.Service.ResolveTableToken to order.TokenResolver.
-type orderTokens struct{ svc identity.Service }
+type orderTokens struct {
+	svc  identity.Service
+	pool *pgxpool.Pool
+}
 
 func (t orderTokens) Resolve(ctx context.Context, token string) (order.GuestScope, bool) {
 	res := t.svc.ResolveTableToken(ctx, token)
@@ -1247,7 +1250,14 @@ func (t orderTokens) Resolve(ctx context.Context, token string) (order.GuestScop
 		return order.GuestScope{}, false
 	}
 	v := res.Value()
-	return order.GuestScope{BusinessID: v.BusinessID, BranchID: v.BranchID, TableID: v.TableID}, true
+	scope := order.GuestScope{BusinessID: v.BusinessID, BranchID: v.BranchID, TableID: v.TableID}
+	if t.pool != nil {
+		var requireName bool
+		if err := t.pool.QueryRow(ctx, `SELECT require_guest_name FROM tables WHERE id = $1`, v.TableID).Scan(&requireName); err == nil {
+			scope.RequireGuestName = requireName
+		}
+	}
+	return scope, true
 }
 
 // --- call module seam adapter ---
@@ -1287,7 +1297,7 @@ func (p paymentOrders) Lookup(ctx context.Context, businessID, orderID uuid.UUID
 	}
 	return payment.OrderInfo{
 		ID: info.ID, BusinessID: info.BusinessID, BranchID: info.BranchID,
-		TotalMinor: info.TotalMinor, Currency: info.Currency, PaymentState: info.PaymentState,
+		TotalMinor: info.TotalMinor, Currency: info.Currency, PaymentState: info.PaymentState, Status: info.Status,
 	}, true, nil
 }
 
@@ -1302,7 +1312,7 @@ func (p paymentGuestOrders) ResolveGuestOrder(ctx context.Context, token, ref st
 	}
 	return payment.OrderInfo{
 		ID: info.ID, BusinessID: info.BusinessID, BranchID: info.BranchID,
-		TotalMinor: info.TotalMinor, Currency: info.Currency, PaymentState: info.PaymentState,
+		TotalMinor: info.TotalMinor, Currency: info.Currency, PaymentState: info.PaymentState, Status: info.Status,
 	}, true, nil
 }
 

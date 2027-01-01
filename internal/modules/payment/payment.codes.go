@@ -47,6 +47,8 @@ var (
 	CodeRefundFundsShort = codes.New("SV-PAY-ERR-0026", "payment.refund_funds_short", codes.SevConflict, http.StatusConflict)
 
 	// The provider answered 4xx (e.g. Bachs: a charge that is already partially refunded cannot be refunded again).
+	// CodeOrderVoided: a cancelled order cannot be charged or settled (QA-51).
+	CodeOrderVoided = codes.New("SV-PAY-ERR-0028", "payment.order_voided", codes.SevConflict, http.StatusConflict)
 	CodeRefundProviderDeclined = codes.New("SV-PAY-ERR-0027", "payment.refund_provider_declined", codes.SevConflict, http.StatusConflict)
 
 	CodeWebhookBadSig = codes.New("SV-PAY-ERR-0030", "payment.webhook_bad_signature", codes.SevForbidden, http.StatusUnauthorized)
@@ -69,6 +71,7 @@ func init() {
 		"payment.order_not_found":          "We couldn't find that order.",
 		"payment.not_found":                "We couldn't find that payment.",
 		"payment.already_paid":             "That order is already paid.",
+		"payment.order_voided":             "That order was cancelled, so it can't take a payment.",
 		"payment.provider_error":           "The payment provider is unavailable. Please try again.",
 		"payment.refund_too_much":          "A refund can't exceed what was paid.",
 		"payment.not_refundable":           "That payment can't be refunded.",
@@ -87,7 +90,7 @@ func requiredMessageKeys() []string {
 		"payment.charge_initiated", "payment.detail", "payment.list", "payment.cash_recorded",
 		"payment.refunded", "payment.webhook_accepted", "payment.captured",
 		"payment.validation", "payment.bad_amount", "payment.order_not_found", "payment.not_found",
-		"payment.already_paid", "payment.provider_error", "payment.refund_too_much", "payment.not_refundable",
+		"payment.already_paid", "payment.order_voided", "payment.provider_error", "payment.refund_too_much", "payment.not_refundable",
 		"payment.amount_mismatch", "payment.webhook_bad_signature", "payment.persist", "payment.refund_funds_short", "payment.refund_provider_declined",
 	}
 }

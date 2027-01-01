@@ -468,7 +468,7 @@ type fakePricer struct {
 	byItem map[uuid.UUID]PricedLine
 }
 
-func (p fakePricer) Price(_ context.Context, _ uuid.UUID, _ *uuid.UUID, itemID uuid.UUID, _ *uuid.UUID, _ []uuid.UUID) (PricedLine, error) {
+func (p fakePricer) Price(_ context.Context, _ uuid.UUID, _ *uuid.UUID, _ *uuid.UUID, itemID uuid.UUID, _ *uuid.UUID, _ []uuid.UUID) (PricedLine, error) {
 	pl, ok := p.byItem[itemID]
 	if !ok {
 		// unknown item: empty name + unavailable → "not on menu"

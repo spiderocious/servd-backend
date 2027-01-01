@@ -101,6 +101,9 @@ func (r *txRepo) LockOrderForSettle(ctx context.Context, businessID, orderID uui
 	if err != nil {
 		return "", false, err
 	}
+	if o.Status == "voided" {
+		return "voided", true, nil // a cancelled order takes no money; RecordCash refuses on this
+	}
 	return o.PaymentState, true, nil
 }
 

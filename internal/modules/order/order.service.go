@@ -166,7 +166,7 @@ func (s *service) priceLines(ctx context.Context, scope GuestScope, lines []Plac
 			sideIDStrs = append(sideIDStrs, sv.String())
 		}
 
-		priced, err := s.pricer.Price(ctx, scope.BusinessID, &branch, itemID, variationID, sideIDs)
+		priced, err := s.pricer.Price(ctx, scope.BusinessID, &branch, &scope.TableID, itemID, variationID, sideIDs)
 		if err != nil {
 			f := httpx.NewFailure(CodePersist).WithDiagnostic("price line: " + err.Error())
 			return nil, 0, &f
@@ -257,6 +257,10 @@ func (s *service) placeInScope(ctx context.Context, scope GuestScope, req PlaceO
 	guestName, nameOK := cleanGuestName(req.GuestName)
 	if !nameOK {
 		return failFields[OrderView](CodeValidation, map[string]string{"guestName": "must be 1-40 characters with no control characters"})
+	}
+
+	if scope.RequireGuestName && (guestName == nil || strings.TrimSpace(*guestName) == "") {
+		return failFields[OrderView](CodeValidation, map[string]string{"guestName": "this table asks for your name"})
 	}
 
 	guestPhone, phoneOK := cleanGuestPhone(req.GuestPhone)
@@ -804,7 +808,7 @@ func (s *service) LookupForPayment(ctx context.Context, businessID, orderID uuid
 	}
 	return PaymentLookup{
 		ID: o.ID, BusinessID: o.BusinessID, BranchID: o.BranchID,
-		TotalMinor: o.TotalMinor, Currency: o.Currency, PaymentState: o.PaymentState,
+		TotalMinor: o.TotalMinor, Currency: o.Currency, PaymentState: o.PaymentState, Status: o.Status,
 	}, true, nil
 }
 
@@ -831,7 +835,7 @@ func (s *service) ResolveGuestOrder(ctx context.Context, token, ref string) (Pay
 	}
 	return PaymentLookup{
 		ID: o.ID, BusinessID: o.BusinessID, BranchID: o.BranchID,
-		TotalMinor: o.TotalMinor, Currency: o.Currency, PaymentState: o.PaymentState,
+		TotalMinor: o.TotalMinor, Currency: o.Currency, PaymentState: o.PaymentState, Status: o.Status,
 	}, true, nil
 }
 

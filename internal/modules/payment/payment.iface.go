@@ -21,6 +21,7 @@ type OrderInfo struct {
 	TotalMinor   int64
 	Currency     string
 	PaymentState string // unpaid | paid | refunded | partial
+	Status       string // the order's lifecycle status; a voided order takes no money
 }
 
 // OrderLookup reads an order for payment. ok=false means no such order in this business.

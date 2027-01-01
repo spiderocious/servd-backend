@@ -95,12 +95,13 @@ func auditLabel(method, rel string) (label, noun string) {
 
 // a few routes whose generic label reads badly
 var specialAuditLabels = map[string][2]string{
-	"POST /staff/payments/cash":     {"Recorded cash payment", "payments"},
-	"POST /staff/payments/charge":   {"Started card payment", "payments"},
-	"POST /staff/payments/refund":   {"Refunded payment", "payments"},
-	"PUT /owner/business/settings":  {"Changed restaurant settings", "settings"},
-	"PATCH /owner/business/profile": {"Edited restaurant profile", "profile"},
-	"POST /owner/payouts":           {"Requested payout", "payouts"},
+	"POST /staff/payments/cash":        {"Recorded cash payment", "payments"},
+	"POST /staff/payments/charge":      {"Started card payment", "payments"},
+	"POST /staff/payments/refund":      {"Refunded payment", "payments"},
+	"PUT /owner/business/settings":     {"Changed restaurant settings", "settings"},
+	"PATCH /owner/business/profile":    {"Edited restaurant profile", "profile"},
+	"POST /owner/payouts":              {"Requested payout", "payouts"},
+	"POST /staff/orders/:id/bump-prep": {"Added prep time to an order", "orders"},
 }
 
 func isActionWord(s string) bool {
