@@ -281,6 +281,9 @@ RETURNING *;
 -- name: TableInBranch :one
 SELECT EXISTS (SELECT 1 FROM tables WHERE id = $1 AND business_id = $2 AND branch_id = $3);
 
+-- name: UserInBusiness :one
+SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND business_id = $2);
+
 -- name: GetTableStatusForOrder :one
 -- A table that is paused (ordering switched off) or inactive does not take new orders.
 SELECT status FROM tables WHERE id = $1 AND business_id = $2;

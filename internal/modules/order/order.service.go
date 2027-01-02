@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -994,6 +995,21 @@ func (s *service) SetLineDone(ctx context.Context, businessID, ticketID, orderLi
 	}
 	var out TicketView
 	txErr := s.repo.Tx(ctx, func(r Repository) error {
+		// The line must belong to THIS ticket (QA KW-04): an unknown/foreign line id is a 404, not a silent 200.
+		cur, err := s.ticketViewTx(ctx, r, t)
+		if err != nil {
+			return err
+		}
+		onTicket := false
+		for _, l := range cur.Lines {
+			if l.OrderLineID == orderLineID.String() {
+				onTicket = true
+				break
+			}
+		}
+		if !onTicket {
+			return errLineNotOnTicket
+		}
 		if err := r.SetTicketLineDone(ctx, ticketID, orderLineID, done); err != nil {
 			return err
 		}
@@ -1010,6 +1026,9 @@ func (s *service) SetLineDone(ctx context.Context, businessID, ticketID, orderLi
 		out = v
 		return nil
 	})
+	if errors.Is(txErr, errLineNotOnTicket) {
+		return fail[TicketView](CodeLineNotFound)
+	}
 	if txErr != nil {
 		return persist[TicketView]("set line done", txErr)
 	}
@@ -1022,6 +1041,9 @@ func (s *service) OpenSession(ctx context.Context, businessID, branchID uuid.UUI
 	tableID, err := uuid.Parse(strings.TrimSpace(req.TableID))
 	if err != nil {
 		return failFields[SessionView](CodeValidation, map[string]string{"tableId": "invalid"})
+	}
+	if req.SeatedCount != nil && (*req.SeatedCount < 0 || *req.SeatedCount > 500) {
+		return failFields[SessionView](CodeValidation, map[string]string{"seatedCount": "must be between 0 and 500"})
 	}
 	if ok, cerr := s.repo.TableInBranch(ctx, businessID, branchID, tableID); cerr != nil {
 		return persist[SessionView]("check table", cerr)
@@ -1141,6 +1163,13 @@ func (s *service) AssignSession(ctx context.Context, businessID, sessionID uuid.
 	if sess.ClosedAt != nil {
 		return fail[SessionView](CodeSessionClosedErr)
 	}
+	if ownerUserID != nil {
+		if ok, cerr := s.repo.UserInBusiness(ctx, businessID, *ownerUserID); cerr != nil {
+			return persist[SessionView]("check owner", cerr)
+		} else if !ok {
+			return failFields[SessionView](CodeValidation, map[string]string{"ownerUserId": "unknown staff member"})
+		}
+	}
 	if err := s.repo.SetSessionOwner(ctx, businessID, sessionID, ownerUserID); err != nil {
 		return persist[SessionView]("set owner", err)
 	}
@@ -1159,6 +1188,9 @@ func (s *service) SetSeatedCount(ctx context.Context, businessID, sessionID uuid
 	}
 	if sess.ClosedAt != nil {
 		return fail[SessionView](CodeSessionClosedErr)
+	}
+	if seated != nil && (*seated < 0 || *seated > 500) {
+		return failFields[SessionView](CodeValidation, map[string]string{"seatedCount": "must be between 0 and 500"})
 	}
 	if err := s.repo.SetSessionSeatedCount(ctx, businessID, sessionID, seated); err != nil {
 		return persist[SessionView]("set seated", err)
@@ -1413,5 +1445,37 @@ func cleanGuestPhone(in *string) (*string, bool) {
 	if utf8.RuneCountInString(digits) < 4 || utf8.RuneCountInString(phone) > maxGuestPhone {
 		return nil, false
 	}
+	phone = canonicalNGPhone(phone)
 	return &phone, true
 }
+
+// canonicalNGPhone turns the common ways a Nigerian mobile number is typed (0803 412 7781, 8034127781,
+// 2348034127781, +234 803 412 7781) into one form, +2348034127781, so the Customers list groups a guest's
+// visits into ONE customer (QA CU-01). Anything that is not clearly a Nigerian mobile is left as typed.
+func canonicalNGPhone(p string) string {
+	d := strings.TrimPrefix(p, "+")
+	for _, r := range d {
+		if r < '0' || r > '9' {
+			return p
+		}
+	}
+	switch {
+	case strings.HasPrefix(p, "+") && strings.HasPrefix(d, "234") && len(d) == 13:
+		return "+" + d
+	case !strings.HasPrefix(p, "+") && strings.HasPrefix(d, "234") && len(d) == 13:
+		return "+" + d
+	case !strings.HasPrefix(p, "+") && len(d) == 11 && d[0] == '0':
+		return "+234" + d[1:]
+	case !strings.HasPrefix(p, "+") && len(d) == 10 && (d[0] == '7' || d[0] == '8' || d[0] == '9'):
+		return "+234" + d
+	}
+	return p
+}
+
+// escapeLike makes a typed search term literal inside ILIKE '%' || term || '%' (a "%" or "_" must not act
+// as a wildcard; QA FN-15).
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+var errLineNotOnTicket = errors.New("order: line is not on this ticket")

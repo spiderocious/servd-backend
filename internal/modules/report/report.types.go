@@ -16,19 +16,25 @@ type Range struct {
 	To   time.Time
 }
 
+// lagos is the restaurants' wall clock today (Nigeria does not observe daylight saving).
+var lagos = time.FixedZone("WAT", 3600)
+
 // RangeFromCode resolves a range shorthand (today|7d|30d|90d|mtd) to a window ending at `now`. Unknown
 // codes fall back to the last 30 days. Exported so the async export worker (no gin context) resolves
 // the SAME windows the request-time controller does.
 func RangeFromCode(code string, now time.Time) Range {
+	// "Today" and "month to date" start at midnight on the RESTAURANT's clock (Lagos, UTC+1, no daylight
+	// saving), not UTC midnight: otherwise an order at 00:30 Lagos time is counted in yesterday (QA RP-25).
+	local := now.In(lagos)
 	switch code {
 	case "today":
-		return Range{From: time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC), To: now}
+		return Range{From: time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, lagos), To: now}
 	case "7d":
 		return Range{From: now.AddDate(0, 0, -7), To: now}
 	case "90d":
 		return Range{From: now.AddDate(0, 0, -90), To: now}
 	case "mtd":
-		return Range{From: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC), To: now}
+		return Range{From: time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, lagos), To: now}
 	default: // "30d" and anything unrecognised
 		return Range{From: now.AddDate(0, 0, -30), To: now}
 	}

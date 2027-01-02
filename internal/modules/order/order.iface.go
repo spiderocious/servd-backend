@@ -149,6 +149,8 @@ type Repository interface {
 	// TableInBranch: the table belongs to this restaurant AND this branch (QA: a staffer must not open a session
 	// at another restaurant's table).
 	TableInBranch(ctx context.Context, businessID, branchID, tableID uuid.UUID) (bool, error)
+	// UserInBusiness: the user is a member of this restaurant (a table must never be assigned to another restaurant's staff).
+	UserInBusiness(ctx context.Context, businessID, userID uuid.UUID) (bool, error)
 	GetOpenSessionForTable(ctx context.Context, tableID uuid.UUID) (db.TableSession, bool, error)
 	TablePayTiming(ctx context.Context, businessID, tableID uuid.UUID) (string, error)
 	// TableStatus is the table's status (active | paused | inactive); a missing table reports "".

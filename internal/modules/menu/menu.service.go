@@ -27,6 +27,7 @@ type GuestScope struct {
 	// TableLabel and BranchLocation are best-effort display data for the storefront header (the table
 	// chip and the "Bodija, Ibadan" line), filled by the token resolver adapter. Empty when unknown.
 	TableLabel     string
+	TablePaused    bool
 	BranchLocation string
 	// BranchAddress is the branch's street address (welcome card).
 	BranchAddress string
@@ -135,7 +136,7 @@ func (s *service) GuestMenuByToken(ctx context.Context, token string) httpx.Serv
 	view.Business.Address = scope.BranchAddress
 	view.Business.LogoURL = s.businessLogo(ctx, scope.BusinessID)
 	if scope.TableLabel != "" {
-		view.Table = &GuestTable{Label: scope.TableLabel}
+		view.Table = &GuestTable{Label: scope.TableLabel, Paused: scope.TablePaused}
 	}
 	for _, g := range groups {
 		cats, err := s.guestCategories(ctx, g, cur, overlay, settings)
@@ -269,7 +270,12 @@ func (s *service) overlay(ctx context.Context, businessID uuid.UUID, branchID *u
 		return nil, err
 	}
 	m := map[availKey]string{}
+	now := s.clock()
 	for _, a := range rows {
+		// A "sold out until 6pm" flag that has already lapsed no longer blocks anything (QA KW-14).
+		if a.Until != nil && !a.Until.After(now) {
+			continue
+		}
 		m[availKey{a.TargetKind, a.TargetID}] = a.State
 	}
 	return m, nil
@@ -428,7 +434,12 @@ func (s *service) PriceLine(ctx context.Context, businessID uuid.UUID, branchID 
 		unit = *item.BasePriceMinor
 	}
 
+	seenSide := map[uuid.UUID]bool{}
 	for _, sid := range req.SideIDs {
+		if seenSide[sid] { // the same add-on twice is one add-on (MN-29); a quantity is the line qty
+			continue
+		}
+		seenSide[sid] = true
 		sd, ok, err := s.repo.GetSide(ctx, sid)
 		if err != nil {
 			return PricedLine{}, err
@@ -834,7 +845,11 @@ func (s *service) KitchenItems(ctx context.Context, businessID uuid.UUID, branch
 		until *time.Time
 	}
 	ov := map[availKey]avail{}
+	nowK := s.clock()
 	for _, a := range rows {
+		if a.Until != nil && !a.Until.After(nowK) { // lapsed "until" = back on the menu
+			continue
+		}
 		ov[availKey{a.TargetKind, a.TargetID}] = avail{a.State, a.Until}
 	}
 	stateOf := func(kind string, id uuid.UUID, defStatus string) (string, *time.Time) {

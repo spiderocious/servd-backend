@@ -1132,9 +1132,10 @@ func (t tokenResolver) Resolve(ctx context.Context, token string) (menu.GuestSco
 		scope.RequireGuestName = requireName
 	}
 	// best-effort display data for the guest header: the table's label and the branch's area.
-	var label string
-	if err := t.pool.QueryRow(ctx, `SELECT label FROM tables WHERE id = $1`, v.TableID).Scan(&label); err == nil {
+	var label, tstatus string
+	if err := t.pool.QueryRow(ctx, `SELECT label, status FROM tables WHERE id = $1`, v.TableID).Scan(&label, &tstatus); err == nil {
 		scope.TableLabel = label
+		scope.TablePaused = tstatus == "paused"
 	}
 	var lga, state, address *string
 	if err := t.pool.QueryRow(ctx, `SELECT lga, state, address FROM branches WHERE id = $1`, v.BranchID).Scan(&lga, &state, &address); err == nil {

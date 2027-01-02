@@ -159,7 +159,7 @@ func (ct *controller) ownerArchive(c *gin.Context) {
 	}
 	f := ArchiveFilter{
 		BranchID: branch, Status: c.Query("status"), From: optTime(c.Query("from")), To: optTime(c.Query("to")),
-		Search: c.Query("q"), States: queryList(c, "state"), TableIDs: queryList(c, "table"), ItemIDs: queryList(c, "item"),
+		Search: escapeLike(strings.TrimSpace(c.Query("q"))), States: queryList(c, "state"), TableIDs: queryList(c, "table"), ItemIDs: queryList(c, "item"),
 		AmountMin: optInt64(c.Query("amountMin")), AmountMax: optInt64(c.Query("amountMax")),
 	}
 	// Numbered paging: ?page=N (1-based) with ?limit=size → offset + total.
@@ -192,7 +192,7 @@ func (ct *controller) ownerArchiveCounts(c *gin.Context) {
 	}
 	f := ArchiveFilter{
 		BranchID: branch, Status: c.Query("status"), From: optTime(c.Query("from")), To: optTime(c.Query("to")),
-		Search: c.Query("q"), TableIDs: queryList(c, "table"), ItemIDs: queryList(c, "item"),
+		Search: escapeLike(strings.TrimSpace(c.Query("q"))), TableIDs: queryList(c, "table"), ItemIDs: queryList(c, "item"),
 		AmountMin: optInt64(c.Query("amountMin")), AmountMax: optInt64(c.Query("amountMax")),
 	}
 	httpx.Result(ct.ru, c, ct.svc.ArchiveCounts(c.Request.Context(), biz, f))

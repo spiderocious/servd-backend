@@ -1717,3 +1717,19 @@ func (q *Queries) UpdateStation(ctx context.Context, arg UpdateStationParams) (S
 	)
 	return i, err
 }
+
+const userInBusiness = `-- name: UserInBusiness :one
+SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND business_id = $2)
+`
+
+type UserInBusinessParams struct {
+	ID         uuid.UUID
+	BusinessID uuid.UUID
+}
+
+func (q *Queries) UserInBusiness(ctx context.Context, arg UserInBusinessParams) (bool, error) {
+	row := q.db.QueryRow(ctx, userInBusiness, arg.ID, arg.BusinessID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}

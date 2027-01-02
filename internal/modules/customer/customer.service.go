@@ -54,7 +54,7 @@ func clampPage(page, pageSize int) (int, int, int32, int32) {
 // List returns one page of phone-grouped customers for a business, with optional name/phone search.
 func (s *service) List(ctx context.Context, businessID uuid.UUID, search string, page, pageSize int) httpx.ServiceResult[CustomerList] {
 	page, pageSize, lim, off := clampPage(page, pageSize)
-	search = strings.TrimSpace(search)
+	search = escapeLike(strings.TrimSpace(search))
 
 	rows, err := s.repo.ListCustomers(ctx, businessID, search, lim, off)
 	if err != nil {
@@ -89,7 +89,7 @@ func (s *service) Detail(ctx context.Context, businessID uuid.UUID, phone string
 // the customer has used (for the filter dropdown).
 func (s *service) Orders(ctx context.Context, businessID uuid.UUID, phone string, f OrderFilter, page, pageSize int) httpx.ServiceResult[CustomerOrders] {
 	phone = strings.TrimSpace(phone)
-	f.Search = strings.TrimSpace(f.Search)
+	f.Search = escapeLike(strings.TrimSpace(f.Search))
 	page, pageSize, lim, off := clampPage(page, pageSize)
 
 	rows, err := s.repo.ListOrders(ctx, businessID, phone, f, lim, off)
@@ -233,3 +233,9 @@ func (s *service) Delete(ctx context.Context, businessID uuid.UUID, phone string
 
 // compile-time guard: the repo contract stays satisfied.
 var _ = db.ListCustomersRow{}
+
+// escapeLike makes a search term literal inside ILIKE '%' || term || '%': a typed % or _ must not act as a
+// wildcard (QA CU-09) — otherwise searching "%" lists every customer.
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}

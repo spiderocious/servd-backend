@@ -3,8 +3,12 @@ package business
 import (
 	"context"
 	"encoding/json"
+	"net/mail"
+	"net/url"
 	"servd/backend/internal/cosmos/catalogue"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"servd/backend/internal/platform/audit"
 	"servd/backend/internal/platform/codes"
@@ -65,6 +69,9 @@ func (s *service) UpdateProfile(ctx context.Context, businessID uuid.UUID, in Pr
 	}
 	if tz == "" {
 		f["timezone"] = "required"
+	}
+	for k, v := range validateProfileFields(name, tz, in) {
+		f[k] = v
 	}
 	if len(f) > 0 {
 		return failFields[BusinessView](CodeValidation, f)
@@ -482,4 +489,53 @@ func deref(p *string) string {
 		return ""
 	}
 	return *p
+}
+
+// validateProfileFields bounds every profile field (QA ST-35..40): a restaurant name fits a receipt, the
+// email/phone look like an email/phone, the timezone is a real IANA zone and the logo is an http(s) URL —
+// never javascript:/data: (it is rendered as an <img>/link in other apps).
+func validateProfileFields(name, tz string, in ProfileInput) map[string]string {
+	f := map[string]string{}
+	if utf8.RuneCountInString(name) > 100 {
+		f["name"] = "must be at most 100 characters"
+	}
+	if tz != "" {
+		if _, err := time.LoadLocation(tz); err != nil {
+			f["timezone"] = "must be a valid time zone, e.g. Africa/Lagos"
+		}
+	}
+	if e := strings.TrimSpace(deref(in.Email)); e != "" {
+		if len(e) > 254 {
+			f["email"] = "is too long"
+		} else if a, err := mail.ParseAddress(e); err != nil || a.Address != e {
+			f["email"] = "must be a valid email address"
+		}
+	}
+	if ph := strings.TrimSpace(deref(in.Phone)); ph != "" {
+		digits := 0
+		ok := true
+		for i, r := range ph {
+			switch {
+			case r >= '0' && r <= '9':
+				digits++
+			case r == '+' && i == 0, r == ' ', r == '-', r == '(', r == ')', r == '.':
+			default:
+				ok = false
+			}
+		}
+		if !ok || digits < 7 || digits > 15 {
+			f["phone"] = "must be a valid phone number"
+		}
+	}
+	if u := strings.TrimSpace(deref(in.LogoURL)); u != "" {
+		if pu, err := url.Parse(u); err != nil || (pu.Scheme != "https" && pu.Scheme != "http") || pu.Host == "" || len(u) > 1000 {
+			f["logoUrl"] = "must be an http(s) link"
+		}
+	}
+	for k, p := range map[string]*string{"legalName": in.LegalName, "cacNumber": in.CACNumber, "taxId": in.TaxID, "cuisine": in.Cuisine, "type": in.Type} {
+		if utf8.RuneCountInString(strings.TrimSpace(deref(p))) > 100 {
+			f[k] = "must be at most 100 characters"
+		}
+	}
+	return f
 }

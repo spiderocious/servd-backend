@@ -349,6 +349,10 @@ func (r *pgRepo) TableInBranch(ctx context.Context, businessID, branchID, tableI
 	return r.q.TableInBranch(ctx, db.TableInBranchParams{ID: tableID, BusinessID: businessID, BranchID: branchID})
 }
 
+func (r *pgRepo) UserInBusiness(ctx context.Context, businessID, userID uuid.UUID) (bool, error) {
+	return r.q.UserInBusiness(ctx, db.UserInBusinessParams{ID: userID, BusinessID: businessID})
+}
+
 func (r *pgRepo) TableStatus(ctx context.Context, businessID, tableID uuid.UUID) (string, error) {
 	st, err := r.q.GetTableStatusForOrder(ctx, db.GetTableStatusForOrderParams{ID: tableID, BusinessID: businessID})
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -1493,6 +1493,10 @@ func TestArchive_TotalAndCounts(t *testing.T) {
 	}
 }
 
+func (f *fakeRepo) UserInBusiness(ctx context.Context, businessID, userID uuid.UUID) (bool, error) {
+	return true, nil
+}
+
 func (f *fakeRepo) TableInBranch(ctx context.Context, businessID, branchID, tableID uuid.UUID) (bool, error) {
 	return true, nil
 }

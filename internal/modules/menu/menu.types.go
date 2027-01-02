@@ -77,6 +77,9 @@ type GuestBusiness struct {
 // GuestTable is the table the guest scanned: its label, shown as the "Table 2" chip in the header.
 type GuestTable struct {
 	Label string `json:"label"`
+	// Paused: the restaurant has switched ordering off for this table, so the app can say so up front
+	// instead of letting the guest fill a basket that checkout will refuse (QA TB-24).
+	Paused bool `json:"paused"`
 }
 
 type GuestGroup struct {

@@ -91,7 +91,13 @@ func defaultPreferences() Preferences {
 
 // targetPrepMinutes parses the human PrepTime ("20 mins", "20", "20 minutes") into whole minutes,
 // backing the reports Avg-prep-time target (#16) and late-order flagging. 0 ⇒ unset/unparseable.
-func (p Preferences) targetPrepMinutes() int { return leadingInt(p.PrepTime) }
+func (p Preferences) targetPrepMinutes() int {
+	n := leadingInt(p.PrepTime)
+	if n > 480 { // a kitchen timer of more than 8 hours is a typo, not a target: treat as unset (default applies)
+		return 0
+	}
+	return n
+}
 
 // lateAfterMinutes parses LateAfter ("25") into whole minutes; 0 ⇒ unset.
 func (p Preferences) lateAfterMinutes() int { return leadingInt(p.LateAfter) }
@@ -155,6 +161,9 @@ func (p *Preferences) normalise() {
 		p.MinPayout = 0
 	}
 	p.SoundName = strings.TrimSpace(p.SoundName)
+	if r := []rune(p.SoundName); len(r) > 40 {
+		p.SoundName = string(r[:40])
+	}
 	if p.SoundName == "" {
 		p.SoundName = "Bell"
 	}

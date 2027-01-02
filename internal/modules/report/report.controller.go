@@ -185,8 +185,33 @@ func writeCSV(c *gin.Context, filename string, header []string, rows [][]string)
 	c.Status(200)
 	w := csv.NewWriter(c.Writer)
 	_ = w.Write(header)
-	_ = w.WriteAll(rows)
+	safe := make([][]string, len(rows))
+	for i, r := range rows {
+		safe[i] = make([]string, len(r))
+		for j, cell := range r {
+			safe[i][j] = csvSafe(cell)
+		}
+	}
+	_ = w.WriteAll(safe)
 	w.Flush()
+}
+
+// csvSafe stops spreadsheet formula injection (QA RP-28): a dish or guest named =HYPERLINK(...) would run
+// as a formula when the owner opens the CSV in Excel/Sheets, even inside quotes. Cells that begin with a
+// formula trigger (= + - @ tab CR) get a leading apostrophe, the standard neutraliser. Plain numbers
+// (including negative ones such as -500) are left alone.
+func csvSafe(cell string) string {
+	if cell == "" {
+		return cell
+	}
+	switch cell[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		if _, err := strconv.ParseFloat(cell, 64); err == nil {
+			return cell
+		}
+		return "'" + cell
+	}
+	return cell
 }
 
 func (ct *controller) salesItemsExport(c *gin.Context) {

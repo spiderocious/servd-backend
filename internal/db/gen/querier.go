@@ -974,6 +974,7 @@ type Querier interface {
 	UpsertPartnerAutoPayout(ctx context.Context, arg UpsertPartnerAutoPayoutParams) error
 	UpsertPartnerPin(ctx context.Context, arg UpsertPartnerPinParams) error
 	UpsertPayoutPin(ctx context.Context, arg UpsertPayoutPinParams) (PayoutPin, error)
+	UserInBusiness(ctx context.Context, arg UserInBusinessParams) (bool, error)
 	// Display names for the "Requested by" column (one read per list page).
 	UserNamesByIDs(ctx context.Context, arg UserNamesByIDsParams) ([]UserNamesByIDsRow, error)
 	// ===== balances (SUM-over-lines) =====
