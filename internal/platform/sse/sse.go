@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -79,6 +80,10 @@ func (h *Hub) StreamFiltered(c *gin.Context, allow func(event string) bool, scop
 	c.Writer.Header().Set("Cache-Control", "no-cache")
 	c.Writer.Header().Set("Connection", "keep-alive")
 	c.Writer.Header().Set("X-Accel-Buffering", "no") // disable proxy buffering
+	// The server's WriteTimeout (15 s) applies to the whole response and would cut every stream at its first
+	// heartbeat (QA CA: streams died at ~20 s with UND_ERR_SOCKET). A stream is long-lived by design, so clear
+	// the write deadline for this connection only; the request context still ends it when the client leaves.
+	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Time{})
 	c.Writer.Flush()
 
 	ctx := c.Request.Context()

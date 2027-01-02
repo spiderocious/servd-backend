@@ -53,48 +53,50 @@ var (
 	CodePersist       = codes.New("SV-MENU-ERR-0006", "menu.persist", codes.SevServerFault, http.StatusInternalServerError)
 	// CodeMenuClosed: the table's menus are live but none is being served at this moment (outside every
 	// schedule window) — distinct from "nothing is published" (0004) so the guest is told to try later.
-	CodeMenuClosed       = codes.New("SV-MENU-ERR-0008", "menu.closed", codes.SevNotFound, http.StatusNotFound)
-	CodeBulkBadAction    = codes.New("SV-MENU-ERR-0009", "menu.bulk_bad_action", codes.SevBodyValidation, http.StatusUnprocessableEntity)
-	CodeBulkNothing      = codes.New("SV-MENU-ERR-0010", "menu.bulk_nothing", codes.SevBodyValidation, http.StatusUnprocessableEntity)
-	CodeBulkTooMany      = codes.New("SV-MENU-ERR-0011", "menu.bulk_too_many", codes.SevBodyValidation, http.StatusUnprocessableEntity)
-	CodeCategoryNotFound = codes.New("SV-MENU-ERR-0007", "menu.category_not_found", codes.SevNotFound, http.StatusNotFound) // #23 update a missing/foreign category
+	CodeMenuClosed            = codes.New("SV-MENU-ERR-0008", "menu.closed", codes.SevNotFound, http.StatusNotFound)
+	CodeBulkBadAction         = codes.New("SV-MENU-ERR-0009", "menu.bulk_bad_action", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeRestaurantUnavailable = codes.New("SV-MENU-ERR-0012", "menu.restaurant_unavailable", codes.SevForbidden, http.StatusForbidden)
+	CodeBulkNothing           = codes.New("SV-MENU-ERR-0010", "menu.bulk_nothing", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeBulkTooMany           = codes.New("SV-MENU-ERR-0011", "menu.bulk_too_many", codes.SevBodyValidation, http.StatusUnprocessableEntity)
+	CodeCategoryNotFound      = codes.New("SV-MENU-ERR-0007", "menu.category_not_found", codes.SevNotFound, http.StatusNotFound) // #23 update a missing/foreign category
 )
 
 func init() {
 	for k, v := range map[string]string{
-		"menu.guest_menu":         "OK",
-		"menu.groups":             "OK",
-		"menu.group_saved":        "Menu created.",
-		"menu.group_updated":      "Menu updated.",
-		"menu.group_removed":      "Menu removed.",
-		"menu.category_saved":     "Category saved.",
-		"menu.category_updated":   "Category updated.",
-		"menu.category_not_found": "We couldn't find that category.",
-		"menu.items":              "OK",
-		"menu.categories":         "OK",
-		"menu.item_saved":         "Item saved.",
-		"menu.item_updated":       "Item updated.",
-		"menu.item_removed":       "Item removed.",
-		"menu.kitchen_board":      "OK",
-		"menu.kitchen_items":      "OK",
-		"menu.variation_sets":     "OK",
-		"menu.side_sets":          "OK",
-		"menu.availability_set":   "Updated.",
-		"menu.addon_saved":        "Add-on saved.",
-		"menu.group_detail":       "OK",
-		"menu.preview_link":       "Preview link ready.",
-		"menu.guest_preview":      "OK",
-		"menu.validation":         "Please check the details you entered.",
-		"menu.group_not_found":    "We couldn't find that menu.",
-		"menu.item_not_found":     "We couldn't find that item.",
-		"menu.no_live_menu":       "No menu is available right now.",
-		"menu.closed":             "The menu isn't being served right now.",
-		"menu.bad_token":          "This table's menu link isn't active.",
-		"menu.persist":            "Something went wrong. Please try again.",
-		"menu.bulk_done":          "Done.",
-		"menu.bulk_bad_action":    "That bulk action is not supported.",
-		"menu.bulk_nothing":       "Nothing selected to update.",
-		"menu.bulk_too_many":      "That is too many at once. Select up to 500.",
+		"menu.guest_menu":             "OK",
+		"menu.groups":                 "OK",
+		"menu.group_saved":            "Menu created.",
+		"menu.group_updated":          "Menu updated.",
+		"menu.group_removed":          "Menu removed.",
+		"menu.category_saved":         "Category saved.",
+		"menu.category_updated":       "Category updated.",
+		"menu.category_not_found":     "We couldn't find that category.",
+		"menu.items":                  "OK",
+		"menu.categories":             "OK",
+		"menu.item_saved":             "Item saved.",
+		"menu.item_updated":           "Item updated.",
+		"menu.item_removed":           "Item removed.",
+		"menu.kitchen_board":          "OK",
+		"menu.kitchen_items":          "OK",
+		"menu.variation_sets":         "OK",
+		"menu.side_sets":              "OK",
+		"menu.availability_set":       "Updated.",
+		"menu.addon_saved":            "Add-on saved.",
+		"menu.group_detail":           "OK",
+		"menu.preview_link":           "Preview link ready.",
+		"menu.guest_preview":          "OK",
+		"menu.validation":             "Please check the details you entered.",
+		"menu.group_not_found":        "We couldn't find that menu.",
+		"menu.item_not_found":         "We couldn't find that item.",
+		"menu.no_live_menu":           "No menu is available right now.",
+		"menu.closed":                 "The menu isn't being served right now.",
+		"menu.bad_token":              "This table's menu link isn't active.",
+		"menu.restaurant_unavailable": "This restaurant isn't taking orders through Servd right now.",
+		"menu.persist":                "Something went wrong. Please try again.",
+		"menu.bulk_done":              "Done.",
+		"menu.bulk_bad_action":        "That bulk action is not supported.",
+		"menu.bulk_nothing":           "Nothing selected to update.",
+		"menu.bulk_too_many":          "That is too many at once. Select up to 500.",
 	} {
 		messages.Register(messages.DefaultLocale, k, v)
 	}
@@ -108,7 +110,7 @@ func requiredMessageKeys() []string {
 		"menu.kitchen_board", "menu.kitchen_items", "menu.variation_sets", "menu.side_sets",
 		"menu.availability_set", "menu.addon_saved", "menu.group_detail", "menu.preview_link", "menu.guest_preview",
 		"menu.validation", "menu.group_not_found", "menu.item_not_found", "menu.no_live_menu", "menu.closed",
-		"menu.bad_token", "menu.persist",
+		"menu.bad_token", "menu.restaurant_unavailable", "menu.persist",
 		"menu.bulk_done", "menu.bulk_bad_action", "menu.bulk_nothing", "menu.bulk_too_many",
 	}
 }

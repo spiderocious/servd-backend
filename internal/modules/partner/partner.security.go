@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/hex"
+	neturl "net/url"
 	"strings"
 	"time"
 
@@ -235,6 +236,12 @@ func (s *service) SetLoginAlerts(ctx context.Context, partnerID uuid.UUID, enabl
 }
 
 func (s *service) SetLogo(ctx context.Context, partnerID uuid.UUID, url string) httpx.ServiceResult[PartnerView] {
+	// http(s) links only: a javascript:/data: logo would run in the apps that render it (QA PT-14).
+	if u := strings.TrimSpace(url); u != "" {
+		if pu, err := neturl.Parse(u); err != nil || (pu.Scheme != "https" && pu.Scheme != "http") || pu.Host == "" || len(u) > 1000 {
+			return failFields[PartnerView](CodeValidation, map[string]string{"logoUrl": "must be an http(s) link"})
+		}
+	}
 	if err := s.repo.SetLogo(ctx, partnerID, strings.TrimSpace(url)); err != nil {
 		return persist[PartnerView]("set logo", err)
 	}

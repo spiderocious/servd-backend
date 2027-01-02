@@ -65,6 +65,7 @@ var (
 	// --- not found ---
 	CodeBusinessNotFound = codes.New("SV-ADMIN-ERR-0020", "admin.business_not_found", codes.SevNotFound, http.StatusNotFound)
 	CodeCodeNotFound     = codes.New("SV-ADMIN-ERR-0021", "admin.code_not_found", codes.SevNotFound, http.StatusNotFound)
+	CodeOperatorExists   = codes.New("SV-ADMIN-ERR-0023", "admin.operator_exists", codes.SevConflict, http.StatusConflict)
 	CodeAdminNotFound    = codes.New("SV-ADMIN-ERR-0022", "admin.admin_not_found", codes.SevNotFound, http.StatusNotFound)
 
 	// --- conflict ---
@@ -100,6 +101,7 @@ func init() {
 		"admin.validation":           "Some fields need attention.",
 		"admin.bad_provider":         "That provider isn't available.",
 		"admin.bad_role":             "That isn't a valid admin role.",
+		"admin.operator_exists":      "An operator with that email already exists.",
 		"admin.cannot_grant":         "You can only give or change roles whose permissions you hold yourself.",
 		"admin.self_change":          "You can't change your own role or deactivate yourself.",
 		"admin.last_super_admin":     "There must always be at least one active super admin.",
@@ -129,7 +131,7 @@ func requiredMessageKeys() []string {
 		"admin.refund_issued", "admin.payout_retried",
 		"admin.dashboard", "admin.code_list", "admin.code_trace", "admin.audit_list",
 		"admin.admin_list", "admin.admin_created", "admin.admin_updated",
-		"admin.validation", "admin.bad_provider", "admin.bad_role",
+		"admin.validation", "admin.bad_provider", "admin.bad_role", "admin.operator_exists",
 		"admin.cannot_grant", "admin.self_change", "admin.last_super_admin",
 		"admin.bad_credentials", "admin.not_an_admin", "admin.otp_resend_soon",
 		"admin.otp_expired", "admin.otp_wrong", "admin.otp_too_many",

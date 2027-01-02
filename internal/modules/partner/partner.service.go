@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	db "servd/backend/internal/db/gen"
 	"servd/backend/internal/platform/auth"
@@ -58,6 +59,9 @@ func (s *service) SignUp(ctx context.Context, req SignUpReq) httpx.ServiceResult
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	if email == "" || !strings.Contains(email, "@") {
 		return failFields[PartnerView](CodeValidation, map[string]string{"email": "Enter a valid email."})
+	}
+	if f := validatePartnerText(req.Name, req.WorkDescription, "", "", "", true); f != nil {
+		return failFields[PartnerView](CodeValidation, f)
 	}
 	if _, found, err := s.repo.GetPartnerByEmail(ctx, email); err != nil {
 		return persist[PartnerView]("lookup partner", err)
@@ -219,6 +223,9 @@ func (s *service) Dashboard(ctx context.Context, partnerID uuid.UUID) httpx.Serv
 }
 
 func (s *service) UpdateProfile(ctx context.Context, partnerID uuid.UUID, req ProfileReq) httpx.ServiceResult[PartnerView] {
+	if f := validatePartnerText(req.Name, req.WorkDescription, req.LegalName, req.Phone, req.Address, true); f != nil {
+		return failFields[PartnerView](CodeValidation, f)
+	}
 	p, err := s.repo.UpdateProfile(ctx, partnerID, ProfileFields{
 		Name:      strings.TrimSpace(req.Name),
 		Work:      strings.TrimSpace(req.WorkDescription),
@@ -303,3 +310,44 @@ func newReferralCode() string {
 
 // compile-time guard the repo row type stays referenced.
 var _ = db.Partner{}
+
+// validatePartnerText bounds the free-text partner fields (QA PT-05..12): a name is required and fits a
+// card, descriptions/addresses are capped, a phone looks like a phone.
+func validatePartnerText(name, work, legal, phone, address string, nameRequired bool) map[string]string {
+	f := map[string]string{}
+	n := strings.TrimSpace(name)
+	if nameRequired && n == "" {
+		f["name"] = "required"
+	}
+	if utf8.RuneCountInString(n) > 100 {
+		f["name"] = "must be at most 100 characters"
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(work)) > 1000 {
+		f["workDescription"] = "must be at most 1000 characters"
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(legal)) > 150 {
+		f["legalName"] = "must be at most 150 characters"
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(address)) > 300 {
+		f["address"] = "must be at most 300 characters"
+	}
+	if ph := strings.TrimSpace(phone); ph != "" {
+		digits, ok := 0, true
+		for i, r := range ph {
+			switch {
+			case r >= '0' && r <= '9':
+				digits++
+			case r == '+' && i == 0, r == ' ', r == '-', r == '(', r == ')', r == '.':
+			default:
+				ok = false
+			}
+		}
+		if !ok || digits < 7 || digits > 15 {
+			f["phone"] = "must be a valid phone number"
+		}
+	}
+	if len(f) == 0 {
+		return nil
+	}
+	return f
+}

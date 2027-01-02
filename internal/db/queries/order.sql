@@ -244,13 +244,17 @@ SELECT * FROM tickets WHERE order_id = $1;
 
 -- name: ListTicketsForBranch :many
 -- Tenant-scoped on business_id + branch_id (rule §6); a foreign branch UUID returns nothing (BUG-02).
-SELECT * FROM tickets WHERE business_id = sqlc.arg(business_id) AND branch_id = sqlc.arg(branch_id)
-  AND status <> 'ready' ORDER BY new_at;
+SELECT * FROM tickets WHERE tickets.business_id = sqlc.arg(business_id) AND tickets.branch_id = sqlc.arg(branch_id)
+  AND tickets.status <> 'ready'
+  AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = tickets.order_id AND o.status = 'voided') -- a cancelled order is not cooked
+  ORDER BY tickets.new_at;
 
 -- name: ListReadyTicketsForBranch :many
 -- Tenant-scoped on business_id + branch_id (rule §6), matching ListTicketsForBranch (BUG-02).
-SELECT * FROM tickets WHERE business_id = sqlc.arg(business_id) AND branch_id = sqlc.arg(branch_id)
-  AND status = 'ready' ORDER BY ready_at;
+SELECT * FROM tickets WHERE tickets.business_id = sqlc.arg(business_id) AND tickets.branch_id = sqlc.arg(branch_id)
+  AND tickets.status = 'ready'
+  AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = tickets.order_id AND o.status = 'voided')
+  ORDER BY tickets.ready_at;
 
 -- name: SetTicketStatus :one
 UPDATE tickets SET status = sqlc.arg(status),

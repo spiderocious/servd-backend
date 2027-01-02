@@ -3,6 +3,8 @@ package admin
 import (
 	"context"
 	"errors"
+
+	"github.com/jackc/pgx/v5/pgconn"
 	"log/slog"
 	"servd/backend/internal/platform/otpdelivery"
 	"strings"
@@ -221,6 +223,7 @@ func (s *service) ListBusinesses(ctx context.Context, req ListBusinessesQuery) h
 	}
 	var search, status *string
 	if t := strings.TrimSpace(req.Search); t != "" {
+		t = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(t) // literal search: % and _ are not wildcards (QA AD-03)
 		search = &t
 	}
 	if t := strings.TrimSpace(req.Status); t != "" {
@@ -430,6 +433,10 @@ func (s *service) CreateAdmin(ctx context.Context, p Principal, req CreateAdminR
 		Role: req.Role, Active: true,
 	})
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" { // the email is already an operator (QA AD-35)
+			return fail[AdminView](CodeOperatorExists)
+		}
 		return failDiag[AdminView](CodePersist, "create admin: "+err.Error())
 	}
 	s.writeAudit(ctx, "", p.AdminID, p.Role, audit.ActionRoleChanged, map[string]any{"invited": a.Email, "role": a.Role})

@@ -26,9 +26,11 @@ type GuestScope struct {
 	RequireGuestName bool
 	// TableLabel and BranchLocation are best-effort display data for the storefront header (the table
 	// chip and the "Bodija, Ibadan" line), filled by the token resolver adapter. Empty when unknown.
-	TableLabel     string
-	TablePaused    bool
-	BranchLocation string
+	TableLabel  string
+	TablePaused bool
+	// BusinessSuspended: the restaurant is suspended/deleted — its QR must not open a menu (QA AD-10).
+	BusinessSuspended bool
+	BranchLocation    string
 	// BranchAddress is the branch's street address (welcome card).
 	BranchAddress string
 }
@@ -97,6 +99,9 @@ func (s *service) GuestMenuByToken(ctx context.Context, token string) httpx.Serv
 	scope, ok := s.tokens.Resolve(ctx, token)
 	if !ok {
 		return fail[GuestMenuView](CodeBadToken)
+	}
+	if scope.BusinessSuspended {
+		return fail[GuestMenuView](CodeRestaurantUnavailable)
 	}
 	cur := s.currency
 	bizName := ""

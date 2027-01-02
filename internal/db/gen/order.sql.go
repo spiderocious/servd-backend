@@ -1268,8 +1268,10 @@ func (q *Queries) ListOrdersForSession(ctx context.Context, sessionID pgtype.UUI
 }
 
 const listReadyTicketsForBranch = `-- name: ListReadyTicketsForBranch :many
-SELECT id, order_id, business_id, branch_id, station_id, status, note, new_at, started_at, ready_at, created_at, updated_at FROM tickets WHERE business_id = $1 AND branch_id = $2
-  AND status = 'ready' ORDER BY ready_at
+SELECT id, order_id, business_id, branch_id, station_id, status, note, new_at, started_at, ready_at, created_at, updated_at FROM tickets WHERE tickets.business_id = $1 AND tickets.branch_id = $2
+  AND tickets.status = 'ready'
+  AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = tickets.order_id AND o.status = 'voided')
+  ORDER BY tickets.ready_at
 `
 
 type ListReadyTicketsForBranchParams struct {
@@ -1379,8 +1381,10 @@ func (q *Queries) ListTicketLineStates(ctx context.Context, ticketID uuid.UUID) 
 }
 
 const listTicketsForBranch = `-- name: ListTicketsForBranch :many
-SELECT id, order_id, business_id, branch_id, station_id, status, note, new_at, started_at, ready_at, created_at, updated_at FROM tickets WHERE business_id = $1 AND branch_id = $2
-  AND status <> 'ready' ORDER BY new_at
+SELECT id, order_id, business_id, branch_id, station_id, status, note, new_at, started_at, ready_at, created_at, updated_at FROM tickets WHERE tickets.business_id = $1 AND tickets.branch_id = $2
+  AND tickets.status <> 'ready'
+  AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = tickets.order_id AND o.status = 'voided') -- a cancelled order is not cooked
+  ORDER BY tickets.new_at
 `
 
 type ListTicketsForBranchParams struct {

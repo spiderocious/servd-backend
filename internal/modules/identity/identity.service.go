@@ -11,6 +11,7 @@ import (
 	"servd/backend/internal/cosmos/templates"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"servd/backend/internal/platform/auth"
 	"servd/backend/internal/platform/codes"
@@ -446,6 +447,19 @@ func (s *service) Signup(ctx context.Context, in SignupInputWithCode) httpx.Serv
 	}
 	if strings.TrimSpace(in.Code) == "" {
 		fields["code"] = "required"
+	}
+	// Bound every free-text field (QA AC-06..10): the same 80-rune business-name cap the add-a-branch path uses.
+	if utf8.RuneCountInString(strings.TrimSpace(in.BusinessName)) > maxBusinessNameLen {
+		fields["businessName"] = "must be 80 characters or fewer"
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(in.OwnerName)) > 100 {
+		fields["ownerName"] = "must be 100 characters or fewer"
+	}
+	if len(email) > 254 {
+		fields["email"] = "a valid email is required"
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(in.State)) > 80 || utf8.RuneCountInString(strings.TrimSpace(in.LGA)) > 80 {
+		fields["state"] = "is too long"
 	}
 	if len(fields) > 0 {
 		return failFields[TokenView](CodeValidation, fields)

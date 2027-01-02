@@ -48,7 +48,7 @@ var (
 
 	// The provider answered 4xx (e.g. Bachs: a charge that is already partially refunded cannot be refunded again).
 	// CodeOrderVoided: a cancelled order cannot be charged or settled (QA-51).
-	CodeOrderVoided = codes.New("SV-PAY-ERR-0028", "payment.order_voided", codes.SevConflict, http.StatusConflict)
+	CodeOrderVoided            = codes.New("SV-PAY-ERR-0028", "payment.order_voided", codes.SevConflict, http.StatusConflict)
 	CodeRefundProviderDeclined = codes.New("SV-PAY-ERR-0027", "payment.refund_provider_declined", codes.SevConflict, http.StatusConflict)
 
 	CodeWebhookBadSig = codes.New("SV-PAY-ERR-0030", "payment.webhook_bad_signature", codes.SevForbidden, http.StatusUnauthorized)
